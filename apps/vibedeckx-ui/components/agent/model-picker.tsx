@@ -218,8 +218,9 @@ export function ModelPicker({
   const label = modelLabel(value);
   // A hand-typed name can be arbitrarily long, so the reserved slot is capped
   // and clips rather than letting one chip stretch the whole header row. The
-  // tooltip carries the full value in that case.
-  const slot = [DEFAULT_LABEL, ...(widthCandidates ?? models)];
+  // tooltip carries the full value in that case. Include the current value
+  // so the slot width stays stable even when a user picks a long custom name.
+  const slot = value ? [DEFAULT_LABEL, value, ...(widthCandidates ?? models)] : [DEFAULT_LABEL, ...(widthCandidates ?? models)];
 
   if (locked) {
     return (
