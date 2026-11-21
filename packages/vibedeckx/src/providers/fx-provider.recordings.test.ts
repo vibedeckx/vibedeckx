@@ -41,6 +41,28 @@ describe("fx 0.0.17 tool recordings", () => {
     expect(second.events.filter(e => e.type === "text").map(e => e.content).join("")).toContain("LIFECYCLE731");
     expect(second.events.find(e => e.type === "native_session_id")).not.toEqual(first.events.find(e => e.type === "native_session_id"));
   });
+  it("drops the [context] notice and starts a new entry on each messageId", () => {
+    const { events } = replay("tool-cards");
+    const texts = events.filter(e => e.type === "text");
+    expect(texts.some(e => e.content.includes("[context]"))).toBe(false);
+    // The first reply chunk opens a fresh assistant message, not a continuation.
+    expect(texts[0]).toMatchObject({ content: "I\u2019ll create", newMessage: true });
+    expect(texts[1].newMessage).toBeUndefined();
+  });
+  it("filters only the first chunk of a messageId", () => {
+    const provider = new FxProvider();
+    provider.onSessionCreated("s");
+    provider.getInitializationMessages("s", { cwd: "/w" });
+    provider.parseStdoutLine(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } }), "s");
+    provider.parseStdoutLine(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { sessionId: "n", modes: { currentModeId: "full-access" } } }), "s");
+    provider.formatUserInput("hi", "s");
+    const chunk = (messageId: string, text: string) => provider.parseStdoutLine(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "n", update: { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } } } }), "s");
+    expect(chunk("a", "[context] notice\n")).toEqual([]);
+    expect(chunk("a", "[context] body start")).toEqual([{ type: "text", content: "[context] body start", delta: true, newMessage: true }]);
+    expect(chunk("a", ", rest")).toEqual([{ type: "text", content: ", rest", delta: true }]);
+    // A first chunk that is more than one line is a real reply, not a notice.
+    expect(chunk("b", "[context] one\ntwo")).toEqual([{ type: "text", content: "[context] one\ntwo", delta: true, newMessage: true }]);
+  });
   it("maps real file/search calls and their results", () => {
     const { events } = replay("tool-cards");
     const calls = events.filter(e => e.type === "tool_use");

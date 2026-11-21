@@ -2312,6 +2312,10 @@ export class AgentSessionManager {
 
     switch (event.type) {
       case "text":
+        if (event.newMessage && session.store.currentAssistantIndex !== null) {
+          await this.finalizeStreamingEntry(session);
+          session.store.currentAssistantIndex = null;
+        }
         await this.updateAssistantMessage(sessionId, event.content, timestamp, event.delta);
         break;
 

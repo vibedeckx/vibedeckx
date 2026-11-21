@@ -26,7 +26,7 @@ const toolFields = {
   status: z.string().optional(), content: z.array(z.unknown()).optional(),
 };
 export const FxUpdateSchema = z.discriminatedUnion("sessionUpdate", [
-  z.looseObject({ sessionUpdate: z.literal("agent_message_chunk"), content: textContent }),
+  z.looseObject({ sessionUpdate: z.literal("agent_message_chunk"), messageId: z.string().optional(), content: textContent }),
   z.looseObject({ sessionUpdate: z.literal("agent_thought_chunk"), content: textContent }),
   z.looseObject({ sessionUpdate: z.literal("user_message_chunk"), content: z.unknown() }),
   z.looseObject({ sessionUpdate: z.literal("tool_call"), ...toolFields, name: z.string(), rawInput: z.unknown() }),

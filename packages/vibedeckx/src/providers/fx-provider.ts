@@ -8,9 +8,14 @@ import { buildFxModelsSpawnConfig, buildFxSpawnConfig, parseFxModelsResult } fro
 import { formatFxRequestFailure } from "../protocol/fx/diagnostics.js";
 import { buildInitialize, buildSessionNew, buildPrompt, buildCancel, buildPermissionDenied, withFxPlanModeInstructions, buildUnsupportedRequest, parseFxLine, toolOutput, unwrapFxMcpOutput, type FxSessionOptions } from "../protocol/fx/codec.js";
 import { FX_BINARY_NAME, FX_METHODS, FxInitializeResultSchema, FxNewResultSchema, FxPromptResultSchema } from "../protocol/fx/schema.js";
+import { getLogger } from "../logger.js";
 import { normalizeFxTool } from "../protocol/fx/tool-mapping.js";
 
 type Input = string | ContentPart[];
+/** fx's environment notice (e.g. "[context] skill descriptions shortened: 19;
+ * source=compiled default"), sent over ACP as its own one-line message. It is
+ * about the fx install, not the conversation, so it is logged, not shown. */
+const FX_CONTEXT_NOTICE = /^\[context\] [^\n]*\n?$/;
 /** `fx models` asks the provider over the network; ~1s normally. */
 const FX_MODELS_TIMEOUT_MS = 15_000;
 interface FxSessionState {
@@ -24,6 +29,10 @@ interface FxSessionState {
   queue: Input[];
   promptId: number | null;
   failure?: string;
+  /** messageId of the last agent_message_chunk; a change starts a new entry. */
+  lastMessageId?: string;
+  /** messageId whose first chunk was dropped as a [context] notice. */
+  droppedNoticeId?: string;
   tools: Map<string, { name: string; input: unknown; meta?: unknown; content: unknown[]; emitted: boolean; completed: boolean; lastOutput?: string }>;
 }
 
@@ -170,7 +179,21 @@ export class FxProvider implements AgentProvider {
     if (incoming.params.sessionId !== state.nativeId || state.promptId === null) return [];
     const update = incoming.params.update;
     switch (update.sessionUpdate) {
-      case "agent_message_chunk": return [{ type: "text", content: update.content.text, delta: true }];
+      case "agent_message_chunk": {
+        const { messageId } = update;
+        const isNew = messageId !== undefined && messageId !== state.lastMessageId;
+        if (messageId !== undefined) state.lastMessageId = messageId;
+        if (isNew && FX_CONTEXT_NOTICE.test(update.content.text)) {
+          getLogger().child({ mod: "fx" }).debug({ sessionId: id, notice: update.content.text.trim() }, "fx context notice");
+          state.droppedNoticeId = messageId;
+          return [];
+        }
+        // Only the first chunk is ever filtered. If the dropped chunk had a
+        // continuation, its first kept chunk still opens a fresh entry.
+        const afterNotice = messageId !== undefined && messageId === state.droppedNoticeId;
+        if (afterNotice) state.droppedNoticeId = undefined;
+        return [{ type: "text", content: update.content.text, delta: true, ...(isNew || afterNotice ? { newMessage: true as const } : {}) }];
+      }
       case "agent_thought_chunk": return [{ type: "thinking", content: update.content.text, delta: true }];
       case "tool_call":
       case "tool_call_update": {

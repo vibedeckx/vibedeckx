@@ -44,6 +44,12 @@ rl.on('line', line => {
    if (text === 'PROMPT_ERROR') { send({ id: m.id, error: { code: -32000, message: 'Rate limit' } }); active = null; return; }
    if (text === 'CRASH') { process.exit(1); }
    if (text === 'MALFORMED') { process.stdout.write('broken-json\n'); return; }
+   if (text === 'MESSAGE_IDS') {
+     for (const [messageId, text] of [['n', '[context] skill descriptions shortened: 19; source=compiled default\n'], ['a', 'first'], ['a', ' reply'], ['b', 'second']]) {
+       send({ method: 'session/update', params: { sessionId: m.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } } } });
+     }
+     send({ id: m.id, result: { stopReason: 'end_turn' } }); active = null; return;
+   }
    timer = setTimeout(() => {
      if (text === 'TOOLS_REPORT') {
        for (const text of ['Sent to child', 'CHILD_DONE', 'CHILD_DONE']) send({ method: 'session/update', params: { sessionId: m.params.sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'subagent', status: 'completed', content: [{ type: 'content', content: { type: 'text', text } }] } } });
@@ -106,6 +112,14 @@ describe("fx manager lifecycle", () => {
     expect((await storage.agentSessions.getById(id))?.model).toBeNull();
     expect(JSON.stringify(await entries(id))).toContain("SOURCE_ONLY_MARKER");
     expect(wire().filter(m => m.method === "session/prompt").at(-1)?.model).toBe("default");
+  });
+
+  it("hides the [context] notice and keeps each fx messageId in its own entry", async () => {
+    const id = await newSession();
+    await manager.sendUserMessage(id, "MESSAGE_IDS", dir);
+    await completed(id, 1);
+    const assistant = (await entries(id)).filter(e => e.type === "assistant").map(e => e.content);
+    expect(assistant).toEqual(["first reply", "second"]);
   });
 
   it("sends only the inclusive branch history to a fresh fx native session", async () => {

@@ -23,7 +23,9 @@ export interface SpawnConfig {
 // ============ ParsedAgentEvent (task 1.2) ============
 
 export type ParsedAgentEvent =
-  | { type: "text"; content: string; delta?: true }
+  // `newMessage`: the provider saw a message boundary (e.g. fx's ACP
+  // messageId changed) — start a fresh assistant entry instead of appending.
+  | { type: "text"; content: string; delta?: true; newMessage?: true }
   // `outOfTurn`: the provider attributed this event to an already-completed
   // turn (e.g. a codex backgrounded exec whose item/completed lands after
   // turn/completed, with no follow-up turn behind it). The session manager
