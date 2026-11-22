@@ -155,8 +155,9 @@ export function SelectTaskMenuItem({
 /** The tasks the next message points at, each removable by its own ✕. One-shot: cleared on send. */
 export function SelectedTaskChips({ tasks, onRemove }: { tasks: Task[]; onRemove: (task: Task) => void }) {
   if (tasks.length === 0) return null;
+  // Bare pills: the composer owns the shared chip row.
   return (
-    <div className="flex flex-wrap items-center gap-1.5 pl-12 pr-2 pt-1.5 pb-0.5">
+    <>
       {tasks.map((task) => (
         <button
           key={task.id}
@@ -171,6 +172,6 @@ export function SelectedTaskChips({ tasks, onRemove }: { tasks: Task[]; onRemove
           <X className="size-3 shrink-0" />
         </button>
       ))}
-    </div>
+    </>
   );
 }

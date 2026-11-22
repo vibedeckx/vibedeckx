@@ -58,6 +58,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TurnEndDivider } from "./turn-end-divider";
 import { extractTurnAnswer } from "./turn-answer";
+import { SendBackQuoteChips } from "./send-back-quote-chips";
+import { prependSendBackQuotes, sendBackQuoteKey, unwrapQuoteIntoInput } from "@/lib/send-back-quote";
 import { BackgroundTasksBar } from "./background-tasks-bar";
 import { ModelPicker } from "./model-picker";
 import { RemoteAccessMenuItem, RemoteAccessChips } from "./remote-access-menu";
@@ -73,12 +75,13 @@ import { AgentTypeIcon } from "./agent-type-icon";
 import { useInputHistory } from "@/hooks/use-input-history";
 import { useReviewerRun } from "@/hooks/use-reviewer-run";
 import { useWorkspaceDraft } from "@/hooks/use-workspace-draft";
+import { useSendBackQuotes } from "@/hooks/use-send-back-quotes";
 import { remoteConnectionIcon } from "@/hooks/use-project-remotes";
 import { useProjectRemotesContext } from "@/hooks/project-remotes-context";
 import { useAgentTabFocus } from "@/hooks/agent-tab-focus-context";
 import { useConversationSettings } from "@/hooks/use-conversation-settings";
 import type { Project, ExecutionMode, AgentType, AgentProviderInfo, WorkflowRun, Task } from "@/lib/api";
-import { getAgentProviders, translateText, branchAgentSession, sendAgentSessionMessage, api } from "@/lib/api";
+import { getAgentProviders, translateText, branchAgentSession, api } from "@/lib/api";
 import { useMachineModels } from "@/hooks/use-machine-models";
 import { toast } from "sonner";
 import { UserInputMarkers } from "./user-input-markers";
@@ -323,6 +326,11 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
   function AgentConversation({ projectId, branch, sessionId, navPending, setSessionUrlParam, project, onAgentModeChange, onTaskCompleted, onSessionStarted, onSessionTitleUpdated, onSessionSelected, onStatusChange, onNewConversation, onActiveSessionChange, onActiveSessionResultAtChange, onActiveSessionTurnEndAtChange, onOpenSchedule, onOpenTask, preparingReviews, onReviewStarted, onViewPreparingReview, taskSessionRequest, onTaskSessionRequestHandled }, ref) {
   const [input, setInput] = useWorkspaceDraft(projectId, branch);
   const [pastes, setPastes] = useState<PasteEntry[]>([]);
+  // Quoted branch answers, persisted with the draft per workspace and shown
+  // only in the session they were quoted into (branch and source share one
+  // workspace, so they share this slot).
+  const sendBackQuoteStore = useSendBackQuotes(projectId, branch);
+  const { quotes: sendBackQuotes, update: updateSendBackQuotes } = sendBackQuoteStore;
   const [nextPasteId, setNextPasteId] = useState(1);
   const [permissionMode, setPermissionMode] = useState<"plan" | "edit">("edit");
   const [translateEnabled, setTranslateEnabled] = useState(false);
@@ -723,64 +731,47 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     getAgentMetadata(agentType, providers).displayName;
   const alternateBranchProviders = providers.filter((p) => p.type !== agentType);
 
-  // ---- Send-back: post a turn's answer into the session this one was branched from ----
+  // ---- Send-back: quote a turn's answer into the session this one was branched from ----
   const sendBackTargetId = session?.branchedFromSessionId ?? null;
   // Dividers at or below the branch point are copied history — sending them
   // back would echo content the parent already has. Only turns this branch
   // produced (entryIndex beyond the branch point) get the button. Missing
   // index (defensive; writes always pair it with the pointer) hides none.
   const sendBackBranchPoint = session?.branchedFromEntryIndex ?? -1;
-  // Soft resend guard, per turn_end entryIndex. Deliberately UI-state only:
-  // resending after a reload is legal, silently double-sending in one sitting
-  // is the mistake this prevents.
-  const [sentBackEntries, setSentBackEntries] = useState<Set<number>>(() => new Set());
-  const [sendingBackEntry, setSendingBackEntry] = useState<number | null>(null);
-  // Availability is fetched with the session payload; a 404 on send is the
-  // live signal that retention took the parent since — latch it so the button
-  // disables immediately instead of on the next payload refetch.
-  const [sendBackParentGone, setSendBackParentGone] = useState(false);
-  useEffect(() => {
-    setSentBackEntries(new Set());
-    setSendingBackEntry(null);
-    setSendBackParentGone(false);
-  }, [session?.id]);
+  const displayedSendBackQuotes = useMemo(
+    () => (session ? sendBackQuotes.filter((q) => q.targetSessionId === session.id) : []),
+    [session, sendBackQuotes],
+  );
+  const updateSendBackQuote = useCallback((key: string, text: string) => {
+    updateSendBackQuotes((prev) => prev.map((q) => (q.key === key ? { ...q, text } : q)));
+  }, [updateSendBackQuotes]);
+  const removeSendBackQuote = useCallback((key: string) => {
+    updateSendBackQuotes((prev) => prev.filter((q) => q.key !== key));
+  }, [updateSendBackQuotes]);
 
-  // Provenance preamble so the parent's agent (and a future card renderer)
-  // knows this is a consulted opinion, not the user speaking — anchor weight
-  // should be discounted accordingly.
-  const composeSendBackContent = useCallback((dividerIndex: number): string | null => {
+  // The click does not send: it puts the answer into the source session's
+  // composer as an editable quote chip and goes there, so the user can trim
+  // it and say what the source agent should look at. Re-quoting a turn whose
+  // chip is still pending just goes back to it.
+  const handleSendBack = useCallback((entryIndex: number, dividerIndex: number) => {
+    if (!sendBackTargetId || !session) return;
     const answer = extractTurnAnswer(messages, dividerIndex);
-    if (answer === null) return null;
-    return `以下是另一个 agent（${currentAgentName}）在分支会话中给出的意见，非用户本人观点，请自行判断是否采纳：\n\n${answer}`;
-  }, [messages, currentAgentName]);
-
-  // One click sends and follows — the mirror of branching, which creates the
-  // child session and navigates into it. No confirm step: the send is visible
-  // and answerable in the parent we just landed in.
-  const handleSendBack = useCallback(async (entryIndex: number, dividerIndex: number) => {
-    if (!sendBackTargetId || sendingBackEntry !== null) return;
-    const content = composeSendBackContent(dividerIndex);
-    if (content === null) {
+    if (answer === null) {
       toast.error("This turn has no text answer to send back");
       return;
     }
-    setSendingBackEntry(entryIndex);
-    try {
-      await sendAgentSessionMessage(sendBackTargetId, content);
-      setSentBackEntries((prev) => new Set(prev).add(entryIndex));
-      toast.success("Sent back to source session");
-      setSessionUrlParam?.(sendBackTargetId);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      const gone = msg.includes("404");
-      if (gone) setSendBackParentGone(true);
-      toast.error("Send back failed", {
-        description: gone ? "The source session no longer exists" : msg,
-      });
-    } finally {
-      setSendingBackEntry(null);
-    }
-  }, [sendBackTargetId, sendingBackEntry, composeSendBackContent, setSessionUrlParam]);
+    const key = sendBackQuoteKey(session.id, entryIndex);
+    const createdAt = Date.now();
+    updateSendBackQuotes((prev) => prev.some((q) => q.key === key) ? prev : [
+      ...prev,
+      { key, targetSessionId: sendBackTargetId, agentName: currentAgentName, original: answer, text: answer, createdAt },
+    ]);
+    setSessionUrlParam?.(sendBackTargetId);
+    // Land with the caret in the comment box, under the chip.
+    requestAnimationFrame(() => {
+      textareaWrapperRef.current?.querySelector("textarea")?.focus();
+    });
+  }, [sendBackTargetId, session, messages, currentAgentName, setSessionUrlParam, updateSendBackQuotes]);
 
   // Last persisted turn_end — rendered with "normal" emphasis as the
   // discoverable tail affordance; earlier stop points render "subtle".
@@ -1144,7 +1135,10 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     const intent = activeIntent;
     const pickedTasks = selectedTasks;
     const intentFromHistory = intent !== null && !!session;
-    if (!trimmedRaw && !hasFiles && !intentFromHistory) return;
+    // A quoted branch answer can be sent on its own: "here's what the other
+    // agent said" needs no comment.
+    const quotes = displayedSendBackQuotes.filter((q) => q.text.trim());
+    if (!trimmedRaw && !hasFiles && !intentFromHistory && quotes.length === 0) return;
 
     const submissionToken = Symbol("agent-submission");
     activeSubmissionRef.current = submissionToken;
@@ -1154,9 +1148,21 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     if (trimmedRaw) inputHistory.push(trimmedRaw);
     if (intent) setArmedIntent(null);
     if (pickedTasks.length > 0) setTaskSelection(null);
+    const quoteKeys = new Set(displayedSendBackQuotes.map((q) => q.key));
+    const capturedQuotes = displayedSendBackQuotes;
+    const quotesStorageKey = sendBackQuoteStore.storageKey;
+    if (quoteKeys.size > 0) updateSendBackQuotes((prev) => prev.filter((q) => !quoteKeys.has(q.key)));
     const restoreIntent = () => {
       if (intent) setArmedIntent({ key: intentKey, kind: intent });
       if (pickedTasks.length > 0) setTaskSelection({ key: intentKey, tasks: pickedTasks });
+      // Back into the workspace slot they came from, even if another
+      // workspace is on screen now; their session binding does the rest.
+      if (capturedQuotes.length > 0) {
+        updateSendBackQuotes(
+          (prev) => [...capturedQuotes, ...prev.filter((q) => !quoteKeys.has(q.key))],
+          quotesStorageKey,
+        );
+      }
     };
 
     // Always overlay "working" — even when the session is already running, the
@@ -1375,6 +1381,8 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
       }
     }
 
+    // After translation: the quoted opinion goes over as written.
+    content = prependSendBackQuotes(content, quotes);
     // After translation: the block is written for the agent, not the user.
     if (intent === "schedule") content = appendScheduleIntent(content);
     if (intent === "task") content = appendTaskIntent(content);
@@ -1853,10 +1861,10 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
                         finalizeBusy={isFinalizing}
                         onFinalize={handleFinalize}
                         sendBack={sendBackTargetId && (messageEntryIndices[index] ?? index) > sendBackBranchPoint ? {
-                          available: !sendBackParentGone && session?.branchedFromAvailable !== false,
-                          sent: sentBackEntries.has(messageEntryIndices[index] ?? index),
-                          busy: sendingBackEntry === (messageEntryIndices[index] ?? index),
-                          onSend: () => void handleSendBack(messageEntryIndices[index] ?? index, index),
+                          available: session?.branchedFromAvailable !== false,
+                          quoted: session ? sendBackQuotes.some((q) =>
+                            q.key === sendBackQuoteKey(session.id, messageEntryIndices[index] ?? index)) : false,
+                          onSend: () => handleSendBack(messageEntryIndices[index] ?? index, index),
                         } : undefined}
                       />
                     ) : (
@@ -1939,13 +1947,27 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
           {/* Attachment thumbnails/chips — only rendered when files are attached */}
           <AttachmentHeader uploads={uploads} workspaceKey={`${projectId}::${branch}`} apiRef={attachmentListRef} />
           <div className="relative flex w-full flex-col">
-            {remoteGrantsEnabled && (
-              <RemoteAccessChips
-                granted={remoteGrants.granted}
-                onRevoke={(server) => remoteGrants.toggle(server, false)}
+            {/* One shared chip row; collapses when no chip renders. */}
+            <div className="flex flex-wrap items-center gap-1.5 pl-12 pr-2 pt-1.5 pb-0.5 empty:hidden">
+              <SendBackQuoteChips
+                quotes={displayedSendBackQuotes}
+                onChange={updateSendBackQuote}
+                onRemove={removeSendBackQuote}
+                onUnwrap={(key) => {
+                  const quote = displayedSendBackQuotes.find((q) => q.key === key);
+                  if (!quote) return;
+                  setInput(unwrapQuoteIntoInput(input, quote));
+                  removeSendBackQuote(key);
+                }}
               />
-            )}
-            <SelectedTaskChips tasks={selectedTasks} onRemove={(task) => toggleSelectedTask(task, false)} />
+              {remoteGrantsEnabled && (
+                <RemoteAccessChips
+                  granted={remoteGrants.granted}
+                  onRevoke={(server) => remoteGrants.toggle(server, false)}
+                />
+              )}
+              <SelectedTaskChips tasks={selectedTasks} onRemove={(task) => toggleSelectedTask(task, false)} />
+            </div>
             {/* Translate badge row — only when enabled */}
             {translateEnabled && (
               <div className="flex items-center pl-12 pr-2 pt-1.5 pb-0.5">
@@ -2057,7 +2079,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
               >
                 <PromptInputSubmit
                   className="pointer-events-auto"
-                  disabled={(!input.trim() && !(activeIntent && session) && !isLoading) || isTranslating || isSubmitting || uploads.pending}
+                  disabled={(!input.trim() && !(activeIntent && session) && !displayedSendBackQuotes.some((q) => q.text.trim()) && !isLoading) || isTranslating || isSubmitting || uploads.pending}
                   status={isSubmitting || isTranslating || uploads.pending ? "submitted" : isLoading ? "streaming" : "ready"}
                 />
               </div>

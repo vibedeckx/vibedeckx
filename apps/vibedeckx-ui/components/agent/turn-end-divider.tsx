@@ -13,18 +13,16 @@ import {
 import { Check, CornerUpLeft, FileCheck, Loader2 } from "lucide-react";
 import type { AgentType } from "@/lib/api";
 
-/** Send-back affordance for branched sessions: post this turn's answer into the parent session. */
+/** Send-back affordance for branched sessions: quote this turn's answer into the parent session's composer. */
 export interface SendBackControl {
   /** False once the parent session no longer exists (reclaimed by retention). */
   available: boolean;
-  /** This turn's answer was already sent back (soft guard — resending is allowed). */
-  sent: boolean;
-  busy: boolean;
+  /** This turn's answer is already waiting as a quote in the parent's composer. */
+  quoted: boolean;
   /**
-   * Send this turn's answer to the parent session and go there. Composing the
-   * message (provenance preamble + the turn's final assistant text) and the
-   * "this turn has no text answer" case both belong to the caller — the button
-   * fires the action, it does not preview it.
+   * Quote this turn's answer into the parent session's composer and go there.
+   * Extracting the answer and the "this turn has no text answer" case belong
+   * to the caller — the button fires the action, it does not preview it.
    */
   onSend: () => void;
 }
@@ -56,16 +54,17 @@ const dividerButtonClass = (emphasis: "normal" | "subtle") =>
   );
 
 /**
- * Send-back button: one click posts this turn's answer into the parent session
- * and follows it there — the mirror of the branch button, which creates the
- * child session and navigates into it.
+ * Send-back button: one click quotes this turn's answer into the parent
+ * session's composer and follows it there — the mirror of the branch button,
+ * which creates the child session and navigates into it. Nothing is sent until
+ * the user sends it from the parent, with or without a comment.
  */
 function SendBackButton({ sendBack, emphasis }: { sendBack: SendBackControl; emphasis: "normal" | "subtle" }) {
   const label = !sendBack.available
     ? "Source session no longer exists"
-    : sendBack.sent
-      ? "Sent — click to send again"
-      : "Send this answer back to the source session";
+    : sendBack.quoted
+      ? "Quoted in the source session — click to go there"
+      : "Quote this answer in the source session";
 
   const button = (
     <Button
@@ -73,14 +72,12 @@ function SendBackButton({ sendBack, emphasis }: { sendBack: SendBackControl; emp
       size="icon"
       className={dividerButtonClass(emphasis)}
       aria-label="Send back to source session"
-      disabled={!sendBack.available || sendBack.busy}
+      disabled={!sendBack.available}
       onClick={sendBack.onSend}
     >
-      {sendBack.busy
-        ? <Loader2 className="h-4 w-4 animate-spin" />
-        : sendBack.sent
-          ? <Check className="h-4 w-4" />
-          : <CornerUpLeft className="h-4 w-4" />}
+      {sendBack.quoted
+        ? <Check className="h-4 w-4" />
+        : <CornerUpLeft className="h-4 w-4" />}
     </Button>
   );
 

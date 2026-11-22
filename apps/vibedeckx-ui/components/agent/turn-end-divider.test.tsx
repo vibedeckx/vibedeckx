@@ -121,11 +121,11 @@ describe("TurnEndDivider send-back affordance", () => {
     expect(sendBackBtn()).toBeNull();
   });
 
-  it("sends on a single click — no confirm step", () => {
+  it("quotes on a single click — no confirm step", () => {
     const onSend = vi.fn();
     act(() => {
       root!.render(<TurnEndDivider {...dividerProps} sendBack={{
-        available: true, sent: false, busy: false, onSend,
+        available: true, quoted: false, onSend,
       }} />);
     });
     const btn = sendBackBtn()!;
@@ -134,23 +134,23 @@ describe("TurnEndDivider send-back affordance", () => {
     expect(onSend).toHaveBeenCalledTimes(1);
   });
 
-  it("does not fire while a send is in flight", () => {
+  it("shows the quoted state but stays clickable (goes back to the pending quote)", () => {
     const onSend = vi.fn();
     act(() => {
       root!.render(<TurnEndDivider {...dividerProps} sendBack={{
-        available: true, sent: false, busy: true, onSend,
+        available: true, quoted: true, onSend,
       }} />);
     });
     const btn = sendBackBtn()!;
-    expect(btn.disabled).toBe(true);
+    expect(btn.disabled).toBe(false);
     act(() => { btn.click(); });
-    expect(onSend).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledTimes(1);
   });
 
   it("disables the button when the parent session is gone", () => {
     act(() => {
       root!.render(<TurnEndDivider {...dividerProps} sendBack={{
-        available: false, sent: false, busy: false, onSend: vi.fn(),
+        available: false, quoted: false, onSend: vi.fn(),
       }} />);
     });
     expect(sendBackBtn()!.disabled).toBe(true);

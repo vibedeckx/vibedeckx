@@ -195,8 +195,9 @@ export function RemoteAccessChips({
   onRevoke: (server: SessionRemoteGrant) => void;
 }) {
   if (granted.length === 0) return null;
+  // Bare pills: the composer owns the shared chip row.
   return (
-    <div className="flex flex-wrap items-center gap-1.5 pl-12 pr-2 pt-1.5 pb-0.5">
+    <>
       {granted.map((server) => (
         <button
           key={server.id}
@@ -223,6 +224,6 @@ export function RemoteAccessChips({
           <X className="size-3" />
         </button>
       ))}
-    </div>
+    </>
   );
 }
