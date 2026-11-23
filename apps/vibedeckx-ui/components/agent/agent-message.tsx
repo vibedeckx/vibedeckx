@@ -48,6 +48,8 @@ import { takeScheduleMarker } from "@/lib/schedule-intent";
 import { stripTasksCreatedNote, takeTaskMarker } from "@/lib/task-intent";
 import { takeSelectedTasksMarker, type SelectedTaskRef } from "@/lib/selected-tasks";
 import { SelectedTasksMeta } from "./task-ref-link";
+import { BranchOpinionCard } from "./branch-opinion-card";
+import { splitBranchOpinions } from "@/lib/send-back-quote";
 import { Fragment, useEffect, useMemo, useState } from "react";
 
 interface AgentMessageProps {
@@ -168,6 +170,21 @@ function takeHeaderBlocks(text: string): {
     text: selected.text, remoteNames: remotes.names, scheduled: schedule.found, tasked: task.found, hadNote: note.found,
     selectedTasks: selected.refs,
   };
+}
+
+/** Branch-opinion blocks render as cards; the text around them as usual. */
+function renderUserText(text: string) {
+  const segments = splitBranchOpinions(text);
+  if (segments.length === 1 && segments[0].kind === "text") return renderTextWithVPaste(text);
+  return (
+    <div className="space-y-2">
+      {segments.map((seg, i) =>
+        seg.kind === "opinion"
+          ? <BranchOpinionCard key={i} agentName={seg.agentName} edited={seg.edited} text={seg.text} />
+          : <Fragment key={i}>{renderTextWithVPaste(seg.text)}</Fragment>
+      )}
+    </div>
+  );
 }
 
 function renderTextWithVPaste(text: string) {
@@ -307,11 +324,11 @@ function UserMessage({
           style={{ fontSize: "var(--conv-font-size, 14px)" }}
         >
           {typeof body === "string" ? (
-            renderTextWithVPaste(body)
+            renderUserText(body)
           ) : (
             body.map((part, i) =>
               part.type === "text" ? (
-                <Fragment key={i}>{renderTextWithVPaste(part.text)}</Fragment>
+                <Fragment key={i}>{renderUserText(part.text)}</Fragment>
               ) : (
                 <div key={i} className="mt-2">
                   <ZoomableImage

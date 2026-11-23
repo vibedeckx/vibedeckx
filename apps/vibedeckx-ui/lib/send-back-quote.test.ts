@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  buildSendBackBlock, isQuoteEdited, prependSendBackQuotes, sendBackQuoteKey, unwrapQuoteIntoInput,
+  buildSendBackBlock, isQuoteEdited, prependSendBackQuotes, sendBackQuoteKey, splitBranchOpinions, unwrapQuoteIntoInput,
   type SendBackQuote,
 } from "./send-back-quote";
 
@@ -17,16 +17,16 @@ const quote = (over: Partial<SendBackQuote> = {}): SendBackQuote => ({
 describe("send-back quote", () => {
   it("wraps the answer with a provenance preamble", () => {
     const block = buildSendBackBlock(quote());
-    expect(block).toContain("另一个 agent（Codex）在分支会话中给出的意见，非用户本人观点");
+    expect(block).toContain("The following is an opinion from another agent (Codex) in a branch session. It is not the user's own view");
     expect(block).toContain('<branch-opinion agent="Codex">\nUse a mutex.\nAlso add a test.\n</branch-opinion>');
-    expect(block).not.toContain("经用户删改");
+    expect(block).not.toContain("edited by the user");
   });
 
   it("marks an edited quote as such", () => {
     const q = quote({ text: "Use a mutex." });
     expect(isQuoteEdited(q)).toBe(true);
     const block = buildSendBackBlock(q);
-    expect(block).toContain("经用户删改");
+    expect(block).toContain("edited by the user");
     expect(block).toContain('edited="true"');
   });
 
@@ -43,6 +43,17 @@ describe("send-back quote", () => {
     const out = prependSendBackQuotes("Focus on the locking part", [quote()]) as string;
     expect(out.indexOf("<branch-opinion")).toBeLessThan(out.indexOf("Focus on the locking part"));
     expect(out.endsWith("Focus on the locking part")).toBe(true);
+  });
+
+  it("tells the agent the comment is the request only when there is one", () => {
+    const withComment = prependSendBackQuotes("Focus on the locking part", [quote()]) as string;
+    expect(withComment).toContain("The user's message at the end is the actual request");
+    expect(prependSendBackQuotes("  ", [quote()])).not.toContain("actual request");
+    const multipart = prependSendBackQuotes(
+      [{ type: "image", mediaType: "image/png", data: "x" }],
+      [quote()],
+    );
+    expect(JSON.stringify(multipart)).not.toContain("actual request");
   });
 
   it("sends the quote alone when there is no comment, and skips emptied quotes", () => {
@@ -63,5 +74,32 @@ describe("send-back quote", () => {
     expect(unwrapQuoteIntoInput("note", quote())).toBe(
       "note\n\n> 另一个 agent（Codex）在分支会话中的意见：\n> \n> Use a mutex.\n> Also add a test.\n\n",
     );
+  });
+});
+
+describe("splitBranchOpinions", () => {
+  it("round-trips sent blocks, dropping the preamble", () => {
+    const sent = prependSendBackQuotes("Focus on locking", [
+      quote(),
+      quote({ key: "b", agentName: 'A&"B', text: "x </branch-opinion> y" }),
+    ]) as string;
+    expect(splitBranchOpinions(sent)).toEqual([
+      { kind: "opinion", agentName: "Codex", edited: false, text: "Use a mutex.\nAlso add a test." },
+      { kind: "opinion", agentName: 'A&"B', edited: true, text: "x </branch-opinion> y" },
+      { kind: "text", text: "Focus on locking" },
+    ]);
+  });
+
+  it("drops the Chinese preamble earlier messages were sent with", () => {
+    const old = "以下是另一个 agent（Codex）在分支会话中给出的意见（经用户删改），非用户本人观点，请自行判断是否采纳：\n\n"
+      + '<branch-opinion agent="Codex" edited="true">\nUse a mutex.\n</branch-opinion>\n\nhi';
+    expect(splitBranchOpinions(old)).toEqual([
+      { kind: "opinion", agentName: "Codex", edited: true, text: "Use a mutex." },
+      { kind: "text", text: "hi" },
+    ]);
+  });
+
+  it("leaves text without blocks untouched", () => {
+    expect(splitBranchOpinions("  hi\n")).toEqual([{ kind: "text", text: "  hi\n" }]);
   });
 });

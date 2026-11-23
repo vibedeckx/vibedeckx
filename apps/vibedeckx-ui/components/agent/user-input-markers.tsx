@@ -6,6 +6,7 @@ import { findScrollParent } from "@/lib/scroll";
 import { VREMOTES_MARKER_RE } from "./vpaste-chip";
 import { VSCHEDULE_MARKER_RE } from "@/lib/schedule-intent";
 import { VTASK_MARKER_RE, VTASKS_CREATED_MARKER_RE } from "@/lib/task-intent";
+import { splitBranchOpinions } from "@/lib/send-back-quote";
 
 function getMessagePreview(msg: AgentMessage): string {
   if (msg.type !== "user") return "";
@@ -22,12 +23,15 @@ function getMessagePreview(msg: AgentMessage): string {
   // The hub appends a <vremotes> grant block to every message of a granted
   // session (and the Schedule / Task chips a <vschedule> / <vtask> block); a marker's preview
   // should show what the user wrote.
-  const firstLine = text.replace(VREMOTES_MARKER_RE, "").replace(VSCHEDULE_MARKER_RE, "").replace(VTASK_MARKER_RE, "")
+  const segments = splitBranchOpinions(text);
+  const ownText = segments.filter((s) => s.kind === "text").map((s) => s.text).join("\n");
+  const firstLine = ownText.replace(VREMOTES_MARKER_RE, "").replace(VSCHEDULE_MARKER_RE, "").replace(VTASK_MARKER_RE, "")
     .replace(VTASKS_CREATED_MARKER_RE, "")
     .trim().split("\n")[0] ?? "";
   const truncated =
     firstLine.length > 80 ? firstLine.slice(0, 77) + "..." : firstLine;
   return truncated || (hasImages ? "(Image)"
+    : segments.some((s) => s.kind === "opinion") ? "(Branch opinion)"
     : text.includes("<vschedule>") ? "(Schedule)"
     : text.includes("<vtask>") ? "(Task)" : "");
 }
