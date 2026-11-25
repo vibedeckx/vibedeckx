@@ -10,6 +10,7 @@
  * is context for the agent, not something the user said.
  */
 import type { Storage } from "./storage/types.js";
+import { RESPONSE_LANGUAGE_HINT_ABOVE } from "./response-language-hint.js";
 
 /** Strip the block from text destined for a title prompt or a UI preview. */
 export const VTASKS_CREATED_BLOCK_RE = /<vtasks-created(?:\s[^>]*)?>[\s\S]*?<\/vtasks-created>/g;
@@ -49,6 +50,7 @@ export async function buildTasksCreatedContext(
       '<vtasks-created note="Tasks the user created from your earlier propose_task proposals.'
         + ' For reference only, no action needed. Pass an id as parent_task_id to file sub-tasks under it.">',
       ...lines,
+      RESPONSE_LANGUAGE_HINT_ABOVE,
       "</vtasks-created>",
     ].join("\n"),
     ids: visible.map((task) => task.id),

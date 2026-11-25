@@ -1,5 +1,6 @@
 import type { ContentPart } from "../../agent-types.js";
 import { FX_METHODS, FxEnvelopeSchema, FxUpdateParamsSchema, FxUpdateSchema, FxPermissionParamsSchema } from "./schema.js";
+import { RESPONSE_LANGUAGE_HINT_BELOW } from "../../response-language-hint.js";
 
 export interface FxSessionOptions { cwd: string; systemPrompt?: string; crossRemoteMcp?: { url: string; token: string }; sessionToolsMcp?: { url: string; token: string } }
 
@@ -66,6 +67,7 @@ You are in PLAN MODE. Nothing enforces this technically, so you must follow thes
 - Do not run commands that change the workspace or repository as a side effect: formatters, linters with --fix, code generators, dependency installs (npm/pnpm/yarn/pip install and similar), builds or test runs that write output into the workspace, or git write operations (add, commit, stash, checkout, switch, reset, restore, merge, rebase, pull, push, branch or tag changes).
 - Read-only inspection is allowed: reading and searching files, git status/log/diff/show, and commands that only print information.
 - Reply with your plan or the requested analysis. The user will switch to edit mode when changes should be made.
+${RESPONSE_LANGUAGE_HINT_BELOW}
 </vibedeckx-plan-mode>`;
 
 /** Prefix plan-mode instructions as their own text block, ahead of the user's content. */

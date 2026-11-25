@@ -1,4 +1,5 @@
 import type { ContentPart } from "@/hooks/use-agent-session";
+import { RESPONSE_LANGUAGE_HINT } from "./response-language-hint";
 
 /**
  * The composer's Task chip. Selecting it makes the next message ask the agent
@@ -23,6 +24,7 @@ export const TASK_INTENT_BLOCK = [
   "- Propose several tasks in one call if the user asks to split the work.",
   "- If you can't tell what should be recorded, ask instead of guessing. If the propose_task tool is not available,"
     + " say so.",
+  RESPONSE_LANGUAGE_HINT,
   "</vtask>",
 ].join("\n");
 

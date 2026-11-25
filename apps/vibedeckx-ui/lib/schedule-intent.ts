@@ -1,4 +1,5 @@
 import type { ContentPart } from "@/hooks/use-agent-session";
+import { RESPONSE_LANGUAGE_HINT } from "./response-language-hint";
 
 /**
  * The composer's Schedule chip. Selecting it makes the next message ask the
@@ -19,6 +20,7 @@ export const SCHEDULE_INTENT_BLOCK = [
     + " (or a command): paths, commands, what counts as pass or fail, what to report.",
   "- Only propose the schedule: don't do the work itself now, and don't write cron jobs or scripts for it. If you can't"
     + " tell what should be scheduled, ask instead of guessing. If the propose_schedule tool is not available, say so.",
+  RESPONSE_LANGUAGE_HINT,
   "</vschedule>",
 ].join("\n");
 

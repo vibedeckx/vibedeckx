@@ -10,6 +10,7 @@
  */
 import type { ContentPart } from "./agent-types.js";
 import type { RemoteServer, Storage } from "./storage/types.js";
+import { RESPONSE_LANGUAGE_HINT_ABOVE } from "./response-language-hint.js";
 
 /** Strip the hub-injected block from text destined for a title prompt or a UI preview. */
 export const VREMOTES_BLOCK_RE = /<vremotes(?:\s[^>]*)?>[\s\S]*?<\/vremotes>/g;
@@ -77,6 +78,7 @@ export async function buildRemoteGrantContext(
     "Remote access is for inspection and diagnosis. Make code changes (editing files, git operations, installing dependencies)"
       + " in the local workspace, even when the problem was found on a remote; only modify a remote machine when the user explicitly asks for the change to be made there."
       + " If a fix can only be applied on the remote (for example, machine-specific config), propose it and ask before changing anything.",
+    RESPONSE_LANGUAGE_HINT_ABOVE,
     "</vremotes>",
   ].join("\n");
 }
