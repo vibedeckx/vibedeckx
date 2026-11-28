@@ -302,12 +302,20 @@ export function ExecutorForm({
             <Button
               type="button"
               variant="outline"
+              className="min-w-24"
               onClick={() => onOpenChange(false)}
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={loading || !name.trim() || !command.trim()}>
-              {loading ? "Saving..." : isEdit ? "Save" : "Add"}
+            {/* Label stays put while saving: the disabled state is the feedback,
+                and success closes the dialog. */}
+            <Button
+              type="submit"
+              className="min-w-24"
+              aria-busy={loading}
+              disabled={loading || !name.trim() || !command.trim()}
+            >
+              {isEdit ? "Save" : "Add"}
             </Button>
           </DialogFooter>
         </form>
