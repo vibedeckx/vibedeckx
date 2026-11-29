@@ -7,6 +7,7 @@ import {
 } from "../branch-activity.js";
 import { proxyStatus, proxyToRemoteAuto } from "../utils/remote-proxy.js";
 import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
+import { resolveProjectAgentMachine } from "../utils/project-machine.js";
 import "../server-types.js";
 
 /**
@@ -91,17 +92,20 @@ const routes: FastifyPluginAsync = async (fastify) => {
       const overlayResponse = (computed: Map<string, BranchActivityState>) =>
         toResponse(overlayOrchestratorActivity(computed, localOrchestrator));
 
+      // A legacy "local"/"remote" agent_mode means the primary machine, the
+      // same resolution the session list uses.
+      const agentMode = await resolveProjectAgentMachine(fastify.storage, project);
       const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(
-        project.id, project.agent_mode,
+        project.id, agentMode,
       );
       if (!remoteConfig) {
-        // No machine (misconfigured, or a legacy "local" agent_mode) — no
-        // agent state, but still surface the local orchestrator dot.
+        // No machine to ask — no agent state, but still surface the local
+        // orchestrator dot.
         return reply.code(200).send(overlayResponse(new Map()));
       }
       const params = new URLSearchParams({ path: remoteConfig.remote_path });
       const result = await proxyAuto(
-        project.agent_mode,
+        agentMode,
         "GET",
         `/api/path/branches/activity?${params.toString()}`,
       );
