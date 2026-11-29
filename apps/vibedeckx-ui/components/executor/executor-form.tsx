@@ -302,7 +302,6 @@ export function ExecutorForm({
             <Button
               type="button"
               variant="outline"
-              className="min-w-24"
               onClick={() => onOpenChange(false)}
             >
               Cancel
@@ -311,7 +310,6 @@ export function ExecutorForm({
                 and success closes the dialog. */}
             <Button
               type="submit"
-              className="min-w-24"
               aria-busy={loading}
               disabled={loading || !name.trim() || !command.trim()}
             >
