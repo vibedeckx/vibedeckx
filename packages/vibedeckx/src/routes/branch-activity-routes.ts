@@ -70,7 +70,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
     },
   );
 
-  // Project-based: local DB or proxy to remote depending on project.agent_mode.
+  // Project-based: proxied to the machine named by project.agent_mode.
   fastify.get<{ Params: { projectId: string } }>(
     "/api/projects/:projectId/branches/activity",
     async (req, reply) => {
@@ -82,48 +82,41 @@ const routes: FastifyPluginAsync = async (fastify) => {
         return reply.code(404).send({ error: "Project not found" });
       }
 
-      if (project.agent_mode !== "local") {
-        // The chat orchestrator always runs locally (even for remote projects —
-        // chat-session-routes use the local manager, never a proxy), so its
-        // `main-*` dot state lives in THIS node's dedupe cache, not the remote's
-        // agent snapshot. Overlay it onto every return so a project switch-and-
-        // return doesn't drop the orchestrator dot. See `overlayOrchestratorActivity`.
-        const localOrchestrator = fastify.agentSessionManager.getProjectBranchStates(project.id);
-        const overlayResponse = (computed: Map<string, BranchActivityState>) =>
-          toResponse(overlayOrchestratorActivity(computed, localOrchestrator));
+      // The chat orchestrator always runs locally (even for remote projects —
+      // chat-session-routes use the local manager, never a proxy), so its
+      // `main-*` dot state lives in THIS node's dedupe cache, not the remote's
+      // agent snapshot. Overlay it onto every return so a project switch-and-
+      // return doesn't drop the orchestrator dot. See `overlayOrchestratorActivity`.
+      const localOrchestrator = fastify.agentSessionManager.getProjectBranchStates(project.id);
+      const overlayResponse = (computed: Map<string, BranchActivityState>) =>
+        toResponse(overlayOrchestratorActivity(computed, localOrchestrator));
 
-        const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(
-          project.id, project.agent_mode,
-        );
-        if (!remoteConfig) {
-          // Remote misconfigured — no remote agent state, but still surface the
-          // local orchestrator dot.
+      const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(
+        project.id, project.agent_mode,
+      );
+      if (!remoteConfig) {
+        // No machine (misconfigured, or a legacy "local" agent_mode) — no
+        // agent state, but still surface the local orchestrator dot.
+        return reply.code(200).send(overlayResponse(new Map()));
+      }
+      const params = new URLSearchParams({ path: remoteConfig.remote_path });
+      const result = await proxyAuto(
+        project.agent_mode,
+        "GET",
+        `/api/path/branches/activity?${params.toString()}`,
+      );
+      if (!result.ok) {
+        // Older remote backend may not have this endpoint yet — degrade
+        // gracefully (local orchestrator dot only) so the sidebar isn't
+        // broken during a partial rollout.
+        if (result.status === 404) {
           return reply.code(200).send(overlayResponse(new Map()));
         }
-        const params = new URLSearchParams({ path: remoteConfig.remote_path });
-        const result = await proxyAuto(
-          project.agent_mode,
-          "GET",
-          `/api/path/branches/activity?${params.toString()}`,
-        );
-        if (!result.ok) {
-          // Older remote backend may not have this endpoint yet — degrade
-          // gracefully (local orchestrator dot only) so the sidebar isn't
-          // broken during a partial rollout.
-          if (result.status === 404) {
-            return reply.code(200).send(overlayResponse(new Map()));
-          }
-          return reply.code(proxyStatus(result)).send(result.data);
-        }
-        return reply.code(200).send(
-          overlayResponse(fromResponse(result.data as BranchActivityResponse)),
-        );
+        return reply.code(proxyStatus(result)).send(result.data);
       }
-
-      const sessions = await fastify.storage.agentSessions.getProjectedByProjectId(project.id, "project-activity");
-      const computed = computeBranchActivity(sessions);
-      const orchestrator = fastify.agentSessionManager.getProjectBranchStates(project.id);
-      return reply.code(200).send(toResponse(overlayOrchestratorActivity(computed, orchestrator)));
+      return reply.code(200).send(
+        overlayResponse(fromResponse(result.data as BranchActivityResponse)),
+      );
     },
   );
 };

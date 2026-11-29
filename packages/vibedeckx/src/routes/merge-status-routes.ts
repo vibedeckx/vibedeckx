@@ -18,8 +18,7 @@ import type { Project } from "../storage/types.js";
  */
 
 export type MergeStatusRepository =
-  | { kind: "local"; label: "Local" }
-  | { kind: "remote"; remoteServerId: string; label: string };
+  { kind: "remote"; remoteServerId: string; label: string };
 
 export type TargetSource = "request" | "stored" | "default";
 
@@ -208,7 +207,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
     },
   );
 
-  // Project-based: local computation or proxy to remote for remote-only projects.
+  // Project-based: proxied to the project's primary machine.
   fastify.post<{ Params: { id: string }; Body: { comparisons?: unknown } }>(
     "/api/projects/:id/branches/merge-status",
     async (req, reply) => {
@@ -231,50 +230,36 @@ const routes: FastifyPluginAsync = async (fastify) => {
       );
       const resolved = resolveTargets(comparisons, storedTargets);
 
-      if (!project.path) {
-        const remoteConfig = await getRemoteConfig(fastify, project);
-        if (!remoteConfig) {
-          return reply.code(400).send({ error: "Project has no local path" });
-        }
-        const result = await proxyToRemoteAuto(
-          remoteConfig.serverId,
-          "POST",
-          "/api/path/branches/merge-status",
-          { path: remoteConfig.remotePath, comparisons: resolved.comparisons },
-          { reverseConnectManager: fastify.reverseConnectManager },
-        );
-        if (!result.ok) {
-          return reply.code(proxyStatus(result)).send(result.data);
-        }
-        const entries = parseRemoteEntries(result.data, resolved.comparisons);
-        if (!entries) {
-          return reply.code(502).send({ error: "Remote merge-status response invalid" });
-        }
-        return reply.code(200).send({
-          repository: {
-            kind: "remote",
-            remoteServerId: remoteConfig.serverId,
-            label: remoteConfig.serverName,
-          } satisfies MergeStatusRepository,
-          entries: annotateEntries(
-            entries,
-            resolved.comparisons,
-            resolved.sources,
-          ),
-        });
+      const remoteConfig = await getRemoteConfig(fastify, project);
+      if (!remoteConfig) {
+        return reply.code(400).send({ error: "Project has no machine to run on" });
       }
-
-      try {
-        const entries = await computeMergeStatusPairs(project.path, resolved.comparisons);
-        return reply.code(200).send({
-          repository: { kind: "local", label: "Local" } satisfies MergeStatusRepository,
-          entries: annotateEntries(entries, resolved.comparisons, resolved.sources),
-        });
-      } catch (error) {
-        const statusCode = (error as { statusCode?: number }).statusCode ?? 500;
-        const message = error instanceof Error ? error.message : "Failed to compute merge status";
-        return reply.code(statusCode).send({ error: message });
+      const result = await proxyToRemoteAuto(
+        remoteConfig.serverId,
+        "POST",
+        "/api/path/branches/merge-status",
+        { path: remoteConfig.remotePath, comparisons: resolved.comparisons },
+        { reverseConnectManager: fastify.reverseConnectManager },
+      );
+      if (!result.ok) {
+        return reply.code(proxyStatus(result)).send(result.data);
       }
+      const entries = parseRemoteEntries(result.data, resolved.comparisons);
+      if (!entries) {
+        return reply.code(502).send({ error: "Remote merge-status response invalid" });
+      }
+      return reply.code(200).send({
+        repository: {
+          kind: "remote",
+          remoteServerId: remoteConfig.serverId,
+          label: remoteConfig.serverName,
+        } satisfies MergeStatusRepository,
+        entries: annotateEntries(
+          entries,
+          resolved.comparisons,
+          resolved.sources,
+        ),
+      });
     },
   );
 

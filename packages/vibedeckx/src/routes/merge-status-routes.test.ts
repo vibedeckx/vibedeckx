@@ -14,6 +14,7 @@ vi.mock("../utils/remote-proxy.js", () => ({
   proxyStatus: (result: { status: number }, fallback = 502) => result.status > 0 ? result.status : fallback,
 }));
 
+import { loopbackProxy } from "../__fixtures__/loopback-worker.js";
 import mergeStatusRoutes from "./merge-status-routes.js";
 
 function run(cwd: string, args: string[]): void {
@@ -27,6 +28,8 @@ describe("merge-status repository descriptor", () => {
   let repo: string;
   let remoteA: ProjectRemote;
   let remoteB: ProjectRemote;
+  // Project "local" lives on this machine; the app doubles as its worker.
+  let machineId: string;
   let emitted: GlobalEvent[];
 
   beforeEach(async () => {
@@ -44,7 +47,9 @@ describe("merge-status repository descriptor", () => {
     run(repo, ["branch", "release"]);
 
     storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
-    await storage.projects.create({ id: "local", name: "Local project", path: repo });
+    await storage.projects.create({ id: "local", name: "Local project", path: null });
+    machineId = (await storage.remoteServers.create({ name: "This machine" })).id;
+    await storage.projectRemotes.add({ project_id: "local", remote_server_id: machineId, remote_path: repo });
     await storage.projects.create({ id: "remote", name: "Remote project", path: null });
     const serverA = await storage.remoteServers.create({ name: "Remote A" });
     const serverB = await storage.remoteServers.create({ name: "Remote B" });
@@ -65,6 +70,7 @@ describe("merge-status repository descriptor", () => {
     app.decorate("eventBus", { emit: (event: GlobalEvent) => emitted.push(event) } as never);
     await app.register(mergeStatusRoutes);
     await app.ready();
+    proxyToRemoteAuto.mockImplementation(loopbackProxy({ [machineId]: app }));
   });
 
   afterEach(async () => {
@@ -79,11 +85,11 @@ describe("merge-status repository descriptor", () => {
     payload: { comparisons: [] },
   });
 
-  it("labels a local merge-status response as Local", async () => {
+  it("labels this machine's merge-status response with its name", async () => {
     const response = await postBatch("local");
 
     expect(response.statusCode).toBe(200);
-    expect(response.json().repository).toEqual({ kind: "local", label: "Local" });
+    expect(response.json().repository).toEqual({ kind: "remote", remoteServerId: machineId, label: "This machine" });
   });
 
   it("labels a remote-only response with the current primary remote identity", async () => {

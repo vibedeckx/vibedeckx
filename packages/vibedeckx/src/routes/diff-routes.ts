@@ -247,7 +247,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
     const branch = req.query.branch;
     const commit = req.query.commit;
     const compareTo = req.query.compareTo;
-    const target = req.query.target;
 
     if (commit && !/^[0-9a-f]+$/i.test(commit)) {
       return reply.code(400).send({ error: "Invalid commit hash" });
@@ -257,35 +256,22 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(400).send({ error: "commit and compareTo are mutually exclusive" });
     }
 
-    const useRemote = target === 'remote'
-      || (!target && !project.path);
-
-    if (useRemote) {
-      const remoteConfig = await getRemoteConfig(fastify, project);
-      if (!remoteConfig) {
-        return reply.code(400).send({ error: "Project has no remote configuration" });
-      }
-      const params = [`path=${encodeURIComponent(remoteConfig.remotePath)}`];
-      if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
-      if (commit) params.push(`commit=${encodeURIComponent(commit)}`);
-      if (compareTo) params.push(`compareTo=${encodeURIComponent(compareTo)}`);
-      const result = await proxyToRemoteAuto(
-        remoteConfig.serverId,
-        "GET",
-        `/api/path/diff?${params.join("&")}`,
-        undefined,
-        { reverseConnectManager: fastify.reverseConnectManager }
-      );
-      return reply.code(proxyStatus(result)).send(result.data);
+    const remoteConfig = await getRemoteConfig(fastify, project);
+    if (!remoteConfig) {
+      return reply.code(400).send({ error: "Project has no remote configuration" });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    const cwd = resolveWorktreePath(project.path, branch ?? null);
-    const { code, body } = await loadDiff(cwd, commit, compareTo);
-    return reply.code(code).send(body);
+    const params = [`path=${encodeURIComponent(remoteConfig.remotePath)}`];
+    if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
+    if (commit) params.push(`commit=${encodeURIComponent(commit)}`);
+    if (compareTo) params.push(`compareTo=${encodeURIComponent(compareTo)}`);
+    const result = await proxyToRemoteAuto(
+      remoteConfig.serverId,
+      "GET",
+      `/api/path/diff?${params.join("&")}`,
+      undefined,
+      { reverseConnectManager: fastify.reverseConnectManager }
+    );
+    return reply.code(proxyStatus(result)).send(result.data);
   });
 
   // Get commits for a project (project-based)
@@ -303,36 +289,22 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
     const branch = req.query.branch;
     const limit = parseInt(req.query.limit || "20", 10);
-    const target = req.query.target;
 
-    const useRemote = target === 'remote'
-      || (!target && !project.path);
-
-    if (useRemote) {
-      const remoteConfig = await getRemoteConfig(fastify, project);
-      if (!remoteConfig) {
-        return reply.code(400).send({ error: "Project has no remote configuration" });
-      }
-      const params = [`path=${encodeURIComponent(remoteConfig.remotePath)}`];
-      if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
-      params.push(`limit=${limit}`);
-      const result = await proxyToRemoteAuto(
-        remoteConfig.serverId,
-        "GET",
-        `/api/path/commits?${params.join("&")}`,
-        undefined,
-        { reverseConnectManager: fastify.reverseConnectManager }
-      );
-      return reply.code(proxyStatus(result)).send(result.data);
+    const remoteConfig = await getRemoteConfig(fastify, project);
+    if (!remoteConfig) {
+      return reply.code(400).send({ error: "Project has no remote configuration" });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    const cwd = resolveWorktreePath(project.path, branch ?? null);
-
-    return reply.code(200).send({ commits: await loadCommits(cwd, limit) });
+    const params = [`path=${encodeURIComponent(remoteConfig.remotePath)}`];
+    if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
+    params.push(`limit=${limit}`);
+    const result = await proxyToRemoteAuto(
+      remoteConfig.serverId,
+      "GET",
+      `/api/path/commits?${params.join("&")}`,
+      undefined,
+      { reverseConnectManager: fastify.reverseConnectManager }
+    );
+    return reply.code(proxyStatus(result)).send(result.data);
   });
 };
 

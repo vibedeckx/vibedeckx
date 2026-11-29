@@ -1,6 +1,5 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import fp from "fastify-plugin";
-import path from "path";
 import { resolveWorktreePath } from "../utils/worktree-paths.js";
 import { ensurePathProjectId } from "../utils/path-project.js";
 import { proxyStatus, proxyToRemoteAuto } from "../utils/remote-proxy.js";
@@ -66,7 +65,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
     }
   });
 
-  // List terminals for a project (local + remote)
+  // List terminals for a project (all on its machines; the hub runs none)
   fastify.get<{ Params: { projectId: string }; Querystring: { branch?: string } }>(
     "/api/projects/:projectId/terminals",
     async (req, reply) => {
@@ -79,11 +78,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
       }
 
       const branch = req.query.branch !== undefined ? (req.query.branch || null) : undefined;
-
-      // Local terminals (filtered by branch)
-      const localTerminals = fastify.processManager
-        .getTerminals(req.params.projectId, branch)
-        .map((t) => ({ ...t, location: "local" as const }));
 
       // Remote terminals from remoteExecutorMap (filtered by project and branch)
       const remoteTerminals: Array<{
@@ -107,12 +101,11 @@ const routes: FastifyPluginAsync = async (fastify) => {
         });
       }
 
-      const terminals = [...localTerminals, ...remoteTerminals];
-      return reply.code(200).send({ terminals });
+      return reply.code(200).send({ terminals: remoteTerminals });
     }
   );
 
-  // Create a new terminal (local or remote)
+  // Create a new terminal on one of the project's machines
   fastify.post<{
     Params: { projectId: string };
     Body: { cwd?: string; branch?: string | null; location?: "local" | "remote"; remote_server_id?: string };
@@ -126,103 +119,67 @@ const routes: FastifyPluginAsync = async (fastify) => {
     }
 
     const branch = req.body?.branch;
-    const explicitLocation = req.body?.location;
-
+    // `location: "local"` predates hub-less execution and is no longer honored:
+    // the terminal always opens on a machine (primary, or `remote_server_id`).
     const remoteConfig = await getRemoteConfig(fastify, project, req.body?.remote_server_id);
 
-    // Without an explicit location, only a project with no local path defaults
-    // to a remote terminal. The Executors tab's target (executor_mode) is
-    // deliberately not consulted: terminal placement is chosen in the
-    // Terminal panel and is independent of where executors run.
-    const useRemote =
-      explicitLocation === "remote" ||
-      (explicitLocation === undefined && remoteConfig && !project.path);
+    if (!remoteConfig) {
+      return reply
+        .code(400)
+        .send({ error: "Project has no remote configuration" });
+    }
 
-    if (useRemote) {
-      if (!remoteConfig) {
-        return reply
-          .code(400)
-          .send({ error: "Project has no remote configuration" });
+    const result = await proxyToRemoteAuto(
+      remoteConfig.serverId,
+      "POST",
+      "/api/path/terminals",
+      {
+        path: remoteConfig.remotePath,
+        branch: branch ?? undefined,
+      },
+      { reverseConnectManager: fastify.reverseConnectManager }
+    );
+
+    if (result.ok) {
+      const remoteData = result.data as {
+        terminal: { id: string; name: string; cwd: string };
+      };
+      if (!remoteData?.terminal?.id) {
+        console.error(`[terminal-routes] Remote returned unexpected data:`, JSON.stringify(result.data).slice(0, 500));
+        return reply.code(502).send({ error: "Remote returned invalid terminal data" });
       }
+      const remoteId = remoteData.terminal.id;
+      const localId = `remote-terminal-${remoteId}`;
+      console.log(`[terminal-routes] Remote terminal created: ${localId} (remote=${remoteId})`);
 
-      const result = await proxyToRemoteAuto(
-        remoteConfig.serverId,
-        "POST",
-        "/api/path/terminals",
-        {
-          path: remoteConfig.remotePath,
-          branch: branch ?? undefined,
+      fastify.remoteExecutorMap.set(localId, {
+        remoteServerId: remoteConfig.serverId,
+        remoteProcessId: remoteId,
+        executorId: "",
+        projectId: req.params.projectId,
+        branch: branch ?? null,
+      });
+      await fastify.storage.remoteExecutorProcesses.insert(localId, {
+        remoteServerId: remoteConfig.serverId,
+        remoteProcessId: remoteId,
+        executorId: "",
+        projectId: req.params.projectId,
+        branch: branch ?? null,
+        machineId: fastify.reverseConnectManager.getMachineId(remoteConfig.serverId),
+      });
+
+      return reply.code(201).send({
+        terminal: {
+          id: localId,
+          name: remoteData.terminal.name,
+          cwd: remoteData.terminal.cwd,
+          location: "remote",
         },
-        { reverseConnectManager: fastify.reverseConnectManager }
-      );
-
-      if (result.ok) {
-        const remoteData = result.data as {
-          terminal: { id: string; name: string; cwd: string };
-        };
-        if (!remoteData?.terminal?.id) {
-          console.error(`[terminal-routes] Remote returned unexpected data:`, JSON.stringify(result.data).slice(0, 500));
-          return reply.code(502).send({ error: "Remote returned invalid terminal data" });
-        }
-        const remoteId = remoteData.terminal.id;
-        const localId = `remote-terminal-${remoteId}`;
-        console.log(`[terminal-routes] Remote terminal created: ${localId} (remote=${remoteId})`);
-
-        fastify.remoteExecutorMap.set(localId, {
-          remoteServerId: remoteConfig.serverId,
-          remoteProcessId: remoteId,
-          executorId: "",
-          projectId: req.params.projectId,
-          branch: branch ?? null,
-        });
-        await fastify.storage.remoteExecutorProcesses.insert(localId, {
-          remoteServerId: remoteConfig.serverId,
-          remoteProcessId: remoteId,
-          executorId: "",
-          projectId: req.params.projectId,
-          branch: branch ?? null,
-          machineId: fastify.reverseConnectManager.getMachineId(remoteConfig.serverId),
-        });
-
-        return reply.code(201).send({
-          terminal: {
-            id: localId,
-            name: remoteData.terminal.name,
-            cwd: remoteData.terminal.cwd,
-            location: "remote",
-          },
-        });
-      }
-
-      console.error(`[terminal-routes] Remote terminal creation failed: status=${result.status}, error=${result.errorCode}, data=${JSON.stringify(result.data).slice(0, 300)}`);
-      return reply.code(proxyStatus(result)).send(result.data);
+      });
     }
 
-    // Local terminal
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    const basePath = resolveWorktreePath(project.path, branch ?? null);
-    // Contain cwd within the project path. A caller-supplied cwd is resolved
-    // relative to basePath and rejected if it escapes (absolute path outside,
-    // or `..` traversal). This is defense-in-depth for the multi-tenant --auth
-    // model, where an authenticated user must not spawn a shell outside their
-    // own project tree. (In no-auth solo mode the caller already has full shell
-    // access, so this is a no-op safeguard rather than a security boundary.)
-    const requestedCwd = req.body?.cwd;
-    const cwd = requestedCwd ? path.resolve(basePath, requestedCwd) : basePath;
-    const relativeToBase = path.relative(basePath, cwd);
-    if (path.isAbsolute(relativeToBase) || relativeToBase.startsWith("..")) {
-      return reply.code(400).send({ error: "cwd must be within project path" });
-    }
-
-    try {
-      const terminal = fastify.processManager.startTerminal(req.params.projectId, cwd, branch ?? null);
-      return reply.code(201).send({ terminal: { ...terminal, cwd, branch: branch ?? null, location: "local" } });
-    } catch (error) {
-      return reply.code(500).send({ error: String(error) });
-    }
+    console.error(`[terminal-routes] Remote terminal creation failed: status=${result.status}, error=${result.errorCode}, data=${JSON.stringify(result.data).slice(0, 300)}`);
+    return reply.code(proxyStatus(result)).send(result.data);
   });
 
   // Close a terminal (local or remote)
