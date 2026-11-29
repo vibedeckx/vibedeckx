@@ -33,3 +33,24 @@ export async function resolveProjectAgentMachine(
   }
   return primary;
 }
+
+/**
+ * The project as the UI should see it: a legacy `agent_mode` / `executor_mode`
+ * alias resolved to the primary machine and written back, so no client ever
+ * has to know what "local" or "remote" used to mean. A project with no machine
+ * keeps its alias (there is nothing to resolve it to).
+ */
+export async function withResolvedMachineModes<P extends Pick<Project, "id" | "agent_mode" | "executor_mode">>(
+  storage: Storage,
+  project: P,
+): Promise<P> {
+  if (!isLegacyMachineAlias(project.agent_mode) && !isLegacyMachineAlias(project.executor_mode)) return project;
+  const remotes = await storage.projectRemotes.getByProject(project.id);
+  if (remotes.length === 0) return project;
+  const primary = remotes[0].remote_server_id;
+  const patch: { agent_mode?: string; executor_mode?: string } = {};
+  if (isLegacyMachineAlias(project.agent_mode)) patch.agent_mode = primary;
+  if (isLegacyMachineAlias(project.executor_mode)) patch.executor_mode = primary;
+  await storage.projects.update(project.id, patch);
+  return { ...project, ...patch };
+}

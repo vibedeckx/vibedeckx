@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Storage } from "../storage/types.js";
-import { isLegacyMachineAlias, resolveProjectAgentMachine } from "./project-machine.js";
+import { isLegacyMachineAlias, resolveProjectAgentMachine, withResolvedMachineModes } from "./project-machine.js";
 
 function storageWith(remoteIds: string[]) {
   const update = vi.fn(async () => undefined);
@@ -34,5 +34,28 @@ describe("resolveProjectAgentMachine", () => {
 
   it("knows which values are aliases", () => {
     expect([isLegacyMachineAlias("local"), isLegacyMachineAlias("remote"), isLegacyMachineAlias("srv")]).toEqual([true, true, false]);
+  });
+});
+
+describe("withResolvedMachineModes", () => {
+  it("resolves and persists both legacy aliases", async () => {
+    const { storage, update } = storageWith(["a", "b"]);
+    const project = { id: "p", agent_mode: "local", executor_mode: "remote", name: "n" };
+    expect(await withResolvedMachineModes(storage, project)).toEqual({ ...project, agent_mode: "a", executor_mode: "a" });
+    expect(update).toHaveBeenCalledWith("p", { agent_mode: "a", executor_mode: "a" });
+  });
+
+  it("returns a project that already names machines untouched", async () => {
+    const { storage, update } = storageWith(["a"]);
+    const project = { id: "p", agent_mode: "b", executor_mode: "a" };
+    expect(await withResolvedMachineModes(storage, project)).toBe(project);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("keeps aliases on a project with no machine", async () => {
+    const { storage, update } = storageWith([]);
+    const project = { id: "p", agent_mode: "local", executor_mode: "local" };
+    expect(await withResolvedMachineModes(storage, project)).toBe(project);
+    expect(update).not.toHaveBeenCalled();
   });
 });

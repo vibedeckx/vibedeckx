@@ -7,6 +7,7 @@ import { readdir, mkdir } from "fs/promises";
 import type { Project } from "../storage/types.js";
 import { requireAuth } from "../server.js";
 import { resolveUserId } from "../utils/resolve-user-id.js";
+import { withResolvedMachineModes } from "../utils/project-machine.js";
 import "../server-types.js";
 
 // A `Project` carries no secrets to strip: the per-project `remote_api_key` it
@@ -20,7 +21,9 @@ const routes: FastifyPluginAsync = async (fastify) => {
     const authResult = requireAuth(req, reply);
     if (authResult === null) return;
     const userId = resolveUserId(authResult);
-    const projects = await fastify.storage.projects.getAll(userId);
+    const projects = await Promise.all(
+      (await fastify.storage.projects.getAll(userId)).map((p) => withResolvedMachineModes(fastify.storage, p)),
+    );
     return reply.code(200).send({ projects });
   });
 
@@ -33,7 +36,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
     if (!project) {
       return reply.code(404).send({ error: "Project not found" });
     }
-    return reply.code(200).send({ project });
+    return reply.code(200).send({ project: await withResolvedMachineModes(fastify.storage, project) });
   });
 
   // Browse directory - for remote access to list directories
@@ -184,7 +187,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(404).send({ error: "Project not found" });
     }
 
-    return reply.code(200).send({ project: updated });
+    return reply.code(200).send({ project: await withResolvedMachineModes(fastify.storage, updated) });
   });
 
   // 删除项目

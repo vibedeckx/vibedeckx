@@ -11,13 +11,18 @@ import type { Project } from "../storage/types.js";
 import { validateBranchExists } from "../merge-status.js";
 import { GIT_TIMEOUT_MS, GitTimeoutError, runGit } from "../utils/git-exec.js";
 
-async function getRemoteConfig(fastify: FastifyInstance, project: Project) {
+/**
+ * The machine a diff/commits read runs on: `target` when it names one of the
+ * project's machines, else the primary (first-linked) one. Anything else —
+ * absent, the legacy "local"/"remote" aliases — means the primary.
+ */
+async function getRemoteConfig(fastify: FastifyInstance, project: Project, target?: string) {
   const remotes = await fastify.storage.projectRemotes.getByProject(project.id);
   if (remotes.length === 0) return null;
-  const primary = remotes[0]; // sorted by sort_order
+  const chosen = (target && remotes.find((r) => r.remote_server_id === target)) || remotes[0]; // sorted by sort_order
   return {
-    serverId: primary.remote_server_id,
-    remotePath: primary.remote_path,
+    serverId: chosen.remote_server_id,
+    remotePath: chosen.remote_path,
   };
 }
 
@@ -234,7 +239,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // Get git diff for a project (uncommitted changes or single commit)
   fastify.get<{
     Params: { id: string };
-    Querystring: { branch?: string; commit?: string; compareTo?: string; target?: 'local' | 'remote' };
+    Querystring: { branch?: string; commit?: string; compareTo?: string; target?: string };
   }>("/api/projects/:id/diff", async (req, reply) => {
     const userId = requireAuth(req, reply);
     if (userId === null) return;
@@ -256,7 +261,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(400).send({ error: "commit and compareTo are mutually exclusive" });
     }
 
-    const remoteConfig = await getRemoteConfig(fastify, project);
+    const remoteConfig = await getRemoteConfig(fastify, project, req.query.target);
     if (!remoteConfig) {
       return reply.code(400).send({ error: "Project has no remote configuration" });
     }
@@ -277,7 +282,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // Get commits for a project (project-based)
   fastify.get<{
     Params: { id: string };
-    Querystring: { branch?: string; limit?: string; target?: 'local' | 'remote' };
+    Querystring: { branch?: string; limit?: string; target?: string };
   }>("/api/projects/:id/commits", async (req, reply) => {
     const userId = requireAuth(req, reply);
     if (userId === null) return;
@@ -290,7 +295,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
     const branch = req.query.branch;
     const limit = parseInt(req.query.limit || "20", 10);
 
-    const remoteConfig = await getRemoteConfig(fastify, project);
+    const remoteConfig = await getRemoteConfig(fastify, project, req.query.target);
     if (!remoteConfig) {
       return reply.code(400).send({ error: "Project has no remote configuration" });
     }
