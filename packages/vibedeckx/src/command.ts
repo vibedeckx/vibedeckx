@@ -109,7 +109,7 @@ const startCommand = buildCommand({
       },
       "no-local-projects": {
         kind: "boolean",
-        brief: "Disable creation of local-folder projects (for SaaS/hosted deployments). Remote projects are unaffected.",
+        brief: "Do not start the built-in worker for this machine. The server never runs projects itself; connect machines with `vibedeckx connect`.",
         optional: true,
       },
       cert: {
@@ -233,11 +233,11 @@ const startCommand = buildCommand({
 
     const dbPath = path.join(dataDir, "data.sqlite");
     const storage = await createSqliteStorage(dbPath);
-    // Solo hubs run their projects on a built-in worker (see builtin-worker.ts)
-    // instead of in-process, so they stop accepting hub-local projects. Off
-    // where the hub has no single owner to give the machine to (--auth), where
-    // local projects are disabled outright, and under TLS — a loopback https
-    // URL can't pass hostname verification against the hub's cert.
+    // Solo hubs run their projects on a built-in worker (see builtin-worker.ts);
+    // no hub runs projects in-process. Off where the hub has no single owner to
+    // give the machine to (--auth), when --no-local-projects opts out, and under
+    // TLS — a loopback https URL can't pass hostname verification against the
+    // hub's cert. Those hubs work only with machines joined via `vibedeckx connect`.
     const builtinWorkerEnabled = !authEnabled && !noLocalProjects && !tls;
     // Migration runs before the server is built, so its startup services and
     // first requests never see a half-moved project.
@@ -252,7 +252,9 @@ const startCommand = buildCommand({
     const server = await createServer({
       storage,
       authEnabled,
-      noLocalProjects: noLocalProjects || builtinWorkerEnabled,
+      // The hub never executes projects in-process, whatever the config: under
+      // --auth, TLS or --no-local-projects, machines join via `vibedeckx connect`.
+      noLocalProjects: true,
       builtinRemoteServerId: builtinPrepared?.serverId ?? null,
       tls,
       uiRoot,
