@@ -192,3 +192,102 @@ describe("Commander plans across real SDK turns", () => {
     expect(manager.getSession(id)!.planState.current).toBeNull();
   });
 });
+
+describe("Stop cancels the plan", () => {
+  const cancelled = (manager: ChatSessionManager, id: string) => manager.getMessages(id)
+    .filter((message) => message.type === "system" && message.content.startsWith("[Plan Cancelled]"));
+
+  it("a plan card awaiting confirmation is declined and dropped, and the session is free again", async () => {
+    let phase = 0;
+    const { manager, id } = setup(async () => {
+      switch (phase++) {
+        case 0: return call("create", "setPlan", draft());
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Verify the change");
+    const session = manager.getSession(id)!;
+    expect(session.status).toBe("running");
+    expect(session.planState.blocked).toBe(true);
+
+    expect(manager.stopGeneration(id)).toBe(true);
+    const card = manager.getMessages(id).find((message) => message.type === "tool_approval_request");
+    expect(card).toMatchObject({ resolved: "denied" });
+    expect(session.planState).toMatchObject({ current: null, blocked: false });
+    expect(cancelled(manager, id)).toEqual([expect.objectContaining({ content: expect.stringContaining('"Verify the change"') })]);
+    expect(session.status).toBe("stopped");
+    expect(phase).toBe(1);
+  });
+
+  it("a running plan is dropped: the next message neither carries it nor is re-driven by it", async () => {
+    let phase = 0;
+    let next = "";
+    const { manager, id } = setup(async (options) => {
+      switch (phase++) {
+        case 0: return call("create", "setPlan", { ...draft(), requireConfirmation: false });
+        case 1:
+          // The user hits Stop while the model is working on the plan.
+          expect(manager.stopGeneration(id)).toBe(true);
+          return text("Running the tests.");
+        case 2:
+          next = JSON.stringify(options.prompt);
+          expect(currentPlan(options)).toBeNull();
+          return finish("answer", "Answered", "Here is the answer.");
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Verify the change");
+    await vi.waitFor(() => expect(manager.getSession(id)!.abortController).toBeNull());
+    expect(manager.getSession(id)!.planState.current).toBeNull();
+    expect(cancelled(manager, id)).toHaveLength(1);
+
+    await manager.sendMessage(id, "An unrelated question");
+    await vi.waitFor(() => expect(manager.getSession(id)!.abortController).toBeNull());
+    expect(phase).toBe(3);
+    expect(next).not.toContain("[Plan Continuation]");
+  });
+
+  it("a plan approved just before Stop is not restored by the stopped resume", async () => {
+    let phase = 0;
+    const { manager, id } = setup(async (options) => {
+      // As a real provider's fetch does, a stopped stream's call fails at once.
+      if (options.abortSignal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+      switch (phase++) {
+        case 0: return call("create", "setPlan", draft());
+        // The next user message: the dropped plan is not carried.
+        case 1:
+          expect(currentPlan(options)).toBeNull();
+          return finish("answer", "Answered", "Here is the answer.");
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Verify the change");
+    const approval = manager.getMessages(id).find((message) => message.type === "tool_approval_request");
+    if (approval?.type !== "tool_approval_request") throw new Error("Missing approval");
+
+    // Hold the approval resume in its setup, then Stop before it reaches the model.
+    let release!: (prompt: string) => void;
+    vi.spyOn(manager as unknown as { getSystemPrompt: () => Promise<string> }, "getSystemPrompt")
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    expect(manager.resolveToolApproval(id, approval.approvalId, true)).toBe(true);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    expect(manager.stopGeneration(id)).toBe(true);
+    release("Commander");
+    await vi.waitFor(() => expect(manager.getSession(id)!.abortController).toBeNull());
+    expect(manager.getSession(id)!.planState.current).toBeNull();
+
+    await manager.sendMessage(id, "An unrelated question");
+    await vi.waitFor(() => expect(manager.getSession(id)!.abortController).toBeNull());
+    expect(phase).toBe(2);
+  });
+
+  it("Stop with no plan adds nothing", async () => {
+    const { manager, id } = setup(async () => {
+      expect(manager.stopGeneration(id)).toBe(true);
+      return text("Hello.");
+    });
+    await manager.sendMessage(id, "Hi");
+    await vi.waitFor(() => expect(manager.getSession(id)!.abortController).toBeNull());
+    expect(cancelled(manager, id)).toEqual([]);
+  });
+});

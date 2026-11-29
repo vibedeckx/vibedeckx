@@ -19,6 +19,8 @@ export interface PinnedTaskPlan {
 export const PLAN_STALLED_PREFIX = "[Plan Stalled]";
 /** Same, for a task the commander ran without a plan; it does not touch the plan panel. */
 export const COMMANDER_STALLED_PREFIX = "[Commander Stalled]";
+/** Prefix of the system entry the backend pushes when the user's Stop drops the plan. */
+export const PLAN_CANCELLED_PREFIX = "[Plan Cancelled]";
 /** Prefix of the synthetic user message that re-drives an unfinished plan. */
 export const PLAN_CONTINUATION_PREFIX = "[Plan Continuation]";
 
@@ -49,6 +51,10 @@ export function collectTaskPlans(messages: AgentMessage[]) {
       stalled = false;
     } else if (message.type === "system" && message.content.startsWith(PLAN_STALLED_PREFIX)) {
       stalled = true;
+    } else if (message.type === "system" && message.content.startsWith(PLAN_CANCELLED_PREFIX)) {
+      // Stopped by the user: the backend dropped the plan, so the panel goes too.
+      current = null;
+      stalled = false;
     } else if (message.type === "user" && message.origin !== "commander") {
       stalled = false;
       answered = true;

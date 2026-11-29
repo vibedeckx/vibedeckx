@@ -81,6 +81,24 @@ export class ChatPlanState {
     }
   }
 
+  /**
+   * The user stopped the task: its plan, whether running or still awaiting
+   * confirmation, is dropped. It no longer rides along as `<current-plan>`
+   * and the watchdog no longer re-drives it. Returns the dropped plan's goal,
+   * or null when there was nothing left to drop.
+   */
+  discard(proposedGoal?: string): string | null {
+    const goal = this.unfinishedSteps().length > 0 ? this.current!.goal
+      : this.blocked ? proposedGoal ?? this.current?.goal ?? "the proposed plan"
+      : null;
+    if (goal === null) return null;
+    this.current = null;
+    this.blocked = false;
+    this.stalled = false;
+    this.nudges = 0;
+    return goal;
+  }
+
   /** The user spoke or async work started: the nudge budget is fresh again. */
   resetNudges(): void {
     this.nudges = 0;

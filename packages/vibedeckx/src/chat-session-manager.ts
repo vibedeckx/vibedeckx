@@ -230,6 +230,9 @@ const PLAN_STALLED_PREFIX = "[Plan Stalled]";
 /** Same, for a task the commander ran without a plan. */
 const COMMANDER_STALLED_PREFIX = "[Commander Stalled]";
 
+/** Prefix of the system entry that marks a plan the user's Stop dropped. */
+const PLAN_CANCELLED_PREFIX = "[Plan Cancelled]";
+
 /**
  * Tools whose success hands the turn over to an event: the result arrives as
  * an [Executor|Agent|Terminal Event] message that wakes the model, so the turn
@@ -2232,8 +2235,11 @@ export class ChatSessionManager {
         description: "Create or update the task card. Call alone before execution. Broad goals need user confirmation; progress-only updates do not. Reuse planId to update a task.",
         inputSchema: chatPlanSchema,
         needsApproval: (input) => planState?.needsConfirmation(input) ?? true,
-        execute: async (input) => {
+        execute: async (input, { abortSignal }) => {
           if (!planState) return { success: false, message: "No session context available." };
+          // Stopped: Stop has dropped the plan, and a call the SDK still runs
+          // afterwards (e.g. one approved just before Stop) must not restore it.
+          if (abortSignal?.aborted) return { success: false, message: "Stopped by the user; the plan was not applied." };
           if (input.planId && input.planId !== planState.current?.planId) {
             return {
               success: false,
@@ -3672,13 +3678,47 @@ export class ChatSessionManager {
 
   // ---- Stop generation ----
 
+  /**
+   * Drop the session's plan on Stop. A plan card still awaiting confirmation
+   * is resolved as declined, so it does not keep offering buttons that would
+   * do nothing; the system entry tells the UI to retire the plan panel.
+   */
+  private cancelPlan(session: ChatSession): void {
+    let proposedGoal: string | undefined;
+    for (const [approvalId, entryIndex] of session.pendingApproval?.entryIndexByApprovalId ?? []) {
+      if (session.pendingApproval!.decisions.has(approvalId)) continue;
+      const entry = session.store.entries[entryIndex];
+      if (entry?.type !== "tool_approval_request") continue;
+      if (entry.tool === "setPlan") {
+        const goal = (entry.input as { goal?: unknown } | undefined)?.goal;
+        if (typeof goal === "string") proposedGoal = goal;
+      }
+      const resolved: AgentMessage = { ...entry, resolved: "denied" };
+      session.store.entries[entryIndex] = resolved;
+      this.broadcastPatch(session, ConversationPatch.replaceEntry(entryIndex, resolved));
+    }
+    const goal = session.planState.discard(proposedGoal);
+    if (goal === null) return;
+    this.pushEntry(session, {
+      type: "system",
+      content: `${PLAN_CANCELLED_PREFIX} Stopped by you: "${goal}" will not be continued. Send a message to start something new.`,
+      timestamp: Date.now(),
+    });
+    console.log(`[ChatSession] plan cancelled by Stop for ${session.id}: ${goal}`);
+  }
+
   stopGeneration(sessionId: string): boolean {
     const session = this.sessions.get(sessionId);
     if (!session) return false;
 
+    // Stop means the task is off: in every branch that stops something, its
+    // plan goes too, so the next message does not pick it back up and the
+    // watchdog does not re-drive it.
+
     // Parked-for-approval turn: no live stream to abort. Tear down
     // explicitly (the runStream finally won't run again) and end the turn.
     if (session.pendingApproval) {
+      this.cancelPlan(session);
       session.pendingApproval = null;
       session.abortController = null;
       this.emitChatActivity(session, "stopped");
@@ -3688,12 +3728,14 @@ export class ChatSessionManager {
 
     // A waiting turn has no stream to abort: end it here.
     if (!session.abortController && session.turn?.status === "waiting") {
+      this.cancelPlan(session);
       this.emitChatActivity(session, "stopped");
       this.endTurn(session, "cancelled");
       return true;
     }
 
     if (!session.abortController) return false;
+    this.cancelPlan(session);
     session.abortController.abort();
     // User explicitly stopped the orchestrator — flip the dot to amber
     // so it's visually distinct from "completed" (cyan) and "running"

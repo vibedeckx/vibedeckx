@@ -211,6 +211,11 @@ turn and results are kept only as events when the user listens. A later
 result of abandoned work reaches the chat only as a listened event
 (`deliverOwn`) — except a service's exit (§7).
 
+Stop also drops the plan, if one still owes steps or awaits confirmation: it
+no longer rides along as `<current-plan>` and the watchdog no longer re-drives
+it. A plan card still awaiting confirmation is resolved as declined, and a
+`[Plan Cancelled]` system entry tells the UI to retire the plan panel.
+
 ---
 
 ## 7. Services

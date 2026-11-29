@@ -30,6 +30,21 @@ describe("collectTaskPlans", () => {
     expect(collectTaskPlans(messages).current?.plan.waitingOn).toBe("Which suite?");
   });
 
+  it("retires a plan, running or awaiting confirmation, once Stop cancelled it", () => {
+    const cancelled: AgentMessage = { type: "system", content: '[Plan Cancelled] Stopped by you: "Verify and preview" will not be continued.', timestamp: 1 };
+    const running: AgentMessage[] = [result(plan()), cancelled];
+    expect(collectTaskPlans(running).current).toBeNull();
+    // The snapshot stays in history for the inline cards.
+    expect(collectTaskPlans(running).history.get("plan-1")).toBeDefined();
+    const proposed: AgentMessage[] = [
+      { type: "tool_approval_request", tool: "setPlan", input: plan(), approvalId: "a1", resolved: "denied", timestamp: 0 },
+      cancelled,
+    ];
+    expect(collectTaskPlans(proposed).current).toBeNull();
+    // A later plan is shown again.
+    expect(collectTaskPlans([...running, result({ ...plan(), planId: "plan-2" })]).current?.plan.planId).toBe("plan-2");
+  });
+
   it("retires a finished plan once the user speaks again, keeping an unfinished one", () => {
     const done = { ...plan(), steps: plan().steps.map((step) => ({ ...step, status: "completed" as const })) };
     const messages: AgentMessage[] = [result(done)];

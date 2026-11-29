@@ -20,7 +20,7 @@ import {
 } from "@/components/ai-elements/message";
 import { useChatSession, type AgentMessage } from "@/hooks/use-chat-session";
 import { TaskPlanCard, readPlanResult } from "./task-plan-card";
-import { COMMANDER_STALLED_PREFIX, PLAN_CONTINUATION_PREFIX, PLAN_STALLED_PREFIX, TaskPlanPanel, collectTaskPlans } from "./task-plan-panel";
+import { COMMANDER_STALLED_PREFIX, PLAN_CANCELLED_PREFIX, PLAN_CONTINUATION_PREFIX, PLAN_STALLED_PREFIX, TaskPlanPanel, collectTaskPlans } from "./task-plan-panel";
 import { ToolApprovalCard } from "./tool-approval-card";
 import { ReviewRunPanel } from "./review-run-panel";
 import { NewLoopDialog } from "./new-loop-dialog";
@@ -28,7 +28,7 @@ import { useConversationSettings } from "@/hooks/use-conversation-settings";
 import { useCommands } from "@/hooks/use-commands";
 import { useFocusRegion } from "@/components/locate/focus-region";
 import { CommandsMenu } from "@/components/commands/commands-menu";
-import { MessageSquare, Loader2, Square, Search, Radio, SquarePen, TriangleAlert, Hourglass } from "lucide-react";
+import { MessageSquare, Loader2, Square, Search, Radio, SquarePen, TriangleAlert, Hourglass, CircleSlash } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { api, ExecutorProcessRequestError, type ExecutorDelivery, type WorkflowRun } from "@/lib/api";
 import { useExecutorDeliveries } from "@/hooks/use-executor-deliveries";
@@ -490,6 +490,20 @@ export const MainConversation = forwardRef<MainConversationHandle, MainConversat
                     <div className="text-xs font-medium text-amber-600 dark:text-amber-400">{prefix === PLAN_STALLED_PREFIX ? "Plan stalled" : "Commander stalled"}</div>
                     <div className="mt-0.5 whitespace-pre-wrap text-muted-foreground" style={{ fontSize: "var(--conv-font-size, 12px)" }}>
                       {msg.content.slice(prefix.length).trim()}
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
+            if (msg.type === "system" && msg.content.startsWith(PLAN_CANCELLED_PREFIX)) {
+              return (
+                <div key={index} className="mx-4 my-2 flex gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
+                  <CircleSlash className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-muted-foreground">Plan cancelled</div>
+                    <div className="mt-0.5 whitespace-pre-wrap text-muted-foreground" style={{ fontSize: "var(--conv-font-size, 12px)" }}>
+                      {msg.content.slice(PLAN_CANCELLED_PREFIX.length).trim()}
                     </div>
                   </div>
                 </div>
