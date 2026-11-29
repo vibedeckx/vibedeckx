@@ -1,3 +1,4 @@
+import { resolveProjectAgentMachine } from "../utils/project-machine.js";
 import { randomUUID } from "crypto";
 import { DEFAULT_AGENT_TYPE } from "../agent-types.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
@@ -514,7 +515,7 @@ async function routes(fastify: FastifyInstance) {
   }>("/api/workflow-runs", async (req, reply) => {
     const userId = requireAuth(req, reply);
     if (userId === null) return;
-    const { projectId, branch, sourceSessionId, reviewFocus, sourceTurnEndIndex } = req.body ?? {};
+    const { projectId, sourceSessionId, reviewFocus, sourceTurnEndIndex } = req.body ?? {};
     if (!projectId || !sourceSessionId) return reply.code(400).send({ error: "projectId and sourceSessionId are required" });
     const reviewerAgentType = parseReviewerAgentType(req.body?.reviewerAgentType);
     if (reviewerAgentType === null) return reply.code(400).send({ error: `reviewerAgentType must be one of: ${[...REVIEWER_AGENT_TYPES].join(", ")}` });
@@ -694,86 +695,9 @@ async function routes(fastify: FastifyInstance) {
       }
       return reply.code(201).send({ run: localRun });
     }
-    const project = await fastify.storage.projects.getById(projectId, userId);
-    if (!project) return reply.code(404).send({ error: "Project not found" });
-    if (!project.path) return reply.code(400).send({ error: "Project has no local path (remote-only projects are not supported yet)" });
-    const sourceSession = await fastify.storage.agentSessions.getById(sourceSessionId);
-    const sourceProjection = sourceSession
-      ? await projectLocalSession(sourceSession)
-      : undefined;
-    if (!sourceSession || sourceProjection?.projectId !== projectId) {
-      return reply.code(404).send({ error: "Session not found" });
-    }
-    // The run's branch is derived from the source session itself, never taken
-    // verbatim from the request body: the client isn't trusted to report the
-    // session's real branch, and a mismatched one would spawn the reviewer
-    // against the wrong worktree. "" is the DB's null-branch sentinel for the
-    // main workspace (see agent-session-manager.ts createNewSession's
-    // `branch ?? ""`), so normalize it to null to match WorkflowRun.branch /
-    // the rest of the API's null-branch convention.
-    const runBranch = sourceProjection.branch;
-    if (branch !== undefined && (branch || null) !== runBranch) {
-      return reply.code(400).send({ error: "branch does not match source session" });
-    }
-    if (!reviewerSessionId) {
-      // Fresh local reviewer: two-phase. Prepare synchronously (fast — run row
-      // + pending reviewer identity, no model calls) so the client gets the run
-      // immediately — the UI derives its "preparing review" sidebar row from
-      // that run, since the pending reviewer is in no session listing until
-      // activation; the intent-brief distillation and the reviewer's first
-      // message happen after this response. A failure past
-      // this point becomes a failed run + workflow_failed milestone
-      // (activateAdhocReview / the engine's preparation timeout own that), so
-      // the fire-and-forget below only logs.
-      let run: WorkflowRun;
-      try {
-        run = await fastify.workflowEngine.prepareAdhocReview({
-          project: { id: project.id, path: project.path },
-          branch: runBranch,
-          sourceSessionId,
-          reviewFocus,
-          sourceTurnEndIndex,
-          reviewSpan,
-          reviewerAgentType,
-          loop,
-        });
-      } catch (err) {
-        const status = errStatus(err);
-        if (status) return reply.code(status).send({ error: (err as Error).message });
-        throw err;
-      }
-      void (async () => {
-        // Same rule as the remote branch: prefer the client's pre-generated
-        // brief, distill only when the client didn't attempt it.
-        let intentBrief = clientBrief;
-        if (!clientProvidedBrief && !blind) {
-          intentBrief = await distillIntentBrief(userId, sourceSessionId);
-        }
-        await fastify.workflowEngine.activateAdhocReview(run.id, { intentBrief, blind });
-      })().catch((err) => {
-        console.warn(`[WorkflowRuns] background activation failed for run ${run.id}:`, err);
-      });
-      return reply.code(201).send({ run });
-    }
-    try {
-      const run = await fastify.workflowEngine.startAdhocReview({
-        project: { id: project.id, path: project.path },
-        branch: runBranch,
-        sourceSessionId,
-        reviewFocus,
-        sourceTurnEndIndex,
-        reviewSpan,
-        reviewerSessionId,
-        intentBrief: clientBrief,
-        blind,
-        loop,
-      });
-      return reply.code(201).send({ run });
-    } catch (err) {
-      const status = errStatus(err);
-      if (status) return reply.code(status).send({ error: (err as Error).message });
-      throw err;
-    }
+    // Every session runs on a machine (a `remote-` id); the hub runs none of
+    // its own to review.
+    return reply.code(404).send({ error: "Session not found" });
   });
 
   /**
@@ -799,13 +723,8 @@ async function routes(fastify: FastifyInstance) {
         return reply.code(404).send({ error: "Session not found" });
       }
     } else {
-      const session = await fastify.storage.agentSessions.getById(sourceSessionId);
-      const projection = session
-        ? await projectLocalSession(session)
-        : undefined;
-      if (!session || projection?.projectId !== projectId) {
-        return reply.code(404).send({ error: "Session not found" });
-      }
+      // The hub runs no sessions of its own.
+      return reply.code(404).send({ error: "Session not found" });
     }
     const brief = await distillIntentBrief(userId, sourceSessionId);
     return reply.send({ brief: brief ?? null });
@@ -858,15 +777,8 @@ async function routes(fastify: FastifyInstance) {
       }
       return reply.send({ candidate });
     }
-    const sourceSession = await fastify.storage.agentSessions.getById(sourceSessionId);
-    const sourceProjection = sourceSession
-      ? await projectLocalSession(sourceSession)
-      : undefined;
-    if (!sourceSession || sourceProjection?.projectId !== projectId) {
-      return reply.code(404).send({ error: "Session not found" });
-    }
-    const candidate = await fastify.workflowEngine.getReviewerCandidate(sourceSessionId);
-    return reply.send({ candidate });
+    // The hub runs no sessions of its own.
+    return reply.code(404).send({ error: "Session not found" });
   });
 
   /**
@@ -904,46 +816,35 @@ async function routes(fastify: FastifyInstance) {
       const project = await fastify.storage.projects.getById(projectId, userId);
       if (!project) return reply.code(404).send({ error: "Project not found" });
 
-      if (project.agent_mode && project.agent_mode !== "local") {
-        const remoteServerId = project.agent_mode;
-        const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(projectId, remoteServerId);
-        if (!remoteConfig?.remote_path) return reply.code(404).send({ error: "Remote project configuration not found" });
-        // Never probe an old worker with a 404: its handshake already says
-        // whether it can run a loop.
-        const server = await fastify.storage.remoteServers.getById(remoteServerId);
-        if (!server?.worker_capabilities?.includes(REPEAT_LOOP_CAPABILITY)) {
-          return reply.code(409).send({ error: "This machine's worker doesn't support loops yet — update the worker and try again.", code: "worker_unsupported" });
-        }
-        // Gated on the VALUE: an old worker would drop `handoff: true` and run
-        // the loop without notes, silently. A false (the dialog always sends
-        // one) is what an old worker does anyway.
-        if (parsed.handoff === true && !server.worker_capabilities.includes(LOOP_V2_CAPABILITY)) {
-          return reply.code(409).send({ error: "This machine's worker doesn't support handoff notes yet — update the worker, or turn handoff off and try again.", code: "worker_unsupported" });
-        }
-        const result = await proxyAuto({ remoteServerId }, "POST", "/api/path/workflow-loops", {
-          ...parsed, path: remoteConfig.remote_path, branch,
-          // Stable id: a retried start returns the same loop instead of a second one.
-          runId: parsed.runId ?? randomUUID(),
-        });
-        if (!result.ok) return sendProxyFailure(reply, result);
-        const bareRun = (result.data as { run: WorkflowRun }).run;
-        const localRun = mapRemoteRun(bareRun, remoteServerId, projectId);
-        trackRemoteRun(localRun, { remoteServerId, bareRunId: bareRun.id, projectId });
-        // Anchor session + its long notification watch, before anything else
-        // can go wrong: this is what makes the loop's bell reliable.
-        await publishRemoteLoopSessions(loopPublishDeps(), localRun);
-        fastify.eventBus.emit({ type: "workflow:run-updated", projectId, branch: localRun.branch, run: localRun });
-        return reply.code(201).send({ run: localRun });
+      const remoteServerId = await resolveProjectAgentMachine(fastify.storage, project, { persist: true });
+      const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(projectId, remoteServerId);
+      if (!remoteConfig?.remote_path) return reply.code(404).send({ error: "Remote project configuration not found" });
+      // Never probe an old worker with a 404: its handshake already says
+      // whether it can run a loop.
+      const server = await fastify.storage.remoteServers.getById(remoteServerId);
+      if (!server?.worker_capabilities?.includes(REPEAT_LOOP_CAPABILITY)) {
+        return reply.code(409).send({ error: "This machine's worker doesn't support loops yet — update the worker and try again.", code: "worker_unsupported" });
       }
-
-      try {
-        const run = await fastify.workflowEngine.startRepeatLoop({ ...parsed, project, branch });
-        return reply.code(201).send({ run });
-      } catch (err) {
-        const status = errStatus(err);
-        if (status) return reply.code(status).send({ error: (err as Error).message });
-        throw err;
+      // Gated on the VALUE: an old worker would drop `handoff: true` and run
+      // the loop without notes, silently. A false (the dialog always sends
+      // one) is what an old worker does anyway.
+      if (parsed.handoff === true && !server.worker_capabilities.includes(LOOP_V2_CAPABILITY)) {
+        return reply.code(409).send({ error: "This machine's worker doesn't support handoff notes yet — update the worker, or turn handoff off and try again.", code: "worker_unsupported" });
       }
+      const result = await proxyAuto({ remoteServerId }, "POST", "/api/path/workflow-loops", {
+        ...parsed, path: remoteConfig.remote_path, branch,
+        // Stable id: a retried start returns the same loop instead of a second one.
+        runId: parsed.runId ?? randomUUID(),
+      });
+      if (!result.ok) return sendProxyFailure(reply, result);
+      const bareRun = (result.data as { run: WorkflowRun }).run;
+      const localRun = mapRemoteRun(bareRun, remoteServerId, projectId);
+      trackRemoteRun(localRun, { remoteServerId, bareRunId: bareRun.id, projectId });
+      // Anchor session + its long notification watch, before anything else
+      // can go wrong: this is what makes the loop's bell reliable.
+      await publishRemoteLoopSessions(loopPublishDeps(), localRun);
+      fastify.eventBus.emit({ type: "workflow:run-updated", projectId, branch: localRun.branch, run: localRun });
+      return reply.code(201).send({ run: localRun });
     });
 
   // Worker mirror. Same project resolution as /api/path/agent-sessions/*: the
@@ -991,51 +892,46 @@ async function routes(fastify: FastifyInstance) {
         );
       const project = await fastify.storage.projects.getById(projectId, userId);
       if (!project) return reply.code(404).send({ error: "Project not found" });
-      if (project.agent_mode && project.agent_mode !== "local") {
-        const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(projectId, project.agent_mode);
-        if (remoteConfig) {
-          const q = new URLSearchParams({ path: remoteConfig.remote_path ?? "" });
-          if (branch) q.set("branch", branch);
-          const info = {
-            remoteServerId: project.agent_mode,
-          };
-          const result = await proxyAuto(info, "GET", `/api/path/workflow-runs?${q}`);
-          if (!result.ok) return sendProxyFailure(reply, result);
-          const data = result.data as { runs: WorkflowRun[]; reviewedSessionIds?: string[]; awaitingDismissal?: WorkflowRun[] };
-          const mapAndTrack = (r: WorkflowRun) => {
-            const mapped = mapRemoteRun(r, info.remoteServerId, projectId);
-            trackRemoteRun(mapped, { ...info, bareRunId: r.id, projectId });
-            return mapped;
-          };
-          const runs = (data.runs ?? []).map(mapAndTrack);
-          const awaitingDismissal = (data.awaitingDismissal ?? []).map(mapAndTrack);
-          // A loop's sessions are created by the worker; this list is one of
-          // the places the hub gets to learn them (remote-loop-sessions.ts).
-          await Promise.all(runs.map((r) => publishRemoteLoopSessions(loopPublishDeps(), r)));
-          logRead(runs.length, `remote:${info.remoteServerId}`);
-          // Worker-namespace ids, rewritten with mapRemoteRun's prefix scheme
-          // (a pure string prefix — no mapping table needed). A worker that
-          // predates the field sends nothing: pass the absence through rather
-          // than defaulting to [], so the client can tell "no prior reviews"
-          // from "this worker cannot answer" and degrade to asking the
-          // candidate endpoint on open, as it always did.
-          const prefix = `remote-${info.remoteServerId}-${projectId}-`;
-          return reply.send({
-            runs,
-            ...(data.reviewedSessionIds
-              ? { reviewedSessionIds: data.reviewedSessionIds.map((id) => prefix + id) }
-              : {}),
-            awaitingDismissal,
-          });
-        }
+      const agentMode = await resolveProjectAgentMachine(fastify.storage, project);
+      const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(projectId, agentMode);
+      if (remoteConfig) {
+        const q = new URLSearchParams({ path: remoteConfig.remote_path ?? "" });
+        if (branch) q.set("branch", branch);
+        const info = {
+          remoteServerId: agentMode,
+        };
+        const result = await proxyAuto(info, "GET", `/api/path/workflow-runs?${q}`);
+        if (!result.ok) return sendProxyFailure(reply, result);
+        const data = result.data as { runs: WorkflowRun[]; reviewedSessionIds?: string[]; awaitingDismissal?: WorkflowRun[] };
+        const mapAndTrack = (r: WorkflowRun) => {
+          const mapped = mapRemoteRun(r, info.remoteServerId, projectId);
+          trackRemoteRun(mapped, { ...info, bareRunId: r.id, projectId });
+          return mapped;
+        };
+        const runs = (data.runs ?? []).map(mapAndTrack);
+        const awaitingDismissal = (data.awaitingDismissal ?? []).map(mapAndTrack);
+        // A loop's sessions are created by the worker; this list is one of
+        // the places the hub gets to learn them (remote-loop-sessions.ts).
+        await Promise.all(runs.map((r) => publishRemoteLoopSessions(loopPublishDeps(), r)));
+        logRead(runs.length, `remote:${info.remoteServerId}`);
+        // Worker-namespace ids, rewritten with mapRemoteRun's prefix scheme
+        // (a pure string prefix — no mapping table needed). A worker that
+        // predates the field sends nothing: pass the absence through rather
+        // than defaulting to [], so the client can tell "no prior reviews"
+        // from "this worker cannot answer" and degrade to asking the
+        // candidate endpoint on open, as it always did.
+        const prefix = `remote-${info.remoteServerId}-${projectId}-`;
+        return reply.send({
+          runs,
+          ...(data.reviewedSessionIds
+            ? { reviewedSessionIds: data.reviewedSessionIds.map((id) => prefix + id) }
+            : {}),
+          awaitingDismissal,
+        });
       }
-      const [runs, reviewedSessionIds, awaitingDismissal] = await Promise.all([
-        fastify.storage.workflowRuns.getActive(projectId, branch ?? null),
-        fastify.storage.workflowRuns.listReviewedSourceSessions(projectId, branch ?? null),
-        fastify.storage.workflowRuns.getAwaitingDismissal(projectId, branch ?? null),
-      ]);
-      logRead(runs.length, "local");
-      return reply.send({ runs, reviewedSessionIds, awaitingDismissal });
+      // No machine to ask: nothing can be running.
+      logRead(0, "none");
+      return reply.send({ runs: [], reviewedSessionIds: [], awaitingDismissal: [] });
     });
 
   fastify.get<{ Params: { id: string } }>("/api/workflow-runs/:id", async (req, reply) => {

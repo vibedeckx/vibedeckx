@@ -31,6 +31,11 @@ function makeApp(overrides: { engine?: Record<string, unknown>; runs?: Record<st
           : undefined,
       ...(overrides.sessions ?? {}),
     },
+    // No machine linked: the hub has nowhere to send project-scoped calls.
+    projectRemotes: {
+      getByProject: async () => [],
+      getByProjectAndServer: async () => undefined,
+    },
     workflowRuns: {
       getActive: async () => [run],
       getAwaitingDismissal: async () => [],
@@ -70,29 +75,20 @@ afterEach(async () => {
 });
 
 describe("workflow-run-routes", () => {
-  it("POST creates an ad-hoc run", async () => {
-    const app = makeApp();
+  it("POST 404s a source session the hub would have to run itself", async () => {
+    // Every session runs on a machine (a `remote-` id); the hub reviews
+    // nothing in-process. Remote proxying: workflow-run-remote-routes.test.ts.
+    const prepareAdhocReview = vi.fn(async () => preparingRun);
+    const startAdhocReview = vi.fn(async () => run);
+    const app = makeApp({ engine: { prepareAdhocReview, startAdhocReview } });
     await app.register(workflowRunRoutes);
     const res = await app.inject({
       method: "POST", url: "/api/workflow-runs",
       payload: { projectId: "p1", branch: "dev", sourceSessionId: "s-src", reviewFocus: "tests" },
     });
-    expect(res.statusCode).toBe(201);
-    expect(res.json().run.id).toBe("r1");
-  });
-
-  it("POST forwards an existing reviewer selection", async () => {
-    const startAdhocReview = vi.fn(async () => run);
-    const app = makeApp({ engine: { startAdhocReview } });
-    await app.register(workflowRunRoutes);
-    const res = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src", reviewerSessionId: "s-rev" },
-    });
-    expect(res.statusCode).toBe(201);
-    expect(startAdhocReview).toHaveBeenCalledWith(
-      expect.objectContaining({ reviewerSessionId: "s-rev" }),
-    );
+    expect(res.statusCode).toBe(404);
+    expect(prepareAdhocReview).not.toHaveBeenCalled();
+    expect(startAdhocReview).not.toHaveBeenCalled();
   });
 
   it("POST rejects competing or blank reviewer selection fields", async () => {
@@ -113,103 +109,31 @@ describe("workflow-run-routes", () => {
     expect(blank.statusCode).toBe(400);
   });
 
-  it("POST distills a tier-1 brief in the background for a fresh review, but not for reviewer reuse", async () => {
-    const activateAdhocReview = vi.fn(async () => run);
-    const app = makeApp({ engine: { activateAdhocReview } });
-    await app.register(workflowRunRoutes);
-
-    const fresh = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src" },
-    });
-    // The 201 carries the preparing run and must not wait on distillation —
-    // that happens after the response, feeding the activation call.
-    expect(fresh.statusCode).toBe(201);
-    expect(fresh.json().run.status).toBe("preparing");
-    await vi.waitFor(() => expect(activateAdhocReview).toHaveBeenCalledWith(
-      "r1", expect.objectContaining({ intentBrief: "distilled brief" }),
-    ));
-    expect(mockGenerateIntentBrief).toHaveBeenCalledTimes(1);
-
-    mockGenerateIntentBrief.mockClear();
-    const reuse = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src", reviewerSessionId: "s-rev" },
-    });
-    expect(reuse.statusCode).toBe(201);
-    expect(mockGenerateIntentBrief).not.toHaveBeenCalled();
-  });
-
-  it("POST accepts a client pre-generated intentBrief and skips its own distillation", async () => {
-    const activateAdhocReview = vi.fn(async () => run);
-    const app = makeApp({ engine: { activateAdhocReview } });
-    await app.register(workflowRunRoutes);
-    const res = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src", intentBrief: "client brief" },
-    });
-    expect(res.statusCode).toBe(201);
-    await vi.waitFor(() => expect(activateAdhocReview).toHaveBeenCalledWith(
-      "r1", expect.objectContaining({ intentBrief: "client brief" }),
-    ));
-    expect(mockGenerateIntentBrief).not.toHaveBeenCalled();
-
-    const bad = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src", intentBrief: 42 },
-    });
-    expect(bad.statusCode).toBe(400);
-  });
-
   // The dialog pre-generates on open and sends "" when that produced nothing.
   // Re-distilling here would repeat two model calls that just failed, on the
   // request the user is actively waiting on — the field's presence, not its
   // content, is what says the client already tried.
-  it("POST treats an empty client intentBrief as an attempt, not as a missing one", async () => {
-    const activateAdhocReview = vi.fn(async () => run);
-    const app = makeApp({ engine: { activateAdhocReview } });
-    await app.register(workflowRunRoutes);
-    const res = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src", intentBrief: "" },
-    });
-    expect(res.statusCode).toBe(201);
-    await vi.waitFor(() => expect(activateAdhocReview).toHaveBeenCalledWith(
-      "r1", expect.objectContaining({ intentBrief: undefined }),
-    ));
-    expect(mockGenerateIntentBrief).not.toHaveBeenCalled();
-  });
-
-  it("POST /intent-brief pre-generates for an authorized source and 404s foreign sessions", async () => {
+  it("POST /intent-brief 404s a non-remote source session", async () => {
     const app = makeApp();
     await app.register(workflowRunRoutes);
-    const ok = await app.inject({
+    const res = await app.inject({
       method: "POST", url: "/api/workflow-runs/intent-brief",
       payload: { projectId: "p1", sourceSessionId: "s-src" },
     });
-    expect(ok.statusCode).toBe(200);
-    expect(ok.json().brief).toBe("distilled brief");
-
-    const foreign = await app.inject({
-      method: "POST", url: "/api/workflow-runs/intent-brief",
-      payload: { projectId: "p1", sourceSessionId: "s-other" },
-    });
-    expect(foreign.statusCode).toBe(404);
+    expect(res.statusCode).toBe(404);
+    expect(mockGenerateIntentBrief).not.toHaveBeenCalled();
   });
 
-  it("GET returns the latest reviewer candidate for an authorized source", async () => {
-    const getReviewerCandidate = vi.fn(async () => ({
-      available: true, sessionId: "s-rev", title: "Review - Task", agentType: "codex", reason: null,
-    }));
+  it("GET reviewer candidate 404s a non-remote source session", async () => {
+    const getReviewerCandidate = vi.fn();
     const app = makeApp({ engine: { getReviewerCandidate } });
     await app.register(workflowRunRoutes);
     const res = await app.inject({
       method: "GET",
       url: "/api/workflow-runs/reviewer-candidate?projectId=p1&sourceSessionId=s-src",
     });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().candidate.sessionId).toBe("s-rev");
-    expect(getReviewerCandidate).toHaveBeenCalledWith("s-src");
+    expect(res.statusCode).toBe(404);
+    expect(getReviewerCandidate).not.toHaveBeenCalled();
   });
 
   it("POST 404s an unmapped remote session id and an unknown project", async () => {
@@ -238,62 +162,6 @@ describe("workflow-run-routes", () => {
       payload: { projectId: "p1", sourceSessionId: "s-does-not-exist" },
     });
     expect(missingSession.statusCode).toBe(404);
-  });
-
-  it("POST maps WorkflowError codes to HTTP", async () => {
-    const app = makeApp({
-      engine: { prepareAdhocReview: vi.fn(async () => { throw new WorkflowError("session-busy", "busy"); }) },
-    });
-    await app.register(workflowRunRoutes);
-    const res = await app.inject({ method: "POST", url: "/api/workflow-runs", payload: { projectId: "p1", sourceSessionId: "s" } });
-    expect(res.statusCode).toBe(409);
-  });
-
-  it("POST maps source-running to 409", async () => {
-    const app = makeApp({
-      engine: { prepareAdhocReview: vi.fn(async () => { throw new WorkflowError("source-running", "still running"); }) },
-    });
-    await app.register(workflowRunRoutes);
-    const res = await app.inject({ method: "POST", url: "/api/workflow-runs", payload: { projectId: "p1", sourceSessionId: "s" } });
-    expect(res.statusCode).toBe(409);
-  });
-
-  it("POST rejects when the body branch does not match the source session's branch", async () => {
-    const app = makeApp();
-    await app.register(workflowRunRoutes);
-    const res = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", branch: "not-dev", sourceSessionId: "s-src" },
-    });
-    expect(res.statusCode).toBe(400);
-    expect(res.json().error).toMatch(/branch/i);
-  });
-
-  it("POST derives the run branch from the source session, ignoring an absent body branch", async () => {
-    const prepareAdhocReview = vi.fn(async () => preparingRun);
-    const app = makeApp({ engine: { prepareAdhocReview } });
-    await app.register(workflowRunRoutes);
-    const res = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src" }, // branch omitted entirely
-    });
-    expect(res.statusCode).toBe(201);
-    expect(prepareAdhocReview).toHaveBeenCalledWith(expect.objectContaining({ branch: "dev" }));
-  });
-
-  it("POST normalizes the session's empty-string (main workspace) branch to null and accepts a matching null body branch", async () => {
-    const prepareAdhocReview = vi.fn(async () => preparingRun);
-    const app = makeApp({
-      engine: { prepareAdhocReview },
-      sessions: { getById: async (id: string) => (id === "s-main" ? { id, project_id: "p1", branch: "" } : undefined) },
-    });
-    await app.register(workflowRunRoutes);
-    const res = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", branch: null, sourceSessionId: "s-main" },
-    });
-    expect(res.statusCode).toBe(201);
-    expect(prepareAdhocReview).toHaveBeenCalledWith(expect.objectContaining({ branch: null }));
   });
 
   it("POST /api/path/workflow-runs/prepare creates a stable remote review placeholder", async () => {
@@ -342,17 +210,14 @@ describe("workflow-run-routes", () => {
     });
   });
 
-  it("GET lists active runs for a workspace, plus the branch's reviewed sessions", async () => {
+  it("GET answers an empty list for a project with no machine to ask", async () => {
+    // The worker owns its runs (GET /api/path/workflow-runs below); the hub
+    // keeps none of its own.
     const app = makeApp();
     await app.register(workflowRunRoutes);
     const res = await app.inject({ method: "GET", url: "/api/workflow-runs?projectId=p1&branch=dev" });
     expect(res.statusCode).toBe(200);
-    expect(res.json().runs).toHaveLength(1);
-    // Rides this poll so the Start Review dialog knows whether a "continue
-    // last reviewer" choice exists before it opens.
-    expect(res.json().reviewedSessionIds).toEqual(["s-src"]);
-    // Finished runs whose card is still open ride the same poll, apart from the active runs.
-    expect(res.json().awaitingDismissal).toEqual([]);
+    expect(res.json()).toEqual({ runs: [], reviewedSessionIds: [], awaitingDismissal: [] });
   });
 
   it("dismiss closes a finished loop's card locally (the same route serves the worker side)", async () => {
@@ -397,40 +262,6 @@ describe("workflow-run-routes", () => {
     expect(res.statusCode).toBe(409);
   });
 
-  it("POST passes the loop cap to the engine on both start paths, and rejects a bad one", async () => {
-    const startAdhocReview = vi.fn(async () => run);
-    const prepareAdhocReview = vi.fn(async () => preparingRun);
-    const app = makeApp({ engine: { startAdhocReview, prepareAdhocReview } });
-    await app.register(workflowRunRoutes);
-
-    const fresh = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src", loop: { maxRounds: 4 } },
-    });
-    expect(fresh.statusCode).toBe(201);
-    expect(prepareAdhocReview).toHaveBeenCalledWith(expect.objectContaining({ loop: { maxRounds: 4 } }));
-
-    const reuse = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src", reviewerSessionId: "s-rev", loop: {} },
-    });
-    expect(reuse.statusCode).toBe(201);
-    expect(startAdhocReview).toHaveBeenCalledWith(expect.objectContaining({ loop: { maxRounds: 3 } }));
-
-    const single = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src", reviewerSessionId: "s-rev" },
-    });
-    expect(single.statusCode).toBe(201);
-    expect(startAdhocReview.mock.calls.at(-1)![0].loop).toBeUndefined();
-
-    const bad = await app.inject({
-      method: "POST", url: "/api/workflow-runs",
-      payload: { projectId: "p1", sourceSessionId: "s-src", loop: { maxRounds: 99 } },
-    });
-    expect(bad.statusCode).toBe(400);
-  });
-
   it("gate accept and rereview reach their engine actions; rereview forwards extend", async () => {
     const acceptResult = vi.fn(async () => ({ ...run, status: "completed" }));
     const approveRereview = vi.fn(async () => ({ ...run, status: "waiting_reviewer" }));
@@ -459,7 +290,7 @@ describe("workflow-run-routes", () => {
     expect(res.statusCode).toBe(409);
   });
 
-  it("starts a local repeat loop and drives its pause / resume through the gate", async () => {
+  it("starts a repeat loop on the worker mirror and drives its pause / resume through the gate", async () => {
     const loop = { ...run, id: "l1", kind: "repeat", status: "running_task" };
     const startRepeatLoop = vi.fn(async () => loop);
     const pauseLoop = vi.fn(async () => loop);
@@ -471,20 +302,20 @@ describe("workflow-run-routes", () => {
     await app.register(workflowRunRoutes);
 
     const started = await app.inject({
-      method: "POST", url: "/api/workflow-loops",
-      payload: { projectId: "p1", branch: "dev", name: "Orders", prompt: "next order", maxIterations: 7, checkCommand: "npm test" },
+      method: "POST", url: "/api/path/workflow-loops",
+      payload: { path: "/tmp/p", branch: "dev", name: "Orders", prompt: "next order", maxIterations: 7, checkCommand: "npm test" },
     });
     expect(started.statusCode).toBe(201);
     expect(startRepeatLoop).toHaveBeenCalledWith(expect.objectContaining({
       project: expect.objectContaining({ id: "p1" }), branch: "dev", name: "Orders", prompt: "next order",
       maxIterations: 7, checkCommand: "npm test",
     }));
-    expect((await app.inject({ method: "POST", url: "/api/workflow-loops", payload: { projectId: "p1" } })).statusCode).toBe(400);
+    expect((await app.inject({ method: "POST", url: "/api/path/workflow-loops", payload: { path: "/tmp/p" } })).statusCode).toBe(400);
 
     // The dialog's preset rides along untouched (display only) …
     const preset = { kind: "plan", fields: { planFile: "PLAN.md" }, edited: true };
     expect((await app.inject({
-      method: "POST", url: "/api/workflow-loops", payload: { projectId: "p1", prompt: "next step", preset },
+      method: "POST", url: "/api/path/workflow-loops", payload: { path: "/tmp/p", prompt: "next step", preset },
     })).statusCode).toBe(201);
     expect(startRepeatLoop).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: "next step", preset }));
     // … and a malformed one is refused, not silently dropped.
@@ -492,7 +323,7 @@ describe("workflow-run-routes", () => {
       "plan", { kind: "tasks" }, { kind: "plan", fields: { planFile: 3 } }, { kind: "plan", fields: ["x"] },
       { kind: "plan", edited: "yes" }, { kind: "plan", fields: { big: "x".repeat(16 * 1024 + 1) } },
     ]) {
-      const res = await app.inject({ method: "POST", url: "/api/workflow-loops", payload: { projectId: "p1", prompt: "p", preset: bad } });
+      const res = await app.inject({ method: "POST", url: "/api/path/workflow-loops", payload: { path: "/tmp/p", prompt: "p", preset: bad } });
       expect(res.statusCode).toBe(400);
       expect(res.json().error).toMatch(/^preset/);
     }
@@ -500,10 +331,10 @@ describe("workflow-run-routes", () => {
 
     // The handoff switch (loop-presets design §5) is a plain boolean.
     expect((await app.inject({
-      method: "POST", url: "/api/workflow-loops", payload: { projectId: "p1", prompt: "next step", handoff: true },
+      method: "POST", url: "/api/path/workflow-loops", payload: { path: "/tmp/p", prompt: "next step", handoff: true },
     })).statusCode).toBe(201);
     expect(startRepeatLoop).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: "next step", handoff: true }));
-    const badHandoff = await app.inject({ method: "POST", url: "/api/workflow-loops", payload: { projectId: "p1", prompt: "p", handoff: "yes" } });
+    const badHandoff = await app.inject({ method: "POST", url: "/api/path/workflow-loops", payload: { path: "/tmp/p", prompt: "p", handoff: "yes" } });
     expect(badHandoff.statusCode).toBe(400);
     expect(badHandoff.json().error).toBe("handoff must be a boolean");
     expect(startRepeatLoop).toHaveBeenCalledTimes(3);
