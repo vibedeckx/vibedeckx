@@ -75,7 +75,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // The hub's own built-in worker (builtin-worker.ts) holds this token in a
   // file the hub rewrites on every start; deleting the machine or swapping its
   // token from the UI would only break it until the next restart. Only while
-  // that worker is running: a hub that has it off (TLS, --no-local-projects)
+  // that worker is running: a hub that has it off (--no-local-projects)
   // leaves the machine to be connected and managed like any other.
   const isBuiltinServer = (id: string): boolean =>
     (fastify.builtinRemoteServerId ?? null) === id;

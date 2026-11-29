@@ -332,6 +332,22 @@ describe("self-healing workspace binding backfill", () => {
     }
   });
 
+  it("on a hub, leaves a legacy local path alone: no git there, no local binding", async () => {
+    const repo = mkdtempSync(path.join(tmpdir(), "vdx-hub-legacy-"));
+    try {
+      await storage.projects.create({ id: "legacy", name: "legacy", path: repo });
+      await storage.agentSessions.create({ id: "old", project_id: "legacy", branch: "" });
+
+      const result = await healWorkspaceBindings(storage, {}, { skipLocal: true });
+
+      expect(result.local).toMatchObject({ scanned: 0, updated: 0 });
+      expect((await storage.agentSessions.getById("old"))?.workspace_checkout_id ?? null).toBeNull();
+      expect(await storage.workspaceRegistry.getByProjectBranch("legacy", "", "local")).toBeUndefined();
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a project whose local path disappeared from failing the whole sweep", async () => {
     await storage.projects.create({ id: "gone", name: "gone", path: "/tmp/vdx-not-a-repo" });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

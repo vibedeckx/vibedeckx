@@ -56,6 +56,7 @@ import { getAuth, clerkClient } from "@clerk/fastify";
 import { getLogger } from "./logger.js";
 import { registerTraceContext } from "./trace-context-hooks.js";
 import "./server-types.js";
+import { startWorkerLoopbackListener, type WorkerLoopbackListener } from "./builtin-worker-listener.js";
 
 // Operator secret for /api/admin/*. An empty value is normalized to "unset":
 // `VIBEDECKX_API_KEY=` is what you get from uncommenting the line in the env
@@ -152,10 +153,9 @@ export const createServer = async (opts: {
   // /api/mkdir, /api/execute-one-shot). Set only by `vibedeckx connect`, whose
   // reverse-connect tunnel serves these routes to the upstream server.
   acceptRemote?: boolean;
-  noLocalProjects?: boolean;
   // Remote server id of the built-in worker this hub runs (builtin-worker.ts).
-  // Set only while it is actually started, so a hub that turned it off (TLS,
-  // --no-local-projects) treats the machine as an ordinary one.
+  // Set only while it is actually started, so a hub that turned it off
+  // (--no-local-projects) treats the machine as an ordinary one.
   builtinRemoteServerId?: string | null;
   tls?: TLSOptions;
   // Directory of UI static assets. undefined = use the baked-in dist/ui if it
@@ -169,7 +169,6 @@ export const createServer = async (opts: {
 }) => {
   const authEnabled = opts.authEnabled ?? false;
   const acceptRemote = opts.acceptRemote ?? false;
-  const noLocalProjects = opts.noLocalProjects ?? false;
   const tls = opts.tls;
   const previewHost = opts.previewHost ?? null;
   const previewDispatch = previewHost ? createPreviewDispatch(previewHost) : null;
@@ -280,8 +279,6 @@ export const createServer = async (opts: {
   // Build id of the served UI, for the /api/events skew-detection handshake
   server.decorate("uiBuildId", uiBuildId);
 
-  // Decorate noLocalProjects so project routes can reject local-path creation
-  server.decorate("noLocalProjects", noLocalProjects);
   server.decorate("builtinRemoteServerId", opts.builtinRemoteServerId ?? null);
 
   // Only `vibedeckx connect` sets acceptRemote, so it doubles as "this process
@@ -372,7 +369,8 @@ export const createServer = async (opts: {
   server.get("/api/config", async () => ({
     authEnabled,
     clerkPublishableKey: authEnabled ? process.env.CLERK_PUBLISHABLE_KEY : undefined,
-    localProjectsEnabled: !noLocalProjects,
+    // No hub runs projects itself; kept for UIs that still read the field.
+    localProjectsEnabled: false,
     discordInviteUrl: process.env.VIBEDECKX_DISCORD_URL || undefined,
     // Capability flag for the reverse-connect identity preflight. Workers
     // check this before calling /api/reverse-connect/identity so an auth
@@ -553,6 +551,8 @@ export const createServer = async (opts: {
     done();
   });
 
+  let workerLoopback: WorkerLoopbackListener | undefined;
+
   return {
     // Defaults to loopback (127.0.0.1) so a no-auth instance isn't reachable
     // from the LAN or by other devices on a shared network. Callers opt into
@@ -582,7 +582,14 @@ export const createServer = async (opts: {
       server.agentSessionManager.localApiOrigin = `http://127.0.0.1:${actualPort}`;
       return { url: `http://127.0.0.1:${actualPort}`, port: actualPort, instance: server };
     },
+    // The built-in worker's way in when the hub only speaks HTTPS
+    // (builtin-worker-listener.ts). Call after start(); closed with the server.
+    startWorkerLoopback: async () => {
+      workerLoopback ??= await startWorkerLoopbackListener(server.server);
+      return workerLoopback;
+    },
     close: async () => {
+      await workerLoopback?.close();
       await server.close();
     },
   };

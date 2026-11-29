@@ -416,7 +416,9 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
   // Self-healing workspace-binding migration (see workspace-binding-backfill).
   // Deliberately background and time-boxed: an unbound legacy row still works
   // through the snapshot fallback, so this must never delay serving traffic.
-  void healWorkspaceBindings(opts.storage, { listRemoteWorktrees })
+  void healWorkspaceBindings(opts.storage, { listRemoteWorktrees }, {
+    skipLocal: !(opts.isReverseConnectWorker ?? false),
+  })
     .then((result) => {
       const summary = formatBackfillSummary("startup", result);
       if (summary) console.log(summary);

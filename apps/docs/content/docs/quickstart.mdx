@@ -13,7 +13,15 @@ Then open [http://localhost:3000](http://localhost:3000). Pass `--port` to use a
 
 By default the server binds to `127.0.0.1` only and stores its data in `~/.vibedeckx` (override with `--data-dir`).
 
-The server starts a built-in worker for the machine it runs on. It appears in **Settings → Remote Servers** as **This machine**, and you create projects on it like on any [connected machine](/connect-a-machine). Its data lives in `<data-dir>/builtin-worker`. The built-in worker is off when the server runs with `--auth`, `--no-local-projects` or TLS (`--cert`); in those setups, connect the machine with `vibedeckx connect` instead.
+The server never runs projects itself: every project runs on a machine. On its own it starts a built-in worker for the machine it runs on. It appears in **Settings → Remote Servers** as **This machine**, and you create projects on it like on any [connected machine](/connect-a-machine). Its data lives in `<data-dir>/builtin-worker`. With TLS (`--cert` and `--key`), the built-in worker still runs; it reaches the server over a loopback-only port.
+
+The built-in worker is off when:
+
+- the server runs with `--auth`. A multi-user server has no single owner for this machine.
+- you pass `--no-local-projects`, for example because this machine already runs `vibedeckx connect`.
+- the server requires client certificates (`--client-ca`). The built-in worker's own API on this machine has no client-certificate check, so you start a worker here with `vibedeckx connect` only if you want one.
+
+In those setups, connect machines with `vibedeckx connect`. Projects created on older versions to run on the server itself move to **This machine** the next time the server starts with the built-in worker. Otherwise the server lists them at startup, and you link each one to a connected machine.
 
 <Callout type="warn">
   Only bind to `0.0.0.0` behind `--auth` or an authenticating proxy — anyone who can reach the server can run agents on this machine.

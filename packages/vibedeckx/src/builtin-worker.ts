@@ -31,6 +31,25 @@ export const BUILTIN_WORKER_SETTING = "builtin_worker_server_id";
 /** `VIBEDECKX_SUPERVISOR` value the hub gives its built-in worker. */
 export const BUILTIN_WORKER_SUPERVISOR = "vibedeckx-hub";
 export const BUILTIN_WORKER_NAME = "This machine";
+/** `target_id` the hub used for its own in-process execution before every project ran on a machine. */
+const LEGACY_LOCAL_TARGET = "local";
+
+/**
+ * Whether a hub starts its built-in worker. Off where the hub has no single
+ * owner to give the machine to (--auth), when --no-local-projects opts out, and
+ * under mTLS (--client-ca): there the client certificate is the hub's only
+ * gate, while a worker's own loopback API (like that of any `vibedeckx
+ * connect`) has none, so starting one must be the operator's explicit choice.
+ * Plain TLS is fine — the worker dials the loopback door
+ * (builtin-worker-listener.ts).
+ */
+export function isBuiltinWorkerEnabled(opts: {
+  authEnabled: boolean;
+  noLocalProjects: boolean;
+  tls?: { clientCA?: unknown } | undefined;
+}): boolean {
+  return !opts.authEnabled && !opts.noLocalProjects && !opts.tls?.clientCA;
+}
 
 export function builtinWorkerDataDir(hubDataDir: string): string {
   return path.join(hubDataDir, "builtin-worker");
@@ -78,6 +97,38 @@ export async function migrateLocalProjectsToBuiltin(storage: Storage, serverId: 
     moved++;
   }
   return moved;
+}
+
+/**
+ * Startup notice for projects still carrying a `projects.path` from when the
+ * hub executed them itself. On a solo hub the built-in worker migration has
+ * already re-homed them; where it is off (--auth, --no-local-projects) nothing
+ * runs them any more, and the operator should hear which ones and what to do.
+ * Also drops preview links aimed at the retired hub-local target: no machine
+ * answers for them.
+ */
+export async function reportStrandedLocalProjects(
+  storage: Storage,
+  log: (message: string) => void = (message) => console.warn(message),
+): Promise<number> {
+  await storage.previewLinks.deleteByTarget(LEGACY_LOCAL_TARGET);
+  // A project the operator has since linked to a machine runs there; only one
+  // with no machine at all is stranded (its `path` stays, inert).
+  const stranded = [];
+  for (const project of await storage.projects.getAll()) {
+    if (!project.path) continue;
+    if ((await storage.projectRemotes.getByProject(project.id)).length > 0) continue;
+    stranded.push(project);
+  }
+  if (stranded.length === 0) return 0;
+  const names = stranded.map((project) => `"${project.name}" (${project.path})`).join(", ");
+  log(
+    `${stranded.length} project(s) were created to run on this server itself, which no longer happens: ${names}.\n` +
+      "Run `vibedeckx connect` on the machine that has those directories and link it to each project, " +
+      "or start the server without --auth/--no-local-projects to move them " +
+      `onto ${BUILTIN_WORKER_NAME} automatically.`,
+  );
+  return stranded.length;
 }
 
 /** Environment for the worker child: the hub's own, minus anything that would point it elsewhere. */

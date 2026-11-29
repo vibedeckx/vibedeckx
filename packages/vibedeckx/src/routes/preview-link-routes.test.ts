@@ -16,10 +16,9 @@ describe("preview-link routes", () => {
   let boxId: string;
   let oldBoxId: string;
 
-  const build = async (opts: { enabled: boolean; noLocalProjects?: boolean }) => {
+  const build = async (opts: { enabled: boolean }) => {
     app = Fastify({ logger: false });
     app.decorate("authEnabled", false);
-    app.decorate("noLocalProjects", opts.noLocalProjects ?? false);
     app.decorate("storage", storage);
     app.decorate("previewLinks", opts.enabled
       ? { config: { hostname: "preview.localhost", port: 5173, scheme: "http" as const }, auth: new PreviewAuth(async () => "s") }
@@ -31,8 +30,8 @@ describe("preview-link routes", () => {
   beforeEach(async () => {
     dir = mkdtempSync(path.join(tmpdir(), "vdx-preview-routes-"));
     storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
-    await storage.projects.create({ id: "p1", name: "One", path: dir });
-    await storage.projects.create({ id: "p2", name: "Two", path: dir }, "someone-else");
+    await storage.projects.create({ id: "p1", name: "One", path: null });
+    await storage.projects.create({ id: "p2", name: "Two", path: null }, "someone-else");
     const box = await storage.remoteServers.create({ name: "box" });
     boxId = box.id;
     await storage.remoteServers.updateWorkerVersion(boxId, "0.3.57", [PREVIEW_PROXY_CAPABILITY]);
@@ -53,7 +52,7 @@ describe("preview-link routes", () => {
     await build({ enabled: false });
     const list = await app.inject({ method: "GET", url: "/api/projects/p1/preview-links" });
     expect(list.json()).toEqual({ enabled: false, links: [] });
-    const mint = await app.inject({ method: "POST", url: "/api/projects/p1/preview-links", payload: { targetId: "local", port: 3000 } });
+    const mint = await app.inject({ method: "POST", url: "/api/projects/p1/preview-links", payload: { targetId: boxId, port: 3000 } });
     expect(mint.statusCode).toBe(409);
     expect(mint.json().errorCode).toBe("preview-disabled");
   });
@@ -96,12 +95,12 @@ describe("preview-link routes", () => {
     expect((await app.inject({ method: "POST", url: "/api/projects/p1/preview-links", payload: { targetId: boxId, port: 70000 } })).statusCode).toBe(400);
     expect((await app.inject({ method: "POST", url: "/api/projects/p1/preview-links", payload: { targetId: "not-linked", port: 3000 } })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/projects/p2/preview-links" })).statusCode).toBe(404);
-    expect((await app.inject({ method: "POST", url: "/api/projects/p2/preview-links", payload: { targetId: "local", port: 3000 } })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: "/api/projects/p2/preview-links", payload: { targetId: boxId, port: 3000 } })).statusCode).toBe(404);
   });
 
-  it("allows the hub's own machine only where local projects exist", async () => {
-    await build({ enabled: true, noLocalProjects: true });
+  it("refuses the retired hub-local target: the hub runs no dev server itself", async () => {
+    await build({ enabled: true });
     const res = await app.inject({ method: "POST", url: "/api/projects/p1/preview-links", payload: { targetId: "local", port: 3000 } });
-    expect(res.statusCode).toBe(400);
+    expect(res.statusCode).toBe(404);
   });
 });

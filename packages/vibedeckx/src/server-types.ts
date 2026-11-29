@@ -62,7 +62,6 @@ declare module "fastify" {
     remoteLiveness: RemoteLivenessTracker;
     reverseConnectManager: ReverseConnectManager;
     authEnabled: boolean;
-    noLocalProjects: boolean;
     /** `remote_servers.id` of this hub's running built-in worker (builtin-worker.ts); null when it has none. */
     builtinRemoteServerId: string | null;
     /** True in `vibedeckx connect` (reverse-connect worker) mode; false on a hub. */

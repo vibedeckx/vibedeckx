@@ -8,13 +8,80 @@ import path from "path";
 import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
 import { ReverseConnectManager } from "../reverse-connect-manager.js";
+import { VirtualWsAdapter } from "../virtual-ws-adapter.js";
 import { PreviewAuth } from "./preview-auth.js";
 import { createPreviewDispatch, createPreviewProxy } from "./preview-proxy.js";
 
 /**
- * docs/preview-links-design.md: the preview origin end to end against a local
- * dev server (the "local" target), with the dispatcher mounted on a Node
- * server the way server.ts mounts it.
+ * Tunnel stand-in for a connected worker: answers the preview proxy's
+ * `port`-targeted requests and channels the way reverse-connect-client.ts's
+ * port branches do (direct fetch, no redirect following, separate Set-Cookie;
+ * WebSocket presented with the dev server's own Origin), against a dev server
+ * on this machine.
+ */
+function loopbackTunnel(): ReverseConnectManager {
+  const adapters = new Map<string, VirtualWsAdapter>();
+  const sockets = new Map<string, WebSocket>();
+  const tunnel = {
+    isConnected: () => true,
+    sendRawHttpRequest: async (
+      _serverId: string, method: string, reqPath: string, headers: Record<string, string>,
+      body: string | undefined, _timeoutMs: number, port: number, encoding?: "base64",
+    ) => {
+      const res = await fetch(`http://127.0.0.1:${port}${reqPath}`, {
+        method,
+        headers,
+        redirect: "manual",
+        body: body && method !== "GET" && method !== "HEAD"
+          ? (encoding === "base64" ? Buffer.from(body, "base64") : body)
+          : undefined,
+      });
+      const responseHeaders: Record<string, string> = {};
+      res.headers.forEach((value, key) => {
+        if (key !== "set-cookie") responseHeaders[key] = value;
+      });
+      return {
+        ok: res.ok,
+        status: res.status,
+        headers: responseHeaders,
+        body: Buffer.from(await res.arrayBuffer()).toString("base64"),
+        encoding: "base64" as const,
+        setCookies: res.headers.getSetCookie(),
+      };
+    },
+    setChannelAdapter: (_serverId: string, channelId: string, adapter: VirtualWsAdapter) => {
+      adapters.set(channelId, adapter);
+    },
+    openVirtualChannel: (_serverId: string, channelId: string, reqPath: string, query?: string, port?: number, protocols?: string) => {
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${port}${reqPath}${query ? `?${query}` : ""}`,
+        protocols ? protocols.split(",").map((p) => p.trim()).filter(Boolean) : [],
+        { headers: { origin: `http://localhost:${port}` } },
+      );
+      sockets.set(channelId, ws);
+      ws.on("message", (data) => adapters.get(channelId)?.deliverMessage(data.toString()));
+      ws.on("close", () => adapters.get(channelId)?.deliverClose());
+      // The worker reports a failed local socket as a close, never a crash.
+      ws.on("error", () => adapters.get(channelId)?.deliverClose(1011));
+    },
+    sendChannelData: (_serverId: string, channelId: string, data: string) => {
+      const ws = sockets.get(channelId);
+      if (!ws) return;
+      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      else ws.once("open", () => ws.send(data));
+    },
+    closeChannel: (_serverId: string, channelId: string) => {
+      sockets.get(channelId)?.close();
+      sockets.delete(channelId);
+    },
+  };
+  return tunnel as unknown as ReverseConnectManager;
+}
+
+/**
+ * docs/preview-links-design.md: the preview origin end to end against a dev
+ * server on a machine reached over the tunnel, with the dispatcher mounted on
+ * a Node server the way server.ts mounts it.
  */
 describe("preview proxy", () => {
   let dir: string;
@@ -53,7 +120,7 @@ describe("preview proxy", () => {
     dispatch.setProxy(createPreviewProxy({
       config,
       storage,
-      reverseConnectManager: new ReverseConnectManager(),
+      reverseConnectManager: loopbackTunnel(),
       auth,
       authEnabled,
       publicUrl: "https://app.example.com",
@@ -80,7 +147,7 @@ describe("preview proxy", () => {
   beforeEach(async () => {
     dir = mkdtempSync(path.join(tmpdir(), "vdx-preview-proxy-"));
     storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
-    await storage.projects.create({ id: "p1", name: "One", path: dir }, "user-1");
+    await storage.projects.create({ id: "p1", name: "One", path: null }, "user-1");
     auth = new PreviewAuth(async () => "secret");
 
     // The "dev server": echoes what it saw, serves a binary, redirects, and speaks WebSocket.
@@ -116,7 +183,7 @@ describe("preview proxy", () => {
     await once(devServer, "listening");
     devPort = (devServer.address() as { port: number }).port;
 
-    const link = await storage.previewLinks.upsert({ projectId: "p1", targetId: "local", port: devPort, userId: "user-1" });
+    const link = await storage.previewLinks.upsert({ projectId: "p1", targetId: "box-1", port: devPort, userId: "user-1" });
     slug = link.slug;
   });
 
@@ -229,7 +296,7 @@ describe("preview proxy", () => {
 
   it("forwards the remote branch's bytes and separate Set-Cookie headers from the tunnel", async () => {
     await startHub(false);
-    const remoteLink = await storage.previewLinks.upsert({ projectId: "p1", targetId: "box-1", port: 3000, userId: "user-1" });
+    const remoteLink = await storage.previewLinks.upsert({ projectId: "p1", targetId: "box-2", port: 3000, userId: "user-1" });
     const calls: unknown[][] = [];
     // Duck-typed tunnel manager standing in for a connected worker.
     const fakeRcm = {

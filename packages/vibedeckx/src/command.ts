@@ -42,7 +42,9 @@ import {
 import { runConnectWorker } from "./connect-worker.js";
 import {
   builtinWorkerHubUrl,
+  isBuiltinWorkerEnabled,
   prepareBuiltinWorker,
+  reportStrandedLocalProjects,
   startBuiltinWorker,
   type BuiltinWorkerHandle,
   type PreparedBuiltinWorker,
@@ -109,7 +111,7 @@ const startCommand = buildCommand({
       },
       "no-local-projects": {
         kind: "boolean",
-        brief: "Do not start the built-in worker for this machine. The server never runs projects itself; connect machines with `vibedeckx connect`.",
+        brief: "Do not start the built-in worker (\"This machine\") on a solo server; connect machines with `vibedeckx connect` instead. Implied by --auth. The server never runs projects itself.",
         optional: true,
       },
       cert: {
@@ -234,11 +236,9 @@ const startCommand = buildCommand({
     const dbPath = path.join(dataDir, "data.sqlite");
     const storage = await createSqliteStorage(dbPath);
     // Solo hubs run their projects on a built-in worker (see builtin-worker.ts);
-    // no hub runs projects in-process. Off where the hub has no single owner to
-    // give the machine to (--auth), when --no-local-projects opts out, and under
-    // TLS — a loopback https URL can't pass hostname verification against the
-    // hub's cert. Those hubs work only with machines joined via `vibedeckx connect`.
-    const builtinWorkerEnabled = !authEnabled && !noLocalProjects && !tls;
+    // no hub runs projects in-process. See isBuiltinWorkerEnabled for when it
+    // is off; those hubs work only with machines joined via `vibedeckx connect`.
+    const builtinWorkerEnabled = isBuiltinWorkerEnabled({ authEnabled, noLocalProjects, tls });
     // Migration runs before the server is built, so its startup services and
     // first requests never see a half-moved project.
     let builtinPrepared: PreparedBuiltinWorker | undefined;
@@ -249,12 +249,10 @@ const startCommand = buildCommand({
         console.error(`Built-in worker failed to start: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    await reportStrandedLocalProjects(storage);
     const server = await createServer({
       storage,
       authEnabled,
-      // The hub never executes projects in-process, whatever the config: under
-      // --auth, TLS or --no-local-projects, machines join via `vibedeckx connect`.
-      noLocalProjects: true,
       builtinRemoteServerId: builtinPrepared?.serverId ?? null,
       tls,
       uiRoot,
@@ -269,14 +267,21 @@ const startCommand = buildCommand({
 
     let builtinWorker: BuiltinWorkerHandle | undefined;
     if (builtinPrepared) {
-      builtinWorker = startBuiltinWorker({
-        prepared: builtinPrepared,
-        hubUrl: builtinWorkerHubUrl(host, boundPort),
-        logLevel: flags["log-level"],
-      });
-    } else if (!authEnabled && tls) {
+      try {
+        const hubUrl = tls
+          ? (await server.startWorkerLoopback()).url
+          : builtinWorkerHubUrl(host, boundPort);
+        builtinWorker = startBuiltinWorker({
+          prepared: builtinPrepared,
+          hubUrl,
+          logLevel: flags["log-level"],
+        });
+      } catch (err) {
+        console.error(`Built-in worker failed to start: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else if (!authEnabled && !noLocalProjects && tls?.clientCA) {
       console.log(
-        "Built-in worker is off under TLS: run `vibedeckx connect` on this machine to work on its projects.",
+        "Built-in worker is off under --client-ca: run `vibedeckx connect` on this machine to work on its projects.",
       );
     }
 

@@ -17,9 +17,6 @@ export function generatePreviewSlug(): string {
   return out;
 }
 
-/** Local-machine sentinel for `target_id`, matching workspace_checkouts. */
-export const LOCAL_PREVIEW_TARGET = "local";
-
 /**
  * Preview links (docs/preview-links-design.md): one row per
  * (project, machine, port), addressed by the slug that becomes its hostname.

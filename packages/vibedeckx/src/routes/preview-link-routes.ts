@@ -1,7 +1,6 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import fp from "fastify-plugin";
 import type { PreviewLink } from "../storage/types.js";
-import { LOCAL_PREVIEW_TARGET } from "../storage/repositories/preview-links.js";
 import { isValidPreviewSlug, previewOrigin } from "../preview/preview-host.js";
 import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
 import "../server-types.js";
@@ -20,7 +19,7 @@ export const PREVIEW_PROXY_CAPABILITY = "passthrough:preview-proxy";
 export interface PreviewLinkView {
   slug: string;
   targetId: string;
-  /** Machine name, or "This machine" for the hub itself. */
+  /** Machine name. */
   targetName: string;
   port: number;
   url: string;
@@ -52,7 +51,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
   };
 
   const targetName = async (link: PreviewLink, userId: string): Promise<string> => {
-    if (link.target_id === LOCAL_PREVIEW_TARGET) return "This machine";
     const server = await fastify.storage.remoteServers.getById(link.target_id, userId);
     return server?.name ?? "Unknown machine";
   };
@@ -104,22 +102,17 @@ const routes: FastifyPluginAsync = async (fastify) => {
         return reply.code(400).send({ error: "port must be an integer between 1 and 65535" });
       }
 
-      if (targetId === LOCAL_PREVIEW_TARGET) {
-        // The hub's own machine: only meaningful where local projects exist.
-        if (fastify.noLocalProjects || !scope.project.path) {
-          return reply.code(400).send({ error: "This project has no local checkout on this server." });
-        }
-      } else {
-        const link = await fastify.storage.projectRemotes.getByProjectAndServer(scope.project.id, targetId);
-        if (!link) return reply.code(404).send({ error: "Machine is not linked to this project" });
-        const server = await fastify.storage.remoteServers.getById(targetId, scope.userId);
-        if (!server) return reply.code(404).send({ error: "Machine not found" });
-        if (!server.worker_capabilities?.includes(PREVIEW_PROXY_CAPABILITY)) {
-          return reply.code(409).send({
-            errorCode: "worker-upgrade-required",
-            error: `The worker on ${server.name} is too old for preview links. Update it to the latest version.`,
-          });
-        }
+      // Every preview goes over the tunnel to a machine linked to the project;
+      // the hub runs no dev server of its own.
+      const machineLink = await fastify.storage.projectRemotes.getByProjectAndServer(scope.project.id, targetId);
+      if (!machineLink) return reply.code(404).send({ error: "Machine is not linked to this project" });
+      const server = await fastify.storage.remoteServers.getById(targetId, scope.userId);
+      if (!server) return reply.code(404).send({ error: "Machine not found" });
+      if (!server.worker_capabilities?.includes(PREVIEW_PROXY_CAPABILITY)) {
+        return reply.code(409).send({
+          errorCode: "worker-upgrade-required",
+          error: `The worker on ${server.name} is too old for preview links. Update it to the latest version.`,
+        });
       }
 
       const link = await fastify.storage.previewLinks.upsert({

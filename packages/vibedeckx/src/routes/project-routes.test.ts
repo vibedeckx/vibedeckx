@@ -40,7 +40,7 @@ describe("project routes refuse hub-local paths", () => {
     expect((await storage.projects.getAll()).map((p) => p.name)).toEqual(["p"]);
   });
 
-  it("refuses setting a path but still lets a legacy one be cleared", async () => {
+  it("refuses setting a path and leaves the legacy column inert", async () => {
     await storage.projects.create({ id: "legacy", name: "legacy", path: dir });
     const remote = await storage.remoteServers.create({ name: "This machine" });
     await storage.projectRemotes.add({ project_id: "legacy", remote_server_id: remote.id, remote_path: dir });
@@ -48,9 +48,11 @@ describe("project routes refuse hub-local paths", () => {
     const set = await app.inject({ method: "PUT", url: "/api/projects/legacy", payload: { path: "/elsewhere" } });
     expect(set.statusCode).toBe(400);
 
-    const cleared = await app.inject({ method: "PUT", url: "/api/projects/legacy", payload: { path: null } });
+    // Old clients clearing it still succeed; the hub neither reads nor writes it.
+    const cleared = await app.inject({ method: "PUT", url: "/api/projects/legacy", payload: { path: null, name: "renamed" } });
     expect(cleared.statusCode).toBe(200);
-    expect(cleared.json().project.path).toBeNull();
+    expect(cleared.json().project.name).toBe("renamed");
+    expect(cleared.json().project.path).toBe(dir);
   });
 
   it("no longer serves the hub's folder picker or its directory listing", async () => {

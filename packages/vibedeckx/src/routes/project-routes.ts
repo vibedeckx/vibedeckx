@@ -151,33 +151,31 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
     const { name, path: newPath, remotePath, agentMode, executorMode } = req.body;
 
-    // Block setting a local path: the hub runs no project itself. Clearing a
-    // legacy one (null) is still allowed.
+    // The hub runs no project itself, so `path` is never set; `projects.path`
+    // is an inert legacy column. An explicit null (old clients clearing it)
+    // is accepted and ignored.
     if (newPath !== undefined && newPath !== null && newPath.trim().length > 0) {
       return reply.code(400).send({ error: "Local projects are disabled on this server" });
     }
 
-    const effectivePath = newPath !== undefined ? newPath : project.path;
     const effectiveRemotePath = remotePath !== undefined ? remotePath : (project.remote_path ?? null);
 
-    if (!effectivePath && !effectiveRemotePath) {
+    if (!effectiveRemotePath) {
       // Also check project_remotes table — multi-remote projects use it instead of legacy remote_path
       const remotes = await fastify.storage.projectRemotes.getByProject(req.params.id);
       if (remotes.length === 0) {
-        return reply.code(400).send({ error: "Project must have at least one of local path or remote path" });
+        return reply.code(400).send({ error: "Project must be linked to at least one machine" });
       }
     }
 
     const updateOpts: {
       name?: string;
-      path?: string | null;
       remote_path?: string | null;
       agent_mode?: 'local' | 'remote';
       executor_mode?: 'local' | 'remote';
     } = {};
 
     if (name !== undefined) updateOpts.name = name;
-    if (newPath !== undefined) updateOpts.path = newPath;
     if (remotePath !== undefined) updateOpts.remote_path = remotePath;
     if (agentMode !== undefined) updateOpts.agent_mode = agentMode;
     if (executorMode !== undefined) updateOpts.executor_mode = executorMode;

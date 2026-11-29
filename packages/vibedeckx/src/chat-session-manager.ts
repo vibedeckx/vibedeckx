@@ -2054,7 +2054,6 @@ export class ChatSessionManager {
   // ---- Tools & system prompt ----
 
   private async getSystemPrompt(projectId: string, branch: string | null): Promise<string> {
-    const project = await this.storage.projects.getById(projectId);
     const remotes = await this.storage.projectRemotes.getByProject(projectId);
     const remoteNames = await Promise.all(remotes.map(async (r) => {
       const server = await this.storage.remoteServers.getById(r.remote_server_id);
@@ -2078,9 +2077,6 @@ export class ChatSessionManager {
     sections.push(`branch: ${branch ?? "default"}`);
     if (remotes.length > 0) {
       sections.push(`remote-servers: ${remoteNames.join(", ")}`);
-      if (!project?.path) {
-        sections.push("local-path: none — executors must run on a remote server");
-      }
     }
     sections.push("</workspace-context>");
 

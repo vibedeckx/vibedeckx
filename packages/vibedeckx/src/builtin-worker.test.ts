@@ -11,7 +11,9 @@ import {
   builtinWorkerEnv,
   builtinWorkerHubUrl,
   ensureBuiltinRemoteServer,
+  isBuiltinWorkerEnabled,
   migrateLocalProjectsToBuiltin,
+  reportStrandedLocalProjects,
   startBuiltinWorker,
 } from "./builtin-worker.js";
 import remoteServerRoutes from "./routes/remote-server-routes.js";
@@ -87,6 +89,43 @@ describe("built-in worker", () => {
     const h1 = await storage.projects.getById("h1");
     expect(h1?.agent_mode).toBe(other.id);
     expect(h1?.executor_mode).toBe(serverId);
+  });
+
+  it("names projects left with a hub-local path and drops hub-local preview links", async () => {
+    await storage.projects.create({ id: "p-old", name: "Old", path: "/srv/old" });
+    await storage.projects.create({ id: "p-new", name: "New", path: null });
+    await storage.previewLinks.upsert({ projectId: "p-old", targetId: "local", port: 3000, userId: "local" });
+    const kept = await storage.previewLinks.upsert({ projectId: "p-new", targetId: "box", port: 3000, userId: "local" });
+    const lines: string[] = [];
+    expect(await reportStrandedLocalProjects(storage, (line) => lines.push(line))).toBe(1);
+    expect(lines.join("\n")).toContain('"Old" (/srv/old)');
+    expect(lines.join("\n")).not.toContain("New");
+    expect((await storage.previewLinks.listByProject("p-old")).length).toBe(0);
+    expect((await storage.previewLinks.getBySlug(kept.slug))?.target_id).toBe("box");
+
+    // The operator follows the advice: a machine linked by hand, path left in place.
+    const box = await storage.remoteServers.create({ name: "box" });
+    await storage.projectRemotes.add({ project_id: "p-old", remote_server_id: box.id, remote_path: "/srv/old" });
+    lines.length = 0;
+    expect(await reportStrandedLocalProjects(storage, (line) => lines.push(line))).toBe(0);
+    expect(lines).toEqual([]);
+    expect((await storage.projects.getById("p-old"))?.path).toBe("/srv/old");
+
+    // Or the built-in worker moves it → silent too.
+    await storage.projects.create({ id: "p-other", name: "Other", path: "/srv/other" });
+    await migrateLocalProjectsToBuiltin(storage, await ensureBuiltinRemoteServer(storage));
+    lines.length = 0;
+    expect(await reportStrandedLocalProjects(storage, (line) => lines.push(line))).toBe(0);
+    expect(lines).toEqual([]);
+  });
+
+  it("starts on solo hubs, plain TLS included, but not under --auth, --no-local-projects or mTLS", () => {
+    const base = { authEnabled: false, noLocalProjects: false };
+    expect(isBuiltinWorkerEnabled(base)).toBe(true);
+    expect(isBuiltinWorkerEnabled({ ...base, tls: { cert: "c", key: "k" } })).toBe(true);
+    expect(isBuiltinWorkerEnabled({ ...base, tls: { cert: "c", key: "k", clientCA: "ca" } })).toBe(false);
+    expect(isBuiltinWorkerEnabled({ ...base, authEnabled: true })).toBe(false);
+    expect(isBuiltinWorkerEnabled({ ...base, noLocalProjects: true })).toBe(false);
   });
 
   it("re-pins the worker's identity, since the hub minted its token", () => {

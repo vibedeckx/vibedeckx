@@ -344,7 +344,17 @@ export async function healWorkspaceBindings(
       remotePath: string,
     ) => Promise<{ ok: boolean; data: unknown }>;
   } = {},
-  opts: { remoteServerId?: string; budgetMs?: number; batchSize?: number } = {},
+  opts: {
+    remoteServerId?: string;
+    /**
+     * Skip the local half (git in `projects.path`, binding `local` rows). A hub
+     * runs no project itself, so a legacy `path` it still stores must never
+     * send it into that directory; only a worker heals local bindings.
+     */
+    skipLocal?: boolean;
+    budgetMs?: number;
+    batchSize?: number;
+  } = {},
 ): Promise<{ local: WorkspaceBindingBackfillSummary; remote: WorkspaceBindingBackfillSummary }> {
   // Cheap probe first. Once every row is bound — the steady state after the
   // migration lands — this whole pass costs two indexed lookups and never
@@ -358,13 +368,14 @@ export async function healWorkspaceBindings(
     };
   }
 
-  if (!opts.remoteServerId) await syncLocalWorkspaceRegistry(storage);
+  const healLocal = !opts.remoteServerId && !opts.skipLocal;
+  if (healLocal) await syncLocalWorkspaceRegistry(storage);
   if (deps.listRemoteWorktrees) {
     await syncRemoteWorkspaceRegistry(storage, deps.listRemoteWorktrees, {
       remoteServerId: opts.remoteServerId,
     });
   }
-  const local = opts.remoteServerId
+  const local = !healLocal
     ? { scanned: 0, updated: 0, reasons: emptyReasons(), incomplete: false }
     : await runWorkspaceBindingBackfill(storage, "local", opts);
   const remote = await runWorkspaceBindingBackfill(storage, "remote", opts);

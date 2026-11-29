@@ -28,8 +28,9 @@ serves `http://localhost:<port>` of that machine at its own origin:
 https://<slug>.<preview-host>/
 ```
 
-- `target machine` is a remote server linked to the project, or `local` for the
-  hub's own machine (solo deployments only; refused under `--no-local-projects`).
+- `target machine` is a remote server linked to the project — on a solo hub
+  that includes the built-in "This machine". The hub runs no dev server of its
+  own, so every preview goes over the tunnel (the former `local` target is gone).
 - The page is served **top-level in a new tab**, never inside the app. The app
   origin and every preview origin are mutually foreign, so previewed script
   reaches neither the app DOM/token nor another preview's storage.

@@ -2,11 +2,10 @@ import http from "node:http";
 import https from "node:https";
 import type { Duplex } from "node:stream";
 import { randomUUID } from "node:crypto";
-import { WebSocketServer, WebSocket as WsWebSocket } from "ws";
+import { WebSocketServer } from "ws";
 import type { ReverseConnectManager } from "../reverse-connect-manager.js";
 import type { Storage } from "../storage/types.js";
 import { VirtualWsAdapter } from "../virtual-ws-adapter.js";
-import { LOCAL_PREVIEW_TARGET } from "../storage/repositories/preview-links.js";
 import { PREVIEW_COOKIE_NAME, parseCookieHeader, stripPreviewCookies, type PreviewAuth } from "./preview-auth.js";
 import { previewOrigin, previewSlugFromHost, type PreviewHostConfig } from "./preview-host.js";
 
@@ -171,9 +170,7 @@ export function createPreviewProxy(deps: PreviewProxyDeps): PreviewProxy {
 
     let upstream: UpstreamResponse | null;
     try {
-      upstream = link.target_id === LOCAL_PREVIEW_TARGET
-        ? await fetchLocal(method, link.port, path, headers, body)
-        : await fetchRemote(deps.reverseConnectManager, link.target_id, method, link.port, path, headers, body);
+      upstream = await fetchRemote(deps.reverseConnectManager, link.target_id, method, link.port, path, headers, body);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return sendPage(res, 502, "Preview unavailable", `Nothing answered on port ${link.port}: ${escapeHtml(message)}`);
@@ -233,10 +230,6 @@ export function createPreviewProxy(deps: PreviewProxyDeps): PreviewProxy {
     touch(slug);
 
     wss.handleUpgrade(req, socket, head, (client) => {
-      if (link.target_id === LOCAL_PREVIEW_TARGET) {
-        pipeToLocalWebSocket(client, link.port, url.pathname, url.search, client.protocol || undefined);
-        return;
-      }
       const rcm = deps.reverseConnectManager;
       if (!rcm.isConnected(link.target_id)) {
         client.close(1013, "Machine offline");
@@ -341,59 +334,6 @@ async function fetchRemote(
     body: raw.encoding === "base64" ? Buffer.from(raw.body, "base64") : Buffer.from(raw.body, "utf8"),
     setCookies: raw.setCookies,
   };
-}
-
-/** Solo mode: the dev server runs on the hub's own machine. */
-async function fetchLocal(
-  method: string,
-  port: number,
-  path: string,
-  headers: Record<string, string>,
-  body: Buffer,
-): Promise<UpstreamResponse> {
-  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-    method,
-    headers,
-    body: method === "GET" || method === "HEAD" || body.length === 0 ? undefined : new Uint8Array(body),
-    redirect: "manual",
-    signal: AbortSignal.timeout(TUNNEL_TIMEOUT_MS),
-  });
-  const responseHeaders: Record<string, string> = {};
-  response.headers.forEach((value, key) => {
-    if (key !== "set-cookie") responseHeaders[key] = value;
-  });
-  return {
-    status: response.status,
-    headers: responseHeaders,
-    body: Buffer.from(await response.arrayBuffer()),
-    setCookies: response.headers.getSetCookie(),
-  };
-}
-
-function pipeToLocalWebSocket(client: WsWebSocket, port: number, pathname: string, search: string, protocol: string | undefined): void {
-  const target = new WsWebSocket(`ws://127.0.0.1:${port}${pathname}${search}`, protocol ? [protocol] : [], {
-    headers: { origin: `http://localhost:${port}` },
-  });
-  const pending: Array<Buffer | string> = [];
-  client.on("message", (data, isBinary) => {
-    const payload = isBinary ? (data as Buffer) : data.toString();
-    if (target.readyState === WsWebSocket.OPEN) target.send(payload);
-    else pending.push(payload);
-  });
-  target.on("open", () => {
-    for (const payload of pending) target.send(payload);
-    pending.length = 0;
-  });
-  target.on("message", (data, isBinary) => {
-    try { client.send(data, { binary: isBinary }); } catch { /* client gone */ }
-  });
-  client.on("close", () => target.close());
-  target.on("close", (code, reason) => {
-    try { client.close(code >= 1000 && code < 5000 && code !== 1005 && code !== 1006 ? code : 1000, reason.toString()); } catch { /* ignore */ }
-  });
-  target.on("error", () => {
-    try { client.close(1011, "Local WebSocket error"); } catch { /* ignore */ }
-  });
 }
 
 // ---------------------------------------------------------------------------
