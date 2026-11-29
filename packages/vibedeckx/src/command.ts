@@ -40,6 +40,13 @@ import {
   uninstallService,
 } from "./connect-lifecycle.js";
 import { runConnectWorker } from "./connect-worker.js";
+import {
+  builtinWorkerHubUrl,
+  prepareBuiltinWorker,
+  startBuiltinWorker,
+  type BuiltinWorkerHandle,
+  type PreparedBuiltinWorker,
+} from "./builtin-worker.js";
 import { runSupervise } from "./connect-windows-supervise.js";
 import { readPackageVersion } from "./utils/package-version.js";
 import { maybeOpenBrowser } from "./open-browser.js";
@@ -226,12 +233,49 @@ const startCommand = buildCommand({
 
     const dbPath = path.join(dataDir, "data.sqlite");
     const storage = await createSqliteStorage(dbPath);
-    const server = await createServer({ storage, authEnabled, noLocalProjects, tls, uiRoot, previewHost });
+    // Solo hubs run their projects on a built-in worker (see builtin-worker.ts)
+    // instead of in-process, so they stop accepting hub-local projects. Off
+    // where the hub has no single owner to give the machine to (--auth), where
+    // local projects are disabled outright, and under TLS — a loopback https
+    // URL can't pass hostname verification against the hub's cert.
+    const builtinWorkerEnabled = !authEnabled && !noLocalProjects && !tls;
+    // Migration runs before the server is built, so its startup services and
+    // first requests never see a half-moved project.
+    let builtinPrepared: PreparedBuiltinWorker | undefined;
+    if (builtinWorkerEnabled) {
+      try {
+        builtinPrepared = await prepareBuiltinWorker(storage, dataDir);
+      } catch (err) {
+        console.error(`Built-in worker failed to start: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const server = await createServer({
+      storage,
+      authEnabled,
+      noLocalProjects: noLocalProjects || builtinWorkerEnabled,
+      builtinRemoteServerId: builtinPrepared?.serverId ?? null,
+      tls,
+      uiRoot,
+      previewHost,
+    });
 
-    const url = await server.start(port, host);
+    const { url, port: boundPort } = await server.start(port, host);
     console.log(`Server running at ${url}`);
     if (previewHost) {
       console.log(`Preview links served at ${previewOrigin("<slug>", previewHost)}`);
+    }
+
+    let builtinWorker: BuiltinWorkerHandle | undefined;
+    if (builtinPrepared) {
+      builtinWorker = startBuiltinWorker({
+        prepared: builtinPrepared,
+        hubUrl: builtinWorkerHubUrl(host, boundPort),
+        logLevel: flags["log-level"],
+      });
+    } else if (!authEnabled && tls) {
+      console.log(
+        "Built-in worker is off under TLS: run `vibedeckx connect` on this machine to work on its projects.",
+      );
     }
 
     await maybeOpenBrowser({ url, tls: !!tls, hasUi: !!uiRoot, authEnabled });
@@ -255,6 +299,9 @@ const startCommand = buildCommand({
       forceExit.unref();
 
       try {
+        // Before the hub goes: the worker shuts its agents down cleanly while
+        // its tunnel can still report the final state.
+        await builtinWorker?.stop();
         await server.close(); // triggers onClose hooks that kill child processes
         await storage.close();
       } catch (err) {

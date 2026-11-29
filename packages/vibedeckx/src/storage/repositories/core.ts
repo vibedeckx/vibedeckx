@@ -127,6 +127,41 @@ export const createCoreRepos = (
       });
     },
 
+    detachLocalPath: async (projectId, targetId) => {
+      await kdb.transaction().execute(async (trx) => {
+        await trx.updateTable("projects").set({ path: null }).where("id", "=", projectId).execute();
+        // Only modes that ran here move; one already aimed at another machine stays.
+        for (const column of ["agent_mode", "executor_mode"] as const) {
+          await trx.updateTable("projects")
+            .set({ [column]: targetId })
+            .where("id", "=", projectId)
+            .where((eb) => eb.or([eb(column, "=", "local"), eb(column, "is", null)]))
+            .execute();
+        }
+        // Checkouts the hub recorded for its own in-process execution. The
+        // machine that now owns the directory reports its worktrees afresh, so
+        // these are retired rather than re-labelled — sessions bound to them
+        // keep pointing at a row that still exists.
+        const workspaceIds = trx.selectFrom("workspaces").select("id").where("project_id", "=", projectId);
+        await trx.updateTable("workspace_checkouts")
+          .set({ deleted_at: h.nowMs(), updated_at: h.nowMs() })
+          .where("target_id", "=", "local")
+          .where("deleted_at", "is", null)
+          .where("workspace_id", "in", workspaceIds)
+          .execute();
+        await trx.deleteFrom("preview_links")
+          .where("project_id", "=", projectId)
+          .where("target_id", "=", "local")
+          .execute();
+        // Schedules run the same command, cwd mode and directory on the machine.
+        await trx.updateTable("scheduled_tasks")
+          .set({ target: targetId })
+          .where("project_id", "=", projectId)
+          .where("target", "=", "local")
+          .execute();
+      });
+    },
+
     // Deliberately unscoped: the notification importer runs without a request
     // context and must DERIVE ownership from the mapped local project rather
     // than trust any worker-supplied tenant id. Legacy blank solo-mode rows are

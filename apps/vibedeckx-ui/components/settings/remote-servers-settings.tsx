@@ -279,7 +279,9 @@ export function RemoteServersSettings() {
   const handleAccessChange = async (server: RemoteServer, access: CrossRemoteAccess) => {
     try {
       const updated = await api.updateRemoteServer(server.id, { crossRemoteAccess: access });
-      setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      // Merge: the PUT reply carries only the row, not list-time fields
+      // (builtin, worker update status).
+      setServers((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update access');
     }
@@ -404,6 +406,9 @@ export function RemoteServersSettings() {
                   <div className="flex items-center">
                     {renderStatusDot(server)}
                     {server.name}
+                    {server.builtin && (
+                      <span className="ml-2 text-[11px] font-normal text-muted-foreground">Built-in</span>
+                    )}
                   </div>
                 </TableCell>
                 <TableCell className="font-mono text-xs text-muted-foreground">
@@ -427,15 +432,19 @@ export function RemoteServersSettings() {
                 </TableCell>
                 <TableCell className="text-right">
                   <div className="flex items-center justify-end gap-1">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => handleShowToken(server)}
-                      title="Connect token"
-                      className="h-8 w-8"
-                    >
-                      <KeyRound className="h-4 w-4" />
-                    </Button>
+                    {/* The built-in worker's token and lifetime belong to the
+                        server process that starts it. */}
+                    {!server.builtin && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => handleShowToken(server)}
+                        title="Connect token"
+                        className="h-8 w-8"
+                      >
+                        <KeyRound className="h-4 w-4" />
+                      </Button>
+                    )}
                     {renderTestButton(server)}
                     <Button
                       variant="ghost"
@@ -446,18 +455,20 @@ export function RemoteServersSettings() {
                     >
                       <Pencil className="h-4 w-4" />
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => {
-                        setDeleteError('');
-                        setDeleteTarget(server);
-                      }}
-                      title="Delete server"
-                      className="h-8 w-8 text-destructive hover:text-destructive"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
+                    {!server.builtin && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => {
+                          setDeleteError('');
+                          setDeleteTarget(server);
+                        }}
+                        title="Delete server"
+                        className="h-8 w-8 text-destructive hover:text-destructive"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    )}
                   </div>
                   {testErrors[server.id] && (
                     <p className="text-xs text-red-500 mt-1 text-right">

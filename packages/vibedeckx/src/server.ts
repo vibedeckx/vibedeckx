@@ -153,6 +153,10 @@ export const createServer = async (opts: {
   // reverse-connect tunnel serves these routes to the upstream server.
   acceptRemote?: boolean;
   noLocalProjects?: boolean;
+  // Remote server id of the built-in worker this hub runs (builtin-worker.ts).
+  // Set only while it is actually started, so a hub that turned it off (TLS,
+  // --no-local-projects) treats the machine as an ordinary one.
+  builtinRemoteServerId?: string | null;
   tls?: TLSOptions;
   // Directory of UI static assets. undefined = use the baked-in dist/ui if it
   // exists (legacy default); null = API-only, no UI served (reverse-connect
@@ -278,6 +282,7 @@ export const createServer = async (opts: {
 
   // Decorate noLocalProjects so project routes can reject local-path creation
   server.decorate("noLocalProjects", noLocalProjects);
+  server.decorate("builtinRemoteServerId", opts.builtinRemoteServerId ?? null);
 
   // Only `vibedeckx connect` sets acceptRemote, so it doubles as "this process
   // is a reverse-connect worker, not a hub" — settings routes use it to skip
@@ -566,7 +571,7 @@ export const createServer = async (opts: {
       // Wildcard binds include loopback, so localhost is the friendly URL.
       // A specific interface IP isn't reachable via localhost, so show it as-is.
       const displayHost = host === "0.0.0.0" || host === "::" ? "localhost" : host;
-      return `${protocol}://${displayHost}:${port}`;
+      return { url: `${protocol}://${displayHost}:${port}`, port: boundPort };
     },
     startLocal: async (port: number) => {
       await server.listen({ port, host: "127.0.0.1" });

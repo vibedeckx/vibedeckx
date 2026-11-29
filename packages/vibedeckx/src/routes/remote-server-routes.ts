@@ -68,7 +68,18 @@ const CROSS_REMOTE_ACCESS_VALUES: readonly CrossRemoteAccess[] = ["off", "read",
 const isCrossRemoteAccess = (value: unknown): value is CrossRemoteAccess =>
   typeof value === "string" && (CROSS_REMOTE_ACCESS_VALUES as readonly string[]).includes(value);
 
+const BUILTIN_IMMUTABLE_ERROR =
+  "This machine's built-in worker is managed by the server; it can't be removed or have its token changed.";
+
 const routes: FastifyPluginAsync = async (fastify) => {
+  // The hub's own built-in worker (builtin-worker.ts) holds this token in a
+  // file the hub rewrites on every start; deleting the machine or swapping its
+  // token from the UI would only break it until the next restart. Only while
+  // that worker is running: a hub that has it off (TLS, --no-local-projects)
+  // leaves the machine to be connected and managed like any other.
+  const isBuiltinServer = (id: string): boolean =>
+    (fastify.builtinRemoteServerId ?? null) === id;
+
   // GET /api/remote-servers — list all (api_key sanitized), each annotated
   // with the worker's upgrade status against MIN_WORKER_VERSION / npm latest.
   fastify.get("/api/remote-servers", async (request, reply) => {
@@ -78,6 +89,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
     const latest = getLatestWorkerVersion();
     return reply.send(servers.map((server) => ({
       ...sanitizeServer(server),
+      builtin: isBuiltinServer(server.id),
       latest_worker_version: latest,
       worker_update_status: workerUpdateStatus(server.worker_version, latest),
     })));
@@ -135,6 +147,8 @@ const routes: FastifyPluginAsync = async (fastify) => {
       const server = await fastify.storage.remoteServers.getById(id, userId);
       if (!server)
         return reply.code(404).send({ error: "Server not found" });
+      if (isBuiltinServer(id))
+        return reply.code(409).send({ error: BUILTIN_IMMUTABLE_ERROR });
 
       const projectIds = await fastify.storage.projectRemotes.listProjectIdsByServer(id);
       if (projectIds.length > 0) {
@@ -225,13 +239,22 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // invalidating the old token immediately.
   fastify.post<{ Params: { id: string } }>(
     "/api/remote-servers/:id/connect-token/rotate",
-    (request, reply) =>
-      sendConnectToken(
+    async (request, reply) => {
+      // Auth and ownership first, so the guard can't answer for a server the
+      // caller may not see.
+      const userId = requireAuth(request, reply);
+      if (userId === null) return;
+      if (!(await fastify.storage.remoteServers.getById(request.params.id, userId)))
+        return reply.code(404).send({ error: "Server not found" });
+      if (isBuiltinServer(request.params.id))
+        return reply.code(409).send({ error: BUILTIN_IMMUTABLE_ERROR });
+      return sendConnectToken(
         request,
         reply,
         (id, userId) => fastify.storage.remoteServers.rotateToken(id, userId),
         "Failed to rotate token"
-      )
+      );
+    }
   );
 
   // POST /api/remote-servers/:id/browse — browse directories on remote server
@@ -303,6 +326,8 @@ const routes: FastifyPluginAsync = async (fastify) => {
       const server = await fastify.storage.remoteServers.getById(id, userId);
       if (!server)
         return reply.code(404).send({ error: "Server not found" });
+      if (isBuiltinServer(id))
+        return reply.code(409).send({ error: BUILTIN_IMMUTABLE_ERROR });
 
       if (fastify.reverseConnectManager.isConnected(id)) {
         fastify.reverseConnectManager.unregisterConnection(id);

@@ -425,6 +425,8 @@ export interface RemoteServer {
   /** npm latest at list time (server-cached); absent when the registry check failed. */
   latest_worker_version?: string;
   worker_update_status?: WorkerUpdateStatus;
+  /** The server's own built-in worker ("This machine"): no delete, no token management. */
+  builtin?: boolean;
 }
 
 export interface ProjectRemote {

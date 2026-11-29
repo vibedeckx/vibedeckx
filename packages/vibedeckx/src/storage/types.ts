@@ -1058,6 +1058,13 @@ export interface Storage {
      * Returns the `"local"` sentinel for solo-mode rows, undefined if absent.
      */
     getOwnerId: (projectId: string) => Promise<string | undefined>;
+    /**
+     * Retire a project's hub-local execution: clear `path`, point `local`
+     * agent/executor modes at `targetId`, tombstone its `"local"` checkouts, drop `"local"` preview
+     * links and retarget `"local"` schedules to `targetId`. The caller links
+     * the directory to that machine first.
+     */
+    detachLocalPath: (projectId: string, targetId: string) => Promise<void>;
   };
   workspaceRegistry: {
     beginCheckout: (opts: {

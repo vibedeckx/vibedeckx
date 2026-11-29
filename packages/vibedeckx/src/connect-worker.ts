@@ -32,6 +32,7 @@ import { HeartbeatWriter } from "./connect-heartbeat.js";
 import { ConnectionSupervisor } from "./connect-supervisor.js";
 import { processIdentitySupported } from "./process-identity.js";
 import { SUPERVISOR_NAME as WINDOWS_SUPERVISOR } from "./connect-windows-supervise.js";
+import { BUILTIN_WORKER_SUPERVISOR } from "./builtin-worker.js";
 import { readPackageVersion } from "./utils/package-version.js";
 import { redactErrorSecret } from "./secret-redaction.js";
 
@@ -145,10 +146,17 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);
   // Windows has no SIGTERM: `connect supervise` asks for a graceful stop by
-  // closing our stdin.
-  if (supervisor === WINDOWS_SUPERVISOR) {
-    process.stdin.on("end", () => void cleanup());
-    process.stdin.on("error", () => void cleanup());
+  // closing our stdin. A hub's built-in worker does the same on every
+  // platform, which also covers the hub dying without a chance to signal us.
+  if (supervisor === WINDOWS_SUPERVISOR || supervisor === BUILTIN_WORKER_SUPERVISOR) {
+    // The pipe closing is a stop *request*, not a second Ctrl+C: when a stop
+    // is already under way (e.g. the terminal's SIGINT reached this process
+    // group before the parent closed the pipe), let that cleanup finish.
+    const stopFromPipe = (): void => {
+      if (!stopping) void cleanup();
+    };
+    process.stdin.on("end", stopFromPipe);
+    process.stdin.on("error", stopFromPipe);
     process.stdin.resume();
   }
 
