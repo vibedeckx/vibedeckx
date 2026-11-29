@@ -16,6 +16,7 @@ vi.mock("../utils/remote-proxy.js", async (importOriginal) => ({
   proxyToRemoteAuto: (...args: unknown[]) => proxySpy(...args),
 }));
 
+import { loopbackProxy } from "../__fixtures__/loopback-worker.js";
 import fileRoutes from "./file-routes.js";
 
 // Fixture: a "project" directory with one tracked file, and a sibling file
@@ -169,34 +170,22 @@ describe("list-files", () => {
     });
     expect(worker.statusCode).toBe(200);
     expect(worker.json()).toMatchObject({ files: ["src/index.ts"], root: projectDir });
-    const hub = await app.inject({ method: "GET", url: "/api/projects/p1/list-files" });
-    expect(hub.json()).toMatchObject({ root: projectDir });
-  });
-});
-
-describe("hub-side /api/projects/:id/file-content (local checkout)", () => {
-  it("follows absolute paths in solo mode — the operator's own machine", async () => {
-    app = makeApp({ authEnabled: false });
-    const res = await app.inject({
-      method: "GET",
-      url: `/api/projects/p1/file-content?path=${encodeURIComponent(outsideFile)}`,
-    });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ content: "hello from outside\n" });
   });
 
-  it("keeps local checkouts confined on a multi-tenant (auth) hub", async () => {
-    app = makeApp({ authEnabled: true });
-    const outside = await app.inject({
-      method: "GET",
-      url: `/api/projects/p1/file-content?path=${encodeURIComponent(outsideFile)}`,
+  it("passes the machine's checkout root through the hub", async () => {
+    // The app doubles as the machine's worker: the hub's proxy lands on its
+    // own /api/path/list-files.
+    const hubApp = makeApp({
+      authEnabled: false,
+      localPath: null,
+      remotes: [{ remote_server_id: PRIMARY, remote_path: projectDir }],
     });
-    expect(outside.statusCode).toBe(403);
-    const inside = await app.inject({
-      method: "GET",
-      url: `/api/projects/p1/file-content?path=src/index.ts`,
-    });
-    expect(inside.statusCode).toBe(200);
+    app = hubApp;
+    proxySpy.mockImplementation(loopbackProxy({ [PRIMARY]: hubApp }));
+    const hub = await hubApp.inject({ method: "GET", url: "/api/projects/p1/list-files" });
+    expect(hub.statusCode).toBe(200);
+    expect(hub.json()).toMatchObject({ files: ["src/index.ts"], root: projectDir });
+    proxySpy.mockReset();
   });
 });
 

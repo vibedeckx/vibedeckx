@@ -194,12 +194,6 @@ async function resolveReadPath(
   return { fullPath };
 }
 
-// Whether the hub's own project-scoped read routes may follow paths outside the
-// checkout (see resolveReadPath). Solo/no-auth = the operator's own machine.
-function hubAllowsOutsideReads(fastify: FastifyInstance): boolean {
-  return !fastify.authEnabled;
-}
-
 // base64 inflates ~33%, so 11MB → ~14.7MB encoded, leaving headroom under the
 // remote server's 16MB JSON bodyLimit for the surrounding JSON envelope.
 const MAX_REMOTE_UPLOAD_BYTES = 11 * 1024 * 1024;
@@ -729,60 +723,24 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
     const relativePath = req.query.path || "";
     const branch = req.query.branch;
-    const target = req.query.target;
     const showHidden = req.query.hidden === "1" || req.query.hidden === "true";
 
-    const useRemote = target === "remote"
-      || (!target && !project.path);
-
-    if (useRemote) {
-      const remoteConfig = await getRemoteConfig(fastify, project);
-      if (!remoteConfig) {
-        return reply.code(400).send({ error: "Project has no remote configuration" });
-      }
-      const params = [`path=${encodeURIComponent(remoteConfig.remotePath)}`];
-      if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
-      if (relativePath) params.push(`relativePath=${encodeURIComponent(relativePath)}`);
-      if (showHidden) params.push("hidden=1");
-      const result = await proxyToRemoteAuto(
-        remoteConfig.serverId,
-        "GET",
-        `/api/path/browse?${params.join("&")}`,
-        undefined,
-        { reverseConnectManager: fastify.reverseConnectManager }
-      );
-      return reply.code(proxyStatus(result)).send(result.data);
+    const remoteConfig = await getRemoteConfig(fastify, project);
+    if (!remoteConfig) {
+      return reply.code(400).send({ error: "Project has no remote configuration" });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    const basePath = resolveWorktreePath(project.path, branch ?? null);
-    const dirPath = relativePath ? path.resolve(basePath, relativePath) : basePath;
-
-    if (!isPathSafe(basePath, relativePath || ".")) {
-      return reply.code(403).send({ error: "Path traversal not allowed" });
-    }
-
-    if (!(await isWithinBaseReal(basePath, dirPath))) {
-      return reply.code(404).send({ error: "Directory not found" });
-    }
-
-    try {
-      const result = await browseDirectory(dirPath, showHidden);
-      return reply.code(200).send(result);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      fastify.log.warn({ err, dirPath, code }, "browseDirectory failed");
-      if (code === "ENOENT" || code === "ENOTDIR") {
-        return reply.code(404).send({ error: "Directory not found", code });
-      }
-      if (code === "EACCES" || code === "EPERM") {
-        return reply.code(403).send({ error: "Permission denied", code });
-      }
-      return reply.code(500).send({ error: "Failed to browse directory", code });
-    }
+    const params = [`path=${encodeURIComponent(remoteConfig.remotePath)}`];
+    if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
+    if (relativePath) params.push(`relativePath=${encodeURIComponent(relativePath)}`);
+    if (showHidden) params.push("hidden=1");
+    const result = await proxyToRemoteAuto(
+      remoteConfig.serverId,
+      "GET",
+      `/api/path/browse?${params.join("&")}`,
+      undefined,
+      { reverseConnectManager: fastify.reverseConnectManager }
+    );
+    return reply.code(proxyStatus(result)).send(result.data);
   });
 
   // List all files (project-scoped)
@@ -799,44 +757,21 @@ const routes: FastifyPluginAsync = async (fastify) => {
     }
 
     const branch = req.query.branch;
-    const target = req.query.target;
 
-    const useRemote = target === "remote"
-      || (!target && !project.path);
-
-    if (useRemote) {
-      const remoteConfig = await getRemoteConfig(fastify, project);
-      if (!remoteConfig) {
-        return reply.code(400).send({ error: "Project has no remote configuration" });
-      }
-      const params = [`path=${encodeURIComponent(remoteConfig.remotePath)}`];
-      if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
-      const result = await proxyToRemoteAuto(
-        remoteConfig.serverId,
-        "GET",
-        `/api/path/list-files?${params.join("&")}`,
-        undefined,
-        { reverseConnectManager: fastify.reverseConnectManager }
-      );
-      return reply.code(proxyStatus(result)).send(result.data);
+    const remoteConfig = await getRemoteConfig(fastify, project);
+    if (!remoteConfig) {
+      return reply.code(400).send({ error: "Project has no remote configuration" });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    const basePath = resolveWorktreePath(project.path, branch ?? null);
-
-    try {
-      const result = await listProjectFiles(basePath);
-      // `root` (additive, absent from older workers) lets the conversation's
-      // file-ref index tell an absolute path inside this checkout from one
-      // outside it, instead of guessing by basename.
-      return reply.code(200).send({ ...result, root: path.resolve(basePath) });
-    } catch (err) {
-      fastify.log.warn({ err, basePath }, "listProjectFiles failed");
-      return reply.code(500).send({ error: "Failed to list files" });
-    }
+    const params = [`path=${encodeURIComponent(remoteConfig.remotePath)}`];
+    if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
+    const result = await proxyToRemoteAuto(
+      remoteConfig.serverId,
+      "GET",
+      `/api/path/list-files?${params.join("&")}`,
+      undefined,
+      { reverseConnectManager: fastify.reverseConnectManager }
+    );
+    return reply.code(proxyStatus(result)).send(result.data);
   });
 
   // Get file content (project-scoped)
@@ -858,73 +793,34 @@ const routes: FastifyPluginAsync = async (fastify) => {
     }
 
     const branch = req.query.branch;
-    const target = req.query.target;
 
-    const useRemote = target === "remote"
-      || (!target && !project.path);
-
-    if (useRemote) {
-      const targets = await readTargetsFor(fastify, {
-        project,
-        filePath,
-        branch,
-        sessionId: req.query.sessionId,
-        userId,
-      });
-      if (targets.length === 0) {
-        return reply.code(400).send({ error: "Project has no remote configuration" });
-      }
-      const { result, serverId } = await firstRemoteHit(targets, (target) =>
-        proxyToRemoteAuto(
-          target.serverId,
-          "GET",
-          `/api/path/file-content?${readParams(target, filePath)}`,
-          undefined,
-          { reverseConnectManager: fastify.reverseConnectManager }
-        )
-      );
-      const status = proxyStatus(result);
-      if (status === 200 && serverId) reply.header(SOURCE_SERVER_HEADER, serverId);
-      // `serverId` in the body too: the Files tab reads content as JSON and
-      // cannot see a response header once the fetch result is cached.
-      const body = status === 200 && result.data && typeof result.data === "object"
-        ? { ...(result.data as Record<string, unknown>), serverId }
-        : result.data;
-      return reply.code(status).send(body);
+    const targets = await readTargetsFor(fastify, {
+      project,
+      filePath,
+      branch,
+      sessionId: req.query.sessionId,
+      userId,
+    });
+    if (targets.length === 0) {
+      return reply.code(400).send({ error: "Project has no remote configuration" });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    const basePath = resolveWorktreePath(project.path, branch ?? null);
-
-    const resolved = await resolveReadPath(basePath, filePath, hubAllowsOutsideReads(fastify));
-    if ("status" in resolved) {
-      return reply.code(resolved.status).send({ error: resolved.error });
-    }
-    const { fullPath } = resolved;
-
-    try {
-      const stat = await fs.stat(fullPath);
-      if (!stat.isFile()) {
-        return reply.code(404).send({ error: "File not found" });
-      }
-
-      if (stat.size > MAX_FILE_SIZE) {
-        return reply.code(200).send({ binary: false, tooLarge: true, content: null, size: stat.size });
-      }
-
-      const binary = await isBinaryFile(fullPath);
-      if (binary) {
-        return reply.code(200).send({ binary: true, content: null, size: stat.size });
-      }
-
-      const content = await fs.readFile(fullPath, "utf-8");
-      return reply.code(200).send({ binary: false, content, size: stat.size });
-    } catch {
-      return reply.code(404).send({ error: "File not found" });
-    }
+    const { result, serverId } = await firstRemoteHit(targets, (target) =>
+      proxyToRemoteAuto(
+        target.serverId,
+        "GET",
+        `/api/path/file-content?${readParams(target, filePath)}`,
+        undefined,
+        { reverseConnectManager: fastify.reverseConnectManager }
+      )
+    );
+    const status = proxyStatus(result);
+    if (status === 200 && serverId) reply.header(SOURCE_SERVER_HEADER, serverId);
+    // `serverId` in the body too: the Files tab reads content as JSON and
+    // cannot see a response header once the fetch result is cached.
+    const body = status === 200 && result.data && typeof result.data === "object"
+      ? { ...(result.data as Record<string, unknown>), serverId }
+      : result.data;
+    return reply.code(status).send(body);
   });
 
   // Symbol search (project-scoped)
@@ -949,40 +845,24 @@ const routes: FastifyPluginAsync = async (fastify) => {
     }
 
     const branch = req.query.branch;
-    const useRemote = req.query.target === "remote" || (!req.query.target && !project.path);
 
-    if (useRemote) {
-      const remoteConfig = await getRemoteConfig(fastify, project);
-      if (!remoteConfig) {
-        return reply.code(400).send({ error: "Project has no remote configuration" });
-      }
-      const params = [
-        `path=${encodeURIComponent(remoteConfig.remotePath)}`,
-        `symbol=${encodeURIComponent(symbol)}`,
-      ];
-      if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
-      const result = await proxyToRemoteAuto(
-        remoteConfig.serverId,
-        "GET",
-        `/api/path/symbol-search?${params.join("&")}`,
-        undefined,
-        { reverseConnectManager: fastify.reverseConnectManager }
-      );
-      return reply.code(proxyStatus(result)).send(result.data);
+    const remoteConfig = await getRemoteConfig(fastify, project);
+    if (!remoteConfig) {
+      return reply.code(400).send({ error: "Project has no remote configuration" });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    const basePath = resolveWorktreePath(project.path, branch ?? null);
-    try {
-      const result = await searchSymbol(basePath, symbol);
-      return reply.code(200).send({ symbol, ...result });
-    } catch (err) {
-      fastify.log.warn({ err, basePath }, "symbol-search failed");
-      return reply.code(200).send({ symbol, hits: [], truncated: false });
-    }
+    const params = [
+      `path=${encodeURIComponent(remoteConfig.remotePath)}`,
+      `symbol=${encodeURIComponent(symbol)}`,
+    ];
+    if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
+    const result = await proxyToRemoteAuto(
+      remoteConfig.serverId,
+      "GET",
+      `/api/path/symbol-search?${params.join("&")}`,
+      undefined,
+      { reverseConnectManager: fastify.reverseConnectManager }
+    );
+    return reply.code(proxyStatus(result)).send(result.data);
   });
 
   // Download file (project-scoped)
@@ -1004,70 +884,38 @@ const routes: FastifyPluginAsync = async (fastify) => {
     }
 
     const branch = req.query.branch;
-    const target = req.query.target;
 
-    const useRemote = target === "remote"
-      || (!target && !project.path);
-
-    if (useRemote) {
-      const targets = await readTargetsFor(fastify, {
-        project,
-        filePath,
-        branch,
-        sessionId: req.query.sessionId,
-        userId,
-      });
-      if (targets.length === 0) {
-        return reply.code(400).send({ error: "Project has no remote configuration" });
-      }
-      const { result, serverId } = await firstRemoteHit(targets, (target) =>
-        proxyToRemoteAuto(
-          target.serverId,
-          "GET",
-          `/api/path/file-download?${readParams(target, filePath)}`,
-          undefined,
-          { reverseConnectManager: fastify.reverseConnectManager }
-        )
-      );
-      if (proxyStatus(result) === 200 && serverId) reply.header(SOURCE_SERVER_HEADER, serverId);
-      // Binary responses (e.g. images) arrive as a Buffer over the tunnel —
-      // stream the raw bytes instead of JSON-serializing them.
-      if (Buffer.isBuffer(result.data)) {
-        const fileName = path.basename(filePath);
-        return reply
-          .code(proxyStatus(result))
-          .header("Content-Disposition", `attachment; filename="${fileName}"`)
-          .type("application/octet-stream")
-          .send(result.data);
-      }
-      return reply.code(proxyStatus(result)).send(result.data);
+    const targets = await readTargetsFor(fastify, {
+      project,
+      filePath,
+      branch,
+      sessionId: req.query.sessionId,
+      userId,
+    });
+    if (targets.length === 0) {
+      return reply.code(400).send({ error: "Project has no remote configuration" });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    const basePath = resolveWorktreePath(project.path, branch ?? null);
-
-    const resolved = await resolveReadPath(basePath, filePath, hubAllowsOutsideReads(fastify));
-    if ("status" in resolved) {
-      return reply.code(resolved.status).send({ error: resolved.error });
-    }
-    const { fullPath } = resolved;
-    const fileName = path.basename(fullPath);
-
-    try {
-      if (!(await fs.stat(fullPath)).isFile()) {
-        return reply.code(404).send({ error: "File not found" });
-      }
-      const stream = createReadStream(fullPath);
+    const { result, serverId } = await firstRemoteHit(targets, (target) =>
+      proxyToRemoteAuto(
+        target.serverId,
+        "GET",
+        `/api/path/file-download?${readParams(target, filePath)}`,
+        undefined,
+        { reverseConnectManager: fastify.reverseConnectManager }
+      )
+    );
+    if (proxyStatus(result) === 200 && serverId) reply.header(SOURCE_SERVER_HEADER, serverId);
+    // Binary responses (e.g. images) arrive as a Buffer over the tunnel —
+    // stream the raw bytes instead of JSON-serializing them.
+    if (Buffer.isBuffer(result.data)) {
+      const fileName = path.basename(filePath);
       return reply
+        .code(proxyStatus(result))
         .header("Content-Disposition", `attachment; filename="${fileName}"`)
         .type("application/octet-stream")
-        .send(stream);
-    } catch {
-      return reply.code(404).send({ error: "File not found" });
+        .send(result.data);
     }
+    return reply.code(proxyStatus(result)).send(result.data);
   });
 
   // Upload files into a project directory (project-scoped). Local: multipart
@@ -1086,8 +934,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
     const relativePath = req.query.path || "";
     const branch = req.query.branch;
-    const target = req.query.target;
-    const useRemote = target === "remote" || (!target && !project.path);
 
     // Collect uploaded file parts into buffers.
     const collected: { name: string; data: Buffer }[] = [];
@@ -1107,55 +953,30 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(400).send({ error: "No files provided" });
     }
 
-    if (useRemote) {
-      const remoteConfig = await getRemoteConfig(fastify, project);
-      if (!remoteConfig) {
-        return reply.code(400).send({ error: "Project has no remote configuration" });
-      }
-      const totalBytes = collected.reduce((sum, f) => sum + f.data.length, 0);
-      if (totalBytes > MAX_REMOTE_UPLOAD_BYTES) {
-        return reply.code(413).send({
-          error: `Upload too large for remote (max ${Math.floor(MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024))}MB total)`,
-        });
-      }
-      const result = await proxyToRemoteAuto(
-        remoteConfig.serverId,
-        "POST",
-        "/api/path/upload",
-        {
-          path: remoteConfig.remotePath,
-          branch,
-          relativePath,
-          files: collected.map((f) => ({ name: f.name, contentBase64: f.data.toString("base64") })),
-        },
-        { reverseConnectManager: fastify.reverseConnectManager },
-      );
-      if (result.ok) emitFilesChanged(fastify, project.id, branch ?? null, "uploaded");
-      return reply.code(proxyStatus(result)).send(result.data);
+    const remoteConfig = await getRemoteConfig(fastify, project);
+    if (!remoteConfig) {
+      return reply.code(400).send({ error: "Project has no remote configuration" });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
+    const totalBytes = collected.reduce((sum, f) => sum + f.data.length, 0);
+    if (totalBytes > MAX_REMOTE_UPLOAD_BYTES) {
+      return reply.code(413).send({
+        error: `Upload too large for remote (max ${Math.floor(MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024))}MB total)`,
+      });
     }
-
-    const basePath = resolveWorktreePath(project.path, branch ?? null);
-    try {
-      const uploaded = await writeUploadedFiles(basePath, relativePath, collected);
-      emitFilesChanged(fastify, project.id, branch ?? null, "uploaded");
-      return reply.code(200).send({ uploaded });
-    } catch (err) {
-      const status = (err as { statusCode?: number }).statusCode;
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (status) return reply.code(status).send({ error: (err as Error).message });
-      if (code === "ENOENT" || code === "ENOTDIR") {
-        return reply.code(404).send({ error: "Target directory not found", code });
-      }
-      if (code === "EACCES" || code === "EPERM") {
-        return reply.code(403).send({ error: "Permission denied", code });
-      }
-      fastify.log.warn({ err }, "project upload failed");
-      return reply.code(500).send({ error: "Failed to write files", code });
-    }
+    const result = await proxyToRemoteAuto(
+      remoteConfig.serverId,
+      "POST",
+      "/api/path/upload",
+      {
+        path: remoteConfig.remotePath,
+        branch,
+        relativePath,
+        files: collected.map((f) => ({ name: f.name, contentBase64: f.data.toString("base64") })),
+      },
+      { reverseConnectManager: fastify.reverseConnectManager },
+    );
+    if (result.ok) emitFilesChanged(fastify, project.id, branch ?? null, "uploaded");
+    return reply.code(proxyStatus(result)).send(result.data);
   });
 
   // Delete a file or directory in a project (project-scoped). Local: fs.rm.
@@ -1178,52 +999,25 @@ const routes: FastifyPluginAsync = async (fastify) => {
     }
 
     const branch = req.query.branch;
-    const target = req.query.target;
-    const useRemote = target === "remote" || (!target && !project.path);
 
-    if (useRemote) {
-      const remoteConfig = await getRemoteConfig(fastify, project);
-      if (!remoteConfig) {
-        return reply.code(400).send({ error: "Project has no remote configuration" });
-      }
-      const params = [
-        `path=${encodeURIComponent(remoteConfig.remotePath)}`,
-        `filePath=${encodeURIComponent(filePath)}`,
-      ];
-      if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
-      const result = await proxyToRemoteAuto(
-        remoteConfig.serverId,
-        "DELETE",
-        `/api/path/delete?${params.join("&")}`,
-        undefined,
-        { reverseConnectManager: fastify.reverseConnectManager },
-      );
-      if (result.ok) emitFilesChanged(fastify, project.id, branch ?? null, "deleted");
-      return reply.code(proxyStatus(result)).send(result.data);
+    const remoteConfig = await getRemoteConfig(fastify, project);
+    if (!remoteConfig) {
+      return reply.code(400).send({ error: "Project has no remote configuration" });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    try {
-      const basePath = resolveWorktreePath(project.path, branch ?? null);
-      const deleted = await deletePath(basePath, filePath);
-      emitFilesChanged(fastify, project.id, branch ?? null, "deleted");
-      return reply.code(200).send({ deleted });
-    } catch (err) {
-      const status = (err as { statusCode?: number }).statusCode;
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (status) return reply.code(status).send({ error: (err as Error).message });
-      if (code === "ENOENT" || code === "ENOTDIR") {
-        return reply.code(404).send({ error: "File or directory not found", code });
-      }
-      if (code === "EACCES" || code === "EPERM") {
-        return reply.code(403).send({ error: "Permission denied", code });
-      }
-      fastify.log.warn({ err }, "project delete failed");
-      return reply.code(500).send({ error: "Failed to delete", code });
-    }
+    const params = [
+      `path=${encodeURIComponent(remoteConfig.remotePath)}`,
+      `filePath=${encodeURIComponent(filePath)}`,
+    ];
+    if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
+    const result = await proxyToRemoteAuto(
+      remoteConfig.serverId,
+      "DELETE",
+      `/api/path/delete?${params.join("&")}`,
+      undefined,
+      { reverseConnectManager: fastify.reverseConnectManager },
+    );
+    if (result.ok) emitFilesChanged(fastify, project.id, branch ?? null, "deleted");
+    return reply.code(proxyStatus(result)).send(result.data);
   });
 };
 
