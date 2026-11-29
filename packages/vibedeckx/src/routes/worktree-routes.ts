@@ -43,14 +43,9 @@ function activeRemoteInvalid(project: Project, remotes: RemoteConfig[]): boolean
   return !remotes.some((remote) => remote.serverId === project.agent_mode);
 }
 
-/**
- * Every machine the project has, in the order the UI lists them. The local
- * path counts as a machine that is always synced: its list is read straight
- * from Git, never from a cache of some earlier report.
- */
-function linkedMachines(project: Project, remotes: RemoteConfig[]): LinkedMachine[] {
+/** Every machine the project has, in the order the UI lists them. */
+function linkedMachines(remotes: RemoteConfig[]): LinkedMachine[] {
   const linked: LinkedMachine[] = [];
-  if (project.path) linked.push({ serverId: "local", name: "local", synced: true });
   for (const remote of remotes) {
     linked.push({ serverId: remote.serverId, name: remote.serverName, synced: remote.worktreesSynced });
   }
@@ -85,6 +80,9 @@ interface TargetDeleteResult {
   branchRetained?: RetainedBranch | null;
   error?: string;
 }
+
+/** The hub never runs a project itself, so a project with no linked machine has nowhere to act. */
+const NO_MACHINE_ERROR = "Project has no machine to run on";
 
 /** The current remote's config (see `currentRemote`), or null. Used by endpoints that operate on a single remote. */
 async function getRemoteConfig(fastify: FastifyInstance, project: Project): Promise<RemoteConfig | null> {
@@ -181,7 +179,7 @@ async function projectMachines(
   // Only machines the project still has. Unlinking a remote leaves its
   // checkout rows behind, and one of those reads as "still there" on a machine
   // nothing can act on any more.
-  const linked = linkedMachines(project, remotes);
+  const linked = linkedMachines(remotes);
   const linkedIds = new Set(linked.map((machine) => machine.serverId));
   const rows = (await fastify.storage.workspaceRegistry.listByProject(project.id, undefined, { includeDeleted: true }))
     .filter((row) => linkedIds.has(row.checkout.target_id));
@@ -714,7 +712,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
     // knows what is where.
     const remoteConfigs = await getAllRemoteConfigs(fastify, project);
     const remoteConfig = currentRemote(project, remoteConfigs);
-    if (!project.path && remoteConfig) {
+    if (remoteConfig) {
       const snapshot = await snapshotLiveCheckouts(fastify.storage, project.id, remoteConfig.serverId);
       const result = await proxyToRemoteAuto(
         remoteConfig.serverId,
@@ -734,18 +732,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       });
     }
 
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    try {
-      pruneWorktrees(project.path);
-      const listed = await getRegisteredWorktreeBranches(fastify.storage, project.id, project.path);
-      return reply.code(200).send({ worktrees: await withWorkspaceHealth(fastify, project, listed) });
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "Unknown error";
-      return reply.code(500).send({ error: `Failed to list worktrees: ${errorMessage}` });
-    }
+    return reply.code(400).send({ error: NO_MACHINE_ERROR });
   });
 
   // Where one workspace is right now, machine by machine: every linked remote
@@ -770,7 +757,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       if (!branch) return reply.code(400).send({ error: "Branch is required" });
 
       const remotes = await getAllRemoteConfigs(fastify, project);
-      const linked = linkedMachines(project, remotes);
+      const linked = linkedMachines(remotes);
       // The registry's last-known view, read before anything is registered
       // below: a machine that cannot be reached answers with this, and a
       // machine whose row says an operation is under way (or failed) keeps
@@ -809,15 +796,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
       const checks = await Promise.all(linked.map(async (machine): Promise<WorkspaceMachineCheck> => {
         const state = known.get(machine.serverId)!;
-        if (machine.serverId === "local") {
-          try {
-            pruneWorktrees(project.path!);
-            const listed = await getRegisteredWorktreeBranches(fastify.storage, project.id, project.path!);
-            return settle(state, listed.some((worktree) => worktree.branch === branch));
-          } catch (error) {
-            return unreachable(state, error instanceof Error ? error.message : "Failed to list worktrees");
-          }
-        }
         const remote = remotes.find((rc) => rc.serverId === machine.serverId)!;
         try {
           const result = await proxyToRemoteAuto(
@@ -865,8 +843,8 @@ const routes: FastifyPluginAsync = async (fastify) => {
     const requestedTarget = req.body.target ?? "local";
     let remoteConfig: RemoteConfig | null;
     if (requestedTarget === "local") {
-      // A project with no local path is remote-only: "local" means its remote.
-      remoteConfig = project.path ? null : await getRemoteConfig(fastify, project);
+      // Legacy alias from when the hub ran projects itself: the current remote.
+      remoteConfig = await getRemoteConfig(fastify, project);
     } else {
       const targetRemote = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, requestedTarget);
       if (!targetRemote) return reply.code(400).send({ error: "Unknown remote target" });
@@ -896,23 +874,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(proxyStatus(result)).send(result.data);
     }
 
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    try {
-      const result = await anchorRootWorkspaceBranch(fastify.storage, project.id, project.path, branch);
-      if (!result.anchored) {
-        return reply.code(409).send({
-          error: `The main workspace is on '${result.currentBranch ?? "detached HEAD"}', not '${branch}'`,
-          currentBranch: result.currentBranch,
-        });
-      }
-      return reply.code(200).send({ expectedBranch: result.expectedBranch });
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "Unknown error";
-      return reply.code(500).send({ error: `Failed to anchor workspace: ${errorMessage}` });
-    }
+    return reply.code(400).send({ error: NO_MACHINE_ERROR });
   });
 
   // Rename the main workspace to a branch the user picked from its branch list,
@@ -935,8 +897,8 @@ const routes: FastifyPluginAsync = async (fastify) => {
     const requestedTarget = req.body.target ?? "local";
     let remoteConfig: RemoteConfig | null;
     if (requestedTarget === "local") {
-      // A project with no local path is remote-only: "local" means its remote.
-      remoteConfig = project.path ? null : await getRemoteConfig(fastify, project);
+      // Legacy alias from when the hub ran projects itself: the current remote.
+      remoteConfig = await getRemoteConfig(fastify, project);
     } else {
       const targetRemote = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, requestedTarget);
       if (!targetRemote) return reply.code(400).send({ error: "Unknown remote target" });
@@ -966,28 +928,14 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(proxyStatus(result)).send(result.data);
     }
 
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    try {
-      const result = await setRootWorkspaceAnchor(fastify.storage, project.id, project.path, branch);
-      if (!result.anchored) {
-        const failure = anchorFailure(result.reason, branch);
-        return reply.code(failure.code).send({ error: failure.error });
-      }
-      return reply.code(200).send({ expectedBranch: result.expectedBranch });
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "Unknown error";
-      return reply.code(500).send({ error: `Failed to anchor workspace: ${errorMessage}` });
-    }
+    return reply.code(400).send({ error: NO_MACHINE_ERROR });
   });
 
   // Get branches for a project
   fastify.get<{
     Params: { id: string };
-    // `target` names one machine: "local", a remote server id, or the legacy
-    // "remote" (the project's primary remote).
+    // `target` names one machine: a remote server id, or the legacy "remote" /
+    // "local" (both: the project's primary remote).
     Querystring: { target?: string };
   }>("/api/projects/:id/branches", async (req, reply) => {
     const userId = requireAuth(req, reply);
@@ -999,7 +947,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
     }
 
     const target = req.query.target || "local";
-    const hasLocal = !!project.path;
     const remoteConfigs = await getAllRemoteConfigs(fastify, project);
     const remoteConfig = remoteConfigs[0] ?? null;
     const hasRemote = !!remoteConfig;
@@ -1035,32 +982,11 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return proxyBranchesTo(named);
     }
 
-    // target === "local"
-    if (!hasLocal && hasRemote) {
-      // Remote-only project: proxy to remote
-      return proxyBranchesToRemote();
+    // target === "local": legacy alias for the project's primary remote.
+    if (!hasRemote) {
+      return reply.code(400).send({ error: NO_MACHINE_ERROR });
     }
-
-    if (!hasLocal) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    try {
-      const { execSync } = await import("child_process");
-      const output = execSync("git branch --format='%(refname:short)'", {
-        cwd: project.path!,
-        encoding: "utf-8",
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-      const branches = output
-        .split("\n")
-        .map((b) => b.trim())
-        .filter(Boolean);
-      return reply.code(200).send({ branches });
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "Unknown error";
-      return reply.code(500).send({ error: `Failed to list branches: ${errorMessage}` });
-    }
+    return proxyBranchesToRemote();
   });
 
   // 删除 git worktree
@@ -1086,9 +1012,10 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(400).send({ error: "Invalid branch name format" });
     }
 
-    const hasLocal = !!project.path;
     const remoteConfigs = await getAllRemoteConfigs(fastify, project);
-    const hasRemote = remoteConfigs.length > 0;
+    if (remoteConfigs.length === 0) {
+      return reply.code(400).send({ error: NO_MACHINE_ERROR });
+    }
 
     // Helper to delete worktree on a single remote
     const deleteOnRemote = async (rc: RemoteConfig) => {
@@ -1130,151 +1057,26 @@ const routes: FastifyPluginAsync = async (fastify) => {
       }
     };
 
-    // Remote-only project: delete from all remotes
-    if (!hasLocal && hasRemote) {
-      if (remoteConfigs.length === 1) {
-        // Single remote: backward-compatible flat response
-        const result = await deleteOnRemote(remoteConfigs[0]);
-        return reply.code(proxyStatus(result)).send(result.data);
-      }
-
-      // Multiple remotes: delete from all in parallel
-      const results: Record<string, TargetDeleteResult> = {};
-      await Promise.allSettled(
-        remoteConfigs.map(async (rc) => {
-          const key = rc.serverId;
-          const label = rc.serverName;
-          try {
-            const result = await deleteOnRemote(rc);
-            if (result.ok) {
-              const data = result.data as { branchRetained?: RetainedBranch | null };
-              results[key] = { success: true, label, targetId: rc.serverId, branchRetained: data?.branchRetained };
-            } else {
-              const data = result.data as { error?: string };
-              results[key] = { success: false, label, targetId: rc.serverId, error: data.error || "Remote deletion failed" };
-            }
-          } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : "Unknown error";
-            results[key] = { success: false, label, targetId: rc.serverId, error: errorMessage };
-          }
-        })
-      );
-
-      const anyFailed = Object.values(results).some((r) => !r.success);
-      if (anyFailed) {
-        return reply.code(207).send({ success: true, results });
-      }
-      return reply.code(200).send({ success: true, results });
+    if (remoteConfigs.length === 1) {
+      // Single remote: backward-compatible flat response
+      const result = await deleteOnRemote(remoteConfigs[0]);
+      return reply.code(proxyStatus(result)).send(result.data);
     }
 
-    if (!hasLocal) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    // Local deletion helper
-    const deleteLocal = async (): Promise<RetainedBranch | null> => {
-      const { execSync, execFileSync } = await import("child_process");
-      const worktreeAbsPath = resolveWorktreePath(project.path!, branch);
-      const registered = await fastify.storage.workspaceRegistry
-        .getByProjectBranch(project.id, branch, "local");
-      if (registered) {
-        await fastify.storage.workspaceRegistry.setCheckoutStatus(registered.checkout.id, "deleting");
-      }
-      let worktreeRemoved = false;
-
-      try {
-        try {
-          const statusOutput = execSync("git status --porcelain", {
-            cwd: worktreeAbsPath,
-            encoding: "utf-8",
-            stdio: ["pipe", "pipe", "pipe"],
-          });
-
-          if (statusOutput.trim() !== "") {
-            throw new Error("Worktree has uncommitted changes. Please commit or discard changes before deleting.");
-          }
-        } catch (err) {
-          if (err instanceof Error && err.message.includes("uncommitted changes")) throw err;
-          // If git status fails for other reasons, continue with deletion attempt
-        }
-
-        await stopWorkspaceActivity(fastify, {
-          projectIds: [project.id],
-          branch,
-          worktreePath: worktreeAbsPath,
-        });
-
-        let branchToDelete = branch;
-        try {
-          branchToDelete = liveWorktreeRecord(project.path!, worktreeAbsPath)?.branch ?? branch;
-        } catch {
-          // Fall back to the requested branch.
-        }
-
-        removeWorktreeIfPresent(execFileSync, project.path!, worktreeAbsPath);
-        worktreeRemoved = true;
-        invalidateWorktreeListCache(project.path!);
-
-        const branchRetained = branchToDelete
-          ? deleteBranchAfterRemoval(project.path!, branchToDelete)
-          : null;
-        if (registered) {
-          await fastify.storage.workspaceRegistry.markCheckoutDeleted(registered.checkout.id);
-        }
-        return branchRetained;
-      } catch (error) {
-        if (registered && !worktreeRemoved) {
-          // Same as the remote half: leave the checkout usable, and keep why.
-          await restoreCheckoutAfterFailedDelete(
-            fastify,
-            registered,
-            error instanceof Error ? error.message : "Local deletion failed",
-          )
-            .catch((registryError) => console.error("[worktree] Failed to restore local checkout status:", registryError));
-        }
-        throw error;
-      }
-    };
-
-    // Local-only project
-    if (!hasRemote) {
-      try {
-        const branchRetained = await deleteLocal();
-        return reply.code(200).send({ success: true, branchRetained });
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : "Unknown error";
-        if (errorMessage.includes("uncommitted changes") || error instanceof WorktreeBusyError) {
-          return reply.code(409).send({ error: errorMessage });
-        }
-        return reply.code(500).send({ error: `Failed to delete worktree: ${errorMessage}` });
-      }
-    }
-
-    // Hybrid project: delete from local + all remotes
+    // Multiple remotes: delete from all in parallel
     const results: Record<string, TargetDeleteResult> = {};
-
-    // Delete local first
-    try {
-      results.local = { success: true, label: "local", targetId: "local", branchRetained: await deleteLocal() };
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "Unknown error";
-      // Local failure: return error immediately, don't attempt remotes
-      return reply.code(500).send({ error: `Failed to delete local worktree: ${errorMessage}` });
-    }
-
-    // Delete from all remotes in parallel
     await Promise.allSettled(
       remoteConfigs.map(async (rc) => {
-        const key = remoteConfigs.length === 1 ? "remote" : rc.serverId;
+        const key = rc.serverId;
         const label = rc.serverName;
         try {
-          const remoteResult = await deleteOnRemote(rc);
-          if (remoteResult.ok) {
-            const remoteData = remoteResult.data as { branchRetained?: RetainedBranch | null };
-            results[key] = { success: true, label, targetId: rc.serverId, branchRetained: remoteData?.branchRetained };
+          const result = await deleteOnRemote(rc);
+          if (result.ok) {
+            const data = result.data as { branchRetained?: RetainedBranch | null };
+            results[key] = { success: true, label, targetId: rc.serverId, branchRetained: data?.branchRetained };
           } else {
-            const remoteData = remoteResult.data as { error?: string };
-            results[key] = { success: false, label, targetId: rc.serverId, error: remoteData.error || "Remote deletion failed" };
+            const data = result.data as { error?: string };
+            results[key] = { success: false, label, targetId: rc.serverId, error: data.error || "Remote deletion failed" };
           }
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : "Unknown error";
@@ -1283,11 +1085,10 @@ const routes: FastifyPluginAsync = async (fastify) => {
       })
     );
 
-    const anyRemoteFailed = Object.entries(results).some(([k, v]) => k !== "local" && !v.success);
-    if (anyRemoteFailed) {
+    const anyFailed = Object.values(results).some((r) => !r.success);
+    if (anyFailed) {
       return reply.code(207).send({ success: true, results });
     }
-
     return reply.code(200).send({ success: true, results });
   });
 
@@ -1317,34 +1118,35 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(400).send({ error: "Invalid branch name format" });
     }
 
-    const localStartPoint = baseBranch?.trim() || "main";
-    if (/[^a-zA-Z0-9/_.\-]/.test(localStartPoint)) {
+    const baseStartPoint = baseBranch?.trim() || "main";
+    if (/[^a-zA-Z0-9/_.\-]/.test(baseStartPoint)) {
       return reply.code(400).send({ error: "Invalid base branch name format" });
     }
-    const remoteStartPoint = remoteBaseBranch?.trim() || localStartPoint;
+    const remoteStartPoint = remoteBaseBranch?.trim() || baseStartPoint;
     if (/[^a-zA-Z0-9/_.\-]/.test(remoteStartPoint)) {
       return reply.code(400).send({ error: "Invalid remote base branch name format" });
     }
 
     // Determine targets
-    const hasLocal = !!project.path;
     const remoteConfigs = await getAllRemoteConfigs(fastify, project);
-    const hasRemote = remoteConfigs.length > 0;
+    if (remoteConfigs.length === 0) {
+      return reply.code(400).send({ error: NO_MACHINE_ERROR });
+    }
     const requested = (req.body.targets ?? []).map((t) => String(t).trim()).filter(Boolean);
 
-    let wantLocal: boolean;
     let selectedRemotes: RemoteConfig[];
 
     if (requested.length > 0) {
-      wantLocal = requested.includes("local");
-      const remoteRequests = requested.filter((t) => t !== "local");
-      if (remoteRequests.includes("remote")) {
+      if (requested.includes("local")) {
+        return reply.code(400).send({ error: "This server does not run projects itself; pick a machine" });
+      }
+      if (requested.includes("remote")) {
         // Legacy shorthand: one checkbox standing for every linked remote.
         selectedRemotes = remoteConfigs;
       } else {
         const byId = new Map(remoteConfigs.map((rc) => [rc.serverId, rc]));
         selectedRemotes = [];
-        for (const id of new Set(remoteRequests)) {
+        for (const id of new Set(requested)) {
           const rc = byId.get(id);
           if (!rc) {
             return reply.code(400).send({ error: `Unknown target '${id}'` });
@@ -1352,27 +1154,11 @@ const routes: FastifyPluginAsync = async (fastify) => {
           selectedRemotes.push(rc);
         }
       }
-      if (wantLocal && !hasLocal) {
-        return reply.code(400).send({ error: "Project has no local path" });
-      }
-      if (remoteRequests.length > 0 && !hasRemote) {
-        return reply.code(400).send({ error: "Project has no remote configuration" });
-      }
-      if (!wantLocal && selectedRemotes.length === 0) {
-        return reply.code(400).send({ error: "No target machines selected" });
-      }
     } else {
       // Every machine the project has, unless the caller narrowed it. A
       // workspace that exists on only some of them is the broken state this
       // route's own partial-success reporting exists to describe, so it must
-      // not be what a caller gets by saying nothing — and a caller easily says
-      // nothing: linked remotes live in `project_remotes`, while the UI's
-      // local+remote choice keys off the legacy `projects.remote_path`, which
-      // adding a remote never sets.
-      if (!hasLocal && !hasRemote) {
-        return reply.code(400).send({ error: "Project has no local path" });
-      }
-      wantLocal = hasLocal;
+      // not be what a caller gets by saying nothing.
       selectedRemotes = remoteConfigs;
     }
 
@@ -1441,132 +1227,28 @@ const routes: FastifyPluginAsync = async (fastify) => {
       }
     };
 
-    // Remote(s) only
-    if (!wantLocal) {
-      if (selectedRemotes.length === 1 && remoteConfigs.length === 1) {
-        // Single remote: backward-compatible flat response
-        const result = await createOnRemote(selectedRemotes[0]);
-        return reply.code(proxyStatus(result, 201)).send(result.data);
-      }
-
-      // Multiple remotes: create on all the picked ones in parallel
-      const results: Record<string, TargetCreateResult> = {};
-      const settled = await Promise.allSettled(
-        selectedRemotes.map(async (rc) => {
-          const key = rc.serverId;
-          const label = rc.serverName;
-          console.log(`[worktree] Creating remote worktree: project=${req.params.id}, branch=${trimmedBranch}, serverId=${rc.serverId}`);
-          try {
-            const result = await createOnRemote(rc);
-            if (result.ok) {
-              const data = result.data as { worktree?: { branch: string; adopted?: boolean } };
-              results[key] = { success: true, label, targetId: rc.serverId, worktree: data.worktree, adopted: data.worktree?.adopted };
-            } else {
-              const data = result.data as { error?: string };
-              console.error(`[worktree] Remote failed: serverId=${rc.serverId}, requestId=${result.requestId}, error=${JSON.stringify(result.data)}`);
-              results[key] = { success: false, label, targetId: rc.serverId, error: data.error || "Remote creation failed", errorCode: result.errorCode, requestId: result.requestId };
-            }
-          } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : "Unknown error";
-            results[key] = { success: false, label, targetId: rc.serverId, error: errorMessage };
-          }
-        })
-      );
-
-      const anyFailed = Object.values(results).some((r) => !r.success);
-      const allFailed = Object.values(results).every((r) => !r.success);
-      if (allFailed) {
-        return reply.code(500).send({ error: "Failed to create worktree on all remotes", results });
-      }
-      if (anyFailed) {
-        return reply.code(207).send({ worktree: { branch: trimmedBranch }, results });
-      }
-      return reply.code(201).send({ worktree: { branch: trimmedBranch }, results });
+    if (selectedRemotes.length === 1 && remoteConfigs.length === 1) {
+      // Single remote: backward-compatible flat response
+      const result = await createOnRemote(selectedRemotes[0]);
+      return reply.code(proxyStatus(result, 201)).send(result.data);
     }
 
-    // Local creation helper
-    const createLocal = async (): Promise<{ branch: string; adopted: boolean }> => {
-      // Reuses an existing branch instead of refusing it — see planWorktreeAdd.
-      const plan = planWorktreeAdd(project.path!, trimmedBranch, localStartPoint);
-      await assertPathIsFree(fastify, {
-        projectId: project.id,
-        branch: trimmedBranch,
-        targetId: "local",
-        worktreePath: plan.worktreePath,
-      });
-      const pending = await fastify.storage.workspaceRegistry.beginCheckout({
-        projectId: project.id,
-        branch: trimmedBranch,
-        targetId: "local",
-        worktreePath: plan.worktreePath,
-        expectedBranch: trimmedBranch,
-      });
-
-      try {
-        applyWorktreeAdd(project.path!, plan);
-        await fastify.storage.workspaceRegistry.setCheckoutStatus(pending.checkout.id, "ready");
-        return { branch: trimmedBranch, adopted: plan.adopted };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Local creation failed";
-        await fastify.storage.workspaceRegistry
-          .setCheckoutStatus(pending.checkout.id, "error", message)
-          .catch((registryError) => console.error("[worktree] Failed to record local checkout error:", registryError));
-        throw error;
-      }
-    };
-
-    // Single-target: local only (backward-compatible path)
-    if (selectedRemotes.length === 0) {
-      try {
-        const worktree = await createLocal();
-        return reply.code(201).send({ worktree });
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : "Unknown error";
-        const statusCode = (error as { statusCode?: number })?.statusCode;
-        if (statusCode) return reply.code(statusCode).send({ error: errorMessage });
-        if (errorMessage.includes("already exists")) {
-          return reply.code(409).send({ error: errorMessage });
-        }
-        return reply.code(500).send({ error: `Failed to create worktree: ${errorMessage}` });
-      }
-    }
-
-    // Multi-target: local + remote(s)
+    // Multiple remotes: create on all the picked ones in parallel
     const results: Record<string, TargetCreateResult> = {};
-
-    // Local first
-    let localWorktree: { branch: string; adopted: boolean } | undefined;
-    try {
-      localWorktree = await createLocal();
-      results.local = { success: true, label: "local", targetId: "local", worktree: localWorktree, adopted: localWorktree.adopted };
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "Unknown error";
-      // Local failure: return error immediately, don't attempt remotes
-      return reply.code(500).send({ error: `Failed to create local worktree: ${errorMessage}` });
-    }
-
-    // All picked remotes in parallel
-    await Promise.allSettled(
+    const settled = await Promise.allSettled(
       selectedRemotes.map(async (rc) => {
-        const key = remoteConfigs.length === 1 ? "remote" : rc.serverId;
+        const key = rc.serverId;
         const label = rc.serverName;
         console.log(`[worktree] Creating remote worktree: project=${req.params.id}, branch=${trimmedBranch}, serverId=${rc.serverId}`);
         try {
-          const remoteResult = await createOnRemote(rc);
-          if (remoteResult.ok) {
-            const remoteData = remoteResult.data as { worktree?: { branch: string; adopted?: boolean } };
-            results[key] = { success: true, label, targetId: rc.serverId, worktree: remoteData.worktree, adopted: remoteData.worktree?.adopted };
+          const result = await createOnRemote(rc);
+          if (result.ok) {
+            const data = result.data as { worktree?: { branch: string; adopted?: boolean } };
+            results[key] = { success: true, label, targetId: rc.serverId, worktree: data.worktree, adopted: data.worktree?.adopted };
           } else {
-            const remoteData = remoteResult.data as { error?: string };
-            console.error(`[worktree] Remote failed: serverId=${rc.serverId}, requestId=${remoteResult.requestId}, errorCode=${remoteResult.errorCode}, status=${remoteResult.status}, duration=${remoteResult.durationMs}ms, error=${JSON.stringify(remoteResult.data)}`);
-            results[key] = {
-              success: false,
-              label,
-              targetId: rc.serverId,
-              error: remoteData.error || "Remote creation failed",
-              errorCode: remoteResult.errorCode,
-              requestId: remoteResult.requestId,
-            };
+            const data = result.data as { error?: string };
+            console.error(`[worktree] Remote failed: serverId=${rc.serverId}, requestId=${result.requestId}, error=${JSON.stringify(result.data)}`);
+            results[key] = { success: false, label, targetId: rc.serverId, error: data.error || "Remote creation failed", errorCode: result.errorCode, requestId: result.requestId };
           }
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : "Unknown error";
@@ -1575,19 +1257,15 @@ const routes: FastifyPluginAsync = async (fastify) => {
       })
     );
 
-    // If any remote failed, return 207 partial success
-    const anyRemoteFailed = Object.entries(results).some(([k, v]) => k !== "local" && !v.success);
-    if (anyRemoteFailed) {
-      return reply.code(207).send({
-        worktree: localWorktree,
-        results,
-      });
+    const anyFailed = Object.values(results).some((r) => !r.success);
+    const allFailed = Object.values(results).every((r) => !r.success);
+    if (allFailed) {
+      return reply.code(500).send({ error: "Failed to create worktree on all remotes", results });
     }
-
-    return reply.code(201).send({
-      worktree: localWorktree,
-      results,
-    });
+    if (anyFailed) {
+      return reply.code(207).send({ worktree: { branch: trimmedBranch }, results });
+    }
+    return reply.code(201).send({ worktree: { branch: trimmedBranch }, results });
   });
 };
 

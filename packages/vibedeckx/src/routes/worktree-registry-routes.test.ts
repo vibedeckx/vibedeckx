@@ -20,6 +20,7 @@ import {
   getWorktreeBaseForProject,
   invalidateWorktreeListCache,
 } from "../utils/worktree-paths.js";
+import { loopbackProxy } from "../__fixtures__/loopback-worker.js";
 import worktreeRoutes from "./worktree-routes.js";
 
 const pidIsAlive = (pid: number): boolean => {
@@ -32,11 +33,21 @@ const pidIsAlive = (pid: number): boolean => {
 };
 
 describe("worktree routes persisted identity", () => {
+  // The hub: owns project p1, which lives on "This machine" at `projectPath`.
   let app: FastifyInstance;
   let storage: Storage;
+  // The machine's worker: a second app with its own database, reached through
+  // the mocked tunnel. It runs the real Git, sessions and processes.
+  let worker: FastifyInstance;
+  let workerStorage: Storage;
+  let machineId: string;
+  // Any other remote a test links: answered by this mock, not by a worker.
+  const otherRemote = vi.fn();
   let dir: string;
   let projectPath: string;
   let worktreePath: string;
+  // The worker files everything under its path pseudo project.
+  let workerProjectId: string;
   let liveSessionIds: Array<{ projectId: string; branch: string | null; sessionId: string }>;
   let stopSession: ReturnType<typeof vi.fn>;
   // A real ProcessManager, so the delete path is exercised against actual
@@ -46,7 +57,7 @@ describe("worktree routes persisted identity", () => {
 
   const startProcessIn = async (cwd: string, command = "sleep 30"): Promise<number> => {
     const executor: Executor = {
-      id: `e-${cwd}`, project_id: "p1", workspace_id: "", name: "run",
+      id: `e-${cwd}`, project_id: workerProjectId, workspace_id: "", name: "run",
       command, executor_type: "command", prompt_provider: null,
       cwd: null, pty: true, position: 0, disabled_targets: [],
       created_at: new Date().toISOString(),
@@ -76,8 +87,13 @@ describe("worktree routes persisted identity", () => {
     return { remote, registered };
   };
 
+  /** The worker's own row for one of its workspaces ("" = the main workspace). */
+  const workerCheckout = async (branch: string) =>
+    (await workerStorage.workspaceRegistry.getByProjectBranch(workerProjectId, branch, "local"))?.checkout;
+
   beforeEach(async () => {
     proxyToRemoteAuto.mockReset();
+    otherRemote.mockReset();
     dir = mkdtempSync(path.join(tmpdir(), "vdx-worktree-routes-"));
     projectPath = path.join(dir, "repo");
     execFileSync("git", ["init", "-b", "main", projectPath]);
@@ -85,36 +101,62 @@ describe("worktree routes persisted identity", () => {
     execFileSync("git", ["-C", projectPath, "config", "user.name", "Test"]);
     execFileSync("git", ["-C", projectPath, "commit", "--allow-empty", "-m", "initial"]);
     worktreePath = conventionalWorktreePath(projectPath, "dev");
-
-    storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
-    await storage.projects.create({ id: "p1", name: "project", path: projectPath });
+    workerProjectId = `path:${projectPath}`;
 
     liveSessionIds = [];
     stopSession = vi.fn(async () => true);
     processManager = new ProcessManager(null as never);
     stopProcess = vi.spyOn(processManager, "stopAndWait");
 
-    app = Fastify({ logger: false });
-    app.decorate("authEnabled", false);
-    app.decorate("storage", storage);
-    app.decorate("reverseConnectManager", { isConnected: () => false } as never);
+    workerStorage = await createSqliteStorage(path.join(dir, "worker.sqlite"));
+    worker = Fastify({ logger: false });
+    worker.decorate("authEnabled", false);
+    worker.decorate("storage", workerStorage);
+    worker.decorate("reverseConnectManager", { isConnected: () => false } as never);
     // Sessions stay a double: a real one would have to spawn an agent CLI,
     // which these offline tests cannot do.
-    app.decorate("agentSessionManager", {
+    worker.decorate("agentSessionManager", {
       getLiveSessionIdsForBranch: (projectId: string, branch: string | null) =>
         liveSessionIds
           .filter((row) => row.projectId === projectId && row.branch === branch)
           .map((row) => row.sessionId),
       stopSessionAndWait: stopSession,
     } as never);
-    app.decorate("processManager", processManager as never);
+    worker.decorate("processManager", processManager as never);
+    await worker.register(worktreeRoutes);
+    await worker.ready();
+
+    storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
+    machineId = (await storage.remoteServers.create({ name: "This machine" })).id;
+    await storage.projects.create({ id: "p1", name: "project", path: null });
+    await storage.projectRemotes.add({
+      project_id: "p1",
+      remote_server_id: machineId,
+      remote_path: projectPath,
+      sort_order: 0,
+    });
+    await storage.projects.update("p1", { agent_mode: machineId });
+    proxyToRemoteAuto.mockImplementation(loopbackProxy({ [machineId]: worker }, otherRemote));
+
+    app = Fastify({ logger: false });
+    app.decorate("authEnabled", false);
+    app.decorate("storage", storage);
+    app.decorate("reverseConnectManager", { isConnected: () => false } as never);
+    // The hub runs nothing for p1; its session/process doubles stay empty.
+    app.decorate("agentSessionManager", {
+      getLiveSessionIdsForBranch: () => [],
+      stopSessionAndWait: vi.fn(async () => true),
+    } as never);
+    app.decorate("processManager", new ProcessManager(null as never) as never);
     await app.register(worktreeRoutes);
     await app.ready();
   });
 
   afterEach(async () => {
     await app.close();
+    await worker.close();
     await storage.close();
+    await workerStorage.close();
     processManager.shutdown();
     if (existsSync(worktreePath)) {
       execFileSync("git", ["-C", projectPath, "worktree", "remove", "--force", worktreePath]);
@@ -127,11 +169,11 @@ describe("worktree routes persisted identity", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
 
     expect(created.statusCode).toBe(201);
-    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local"))?.checkout)
+    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId))?.checkout)
       .toMatchObject({
         worktree_path: worktreePath,
         expected_branch: "dev",
@@ -149,7 +191,7 @@ describe("worktree routes persisted identity", () => {
       {
         branch: "dev",
         currentBranch: "agent/experiment",
-        machines: [{ serverId: "local", name: "local", state: "present" }],
+        machines: [{ serverId: machineId, name: "This machine", state: "present" }],
       },
     ]);
   });
@@ -161,7 +203,7 @@ describe("worktree routes persisted identity", () => {
     await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     execFileSync("git", ["-C", worktreePath, "switch", "-c", "topic"]);
     invalidateWorktreeListCache(projectPath);
@@ -169,13 +211,16 @@ describe("worktree routes persisted identity", () => {
     const conflict = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "topic", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "topic", baseBranch: "main", targets: [machineId] },
     });
 
     expect(conflict.statusCode).toBe(409);
     expect(conflict.json().error).toMatch(/already belongs to workspace 'dev'/);
-    expect(await storage.workspaceRegistry.getByProjectBranch("p1", "topic", "local")).toBeUndefined();
-    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local"))?.checkout)
+    // The machine never registered it; the hub keeps its failed attempt.
+    expect(await workerCheckout("topic")).toBeUndefined();
+    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "topic", machineId))?.checkout)
+      .toMatchObject({ status: "error" });
+    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId))?.checkout)
       .toMatchObject({ worktree_path: worktreePath, status: "ready" });
   });
 
@@ -183,20 +228,20 @@ describe("worktree routes persisted identity", () => {
     await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
-    const first = await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local");
+    const first = await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId);
     invalidateWorktreeListCache(projectPath);
 
     const retried = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
 
     expect(retried.statusCode).toBe(201);
-    expect(retried.json().worktree).toEqual({ branch: "dev", adopted: true });
-    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local"))?.checkout)
+    expect(retried.json().worktree).toMatchObject({ branch: "dev", adopted: true });
+    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId))?.checkout)
       .toMatchObject({ id: first?.checkout.id, worktree_path: worktreePath, status: "ready" });
   });
 
@@ -204,7 +249,7 @@ describe("worktree routes persisted identity", () => {
     await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     // Work that exists nowhere else: `git branch -d` refuses, and the name
     // stays taken on this machine.
@@ -227,7 +272,7 @@ describe("worktree routes persisted identity", () => {
     await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
 
     const deleted = await app.inject({
@@ -248,7 +293,7 @@ describe("worktree routes persisted identity", () => {
     await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     const first = await app.inject({
       method: "DELETE",
@@ -315,7 +360,7 @@ describe("worktree routes persisted identity", () => {
     await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     execFileSync("git", ["-C", projectPath, "worktree", "lock", worktreePath]);
 
@@ -331,7 +376,7 @@ describe("worktree routes persisted identity", () => {
     // Still usable — recording it as broken would lock sessions out of the very
     // workspace the user has to go and unblock. The reason is kept anyway, so
     // it outlives the dialog that showed it.
-    const checkout = (await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local"))?.checkout;
+    const checkout = (await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId))?.checkout;
     expect(checkout?.status).toBe("ready");
     expect(checkout?.error).toMatch(/locked/i);
 
@@ -350,7 +395,7 @@ describe("worktree routes persisted identity", () => {
     await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     await storage.workspaceRegistry.registerReadyCheckout({
       projectId: "p1",
@@ -360,7 +405,7 @@ describe("worktree routes persisted identity", () => {
       expectedBranch: "dev",
     });
 
-    proxyToRemoteAuto.mockResolvedValue({ ok: false, status: 500, data: { error: "not a working tree" } });
+    otherRemote.mockResolvedValue({ ok: false, status: 500, data: { error: "not a working tree" } });
     const deleted = await app.inject({
       method: "DELETE",
       url: "/api/projects/p1/worktrees",
@@ -374,7 +419,7 @@ describe("worktree routes persisted identity", () => {
 
     expect(dev).toBeTruthy();
     expect(dev.machines).toEqual([
-      { serverId: "local", name: "local", state: "absent", deleted: true },
+      { serverId: machineId, name: "This machine", state: "absent", deleted: true },
       // The failed delete restored the checkout to ready, and the reason it
       // refused rides along: a warning that cannot say why is no help.
       { serverId: remote.id, name: "Mac", state: "present", error: "not a working tree" },
@@ -394,7 +439,7 @@ describe("worktree routes persisted identity", () => {
     await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     await storage.workspaceRegistry.registerReadyCheckout({
       projectId: "p1",
@@ -428,7 +473,7 @@ describe("worktree routes persisted identity", () => {
       remote_server_id: remote.id,
       remote_path: "/remote/repo",
     });
-    proxyToRemoteAuto.mockResolvedValue({
+    otherRemote.mockResolvedValue({
       ok: true,
       status: 201,
       data: { worktree: { branch: "dev", worktreePath: "/remote/repo/../dev" } },
@@ -446,7 +491,7 @@ describe("worktree routes persisted identity", () => {
     );
     expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", remote.id))?.checkout)
       .toMatchObject({ status: "ready" });
-    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local"))?.checkout)
+    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId))?.checkout)
       .toMatchObject({ status: "ready" });
   });
 
@@ -454,7 +499,7 @@ describe("worktree routes persisted identity", () => {
     await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     invalidateWorktreeListCache(projectPath);
 
@@ -462,7 +507,7 @@ describe("worktree routes persisted identity", () => {
     const dev = listed.json().worktrees.find((worktree: { branch: string | null }) => worktree.branch === "dev");
 
     expect(dev).toBeTruthy();
-    expect(dev.machines).toEqual([{ serverId: "local", name: "local", state: "present" }]);
+    expect(dev.machines).toEqual([{ serverId: machineId, name: "This machine", state: "present" }]);
   });
 
   it("drops the workspace once the retry finishes the delete everywhere", async () => {
@@ -475,7 +520,7 @@ describe("worktree routes persisted identity", () => {
     await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     await storage.workspaceRegistry.registerReadyCheckout({
       projectId: "p1",
@@ -484,10 +529,10 @@ describe("worktree routes persisted identity", () => {
       worktreePath: conventionalWorktreePath("/remote/repo", "dev"),
       expectedBranch: "dev",
     });
-    proxyToRemoteAuto.mockResolvedValueOnce({ ok: false, status: 500, data: { error: "not a working tree" } });
+    otherRemote.mockResolvedValueOnce({ ok: false, status: 500, data: { error: "not a working tree" } });
     await app.inject({ method: "DELETE", url: "/api/projects/p1/worktrees", payload: { branch: "dev" } });
 
-    proxyToRemoteAuto.mockResolvedValueOnce({ ok: true, status: 200, data: { success: true, branchRetained: null } });
+    otherRemote.mockResolvedValueOnce({ ok: true, status: 200, data: { success: true, branchRetained: null } });
     const retried = await app.inject({ method: "DELETE", url: "/api/projects/p1/worktrees", payload: { branch: "dev" } });
     expect(retried.statusCode).toBe(200);
 
@@ -530,8 +575,7 @@ describe("worktree routes persisted identity", () => {
 
     expect(anchored.statusCode).toBe(409);
     expect(anchored.json()).toMatchObject({ currentBranch: "hotfix" });
-    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "", "local"))?.checkout)
-      .toMatchObject({ expected_branch: "main" });
+    expect(await workerCheckout("")).toMatchObject({ expected_branch: "main" });
   });
 
   it("anchors the main workspace to a branch it is not checked out on", async () => {
@@ -577,8 +621,7 @@ describe("worktree routes persisted identity", () => {
 
     expect(anchored.statusCode).toBe(400);
     expect(anchored.json().error).toMatch(/does not exist/);
-    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "", "local"))?.checkout)
-      .toMatchObject({ expected_branch: "main" });
+    expect(await workerCheckout("")).toMatchObject({ expected_branch: "main" });
   });
 
   it("rejects a revision expression that resolves but names no branch", async () => {
@@ -595,15 +638,14 @@ describe("worktree routes persisted identity", () => {
       expect(anchored.statusCode, branch).toBe(400);
       expect(anchored.json().error).toMatch(/does not exist/);
     }
-    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "", "local"))?.checkout)
-      .toMatchObject({ expected_branch: "main" });
+    expect(await workerCheckout("")).toMatchObject({ expected_branch: "main" });
   });
 
   it("refuses an anchor branch that is already its own workspace", async () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     expect(created.statusCode).toBe(201);
     invalidateWorktreeListCache(projectPath);
@@ -622,7 +664,7 @@ describe("worktree routes persisted identity", () => {
 
   it("names the stale worker when changing a remote workspace's anchor branch", async () => {
     await registerRemoteCheckout();
-    proxyToRemoteAuto.mockResolvedValue({ ok: false, status: 404, data: { error: "Not Found" } });
+    otherRemote.mockResolvedValue({ ok: false, status: 404, data: { error: "Not Found" } });
 
     const anchored = await app.inject({
       method: "POST",
@@ -637,7 +679,7 @@ describe("worktree routes persisted identity", () => {
   it("names the stale worker when anchoring a remote workspace it cannot serve", async () => {
     await registerRemoteCheckout();
     // Additive route: a worker released before it has no such handler.
-    proxyToRemoteAuto.mockResolvedValue({ ok: false, status: 404, data: { error: "Not Found" } });
+    otherRemote.mockResolvedValue({ ok: false, status: 404, data: { error: "Not Found" } });
 
     const anchored = await app.inject({
       method: "POST",
@@ -653,7 +695,7 @@ describe("worktree routes persisted identity", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     expect(created.statusCode).toBe(201);
     writeFileSync(path.join(worktreePath, "dirty.txt"), "keep me");
@@ -666,7 +708,7 @@ describe("worktree routes persisted identity", () => {
 
     expect(deleted.statusCode).toBe(409);
     // Usable, and the reason it would not go is kept for the next look.
-    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local"))?.checkout)
+    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId))?.checkout)
       .toMatchObject({ status: "ready", error: expect.stringMatching(/uncommitted changes/) });
   });
 
@@ -674,11 +716,11 @@ describe("worktree routes persisted identity", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     expect(created.statusCode).toBe(201);
 
-    liveSessionIds = [{ projectId: "p1", branch: "dev", sessionId: "s1" }];
+    liveSessionIds = [{ projectId: workerProjectId, branch: "dev", sessionId: "s1" }];
     const pid = await startProcessIn(worktreePath);
     expect(pidIsAlive(pid)).toBe(true);
 
@@ -715,7 +757,7 @@ describe("worktree routes persisted identity", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     expect(created.statusCode).toBe(201);
     await startProcessIn(worktreePath);
@@ -733,7 +775,7 @@ describe("worktree routes persisted identity", () => {
     expect(deleted.json().error).toMatch(/could not be stopped/);
     expect(existsSync(worktreePath)).toBe(true);
     // The checkout is healthy — the operation was refused, not the checkout.
-    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local"))?.checkout)
+    expect((await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId))?.checkout)
       .toMatchObject({ status: "ready", error: expect.stringMatching(/could not be stopped/) });
   });
 
@@ -741,11 +783,11 @@ describe("worktree routes persisted identity", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     expect(created.statusCode).toBe(201);
     writeFileSync(path.join(worktreePath, "dirty.txt"), "keep me");
-    liveSessionIds = [{ projectId: "p1", branch: "dev", sessionId: "s1" }];
+    liveSessionIds = [{ projectId: workerProjectId, branch: "dev", sessionId: "s1" }];
     const pid = await startProcessIn(worktreePath);
 
     const deleted = await app.inject({
@@ -765,14 +807,14 @@ describe("worktree routes persisted identity", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     expect(created.statusCode).toBe(201);
     // projects.path carries no UNIQUE constraint, so getByPath resolving to p1
     // does not mean the worker registered the session under p1.
     liveSessionIds = [{ projectId: `path:${projectPath}`, branch: "dev", sessionId: "s-path" }];
 
-    const deleted = await app.inject({
+    const deleted = await worker.inject({
       method: "DELETE",
       url: "/api/path/worktrees",
       payload: { path: projectPath, branch: "dev" },
@@ -786,10 +828,10 @@ describe("worktree routes persisted identity", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     expect(created.statusCode).toBe(201);
-    const first = await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local");
+    const first = await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId);
 
     const deleted = await app.inject({
       method: "DELETE",
@@ -797,18 +839,18 @@ describe("worktree routes persisted identity", () => {
       payload: { branch: "dev" },
     });
     expect(deleted.statusCode).toBe(200);
-    expect(await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local")).toBeUndefined();
+    expect(await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId)).toBeUndefined();
 
     const recreated = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     expect(recreated.statusCode).toBe(201);
-    const second = await storage.workspaceRegistry.getByProjectBranch("p1", "dev", "local");
+    const second = await storage.workspaceRegistry.getByProjectBranch("p1", "dev", machineId);
     expect(second?.checkout.id).not.toBe(first?.checkout.id);
 
-    const history = await storage.workspaceRegistry.listByProject("p1", "local", { includeDeleted: true });
+    const history = await storage.workspaceRegistry.listByProject("p1", machineId, { includeDeleted: true });
     expect(history).toHaveLength(2);
     expect(history.find((row) => row.checkout.id === first?.checkout.id)?.checkout.deleted_at).not.toBeNull();
   });
@@ -828,7 +870,7 @@ describe("worktree routes persisted identity", () => {
       worktreePath: conventionalWorktreePath("/remote/repo", "dev"),
       expectedBranch: "dev",
     });
-    proxyToRemoteAuto.mockResolvedValue({
+    otherRemote.mockResolvedValue({
       ok: false,
       status: 409,
       data: { error: "Branch 'dev' already exists" },
@@ -860,7 +902,7 @@ describe("worktree routes persisted identity", () => {
       worktreePath: conventionalWorktreePath("/remote/repo", "dev"),
       expectedBranch: "dev",
     });
-    proxyToRemoteAuto.mockResolvedValue({
+    otherRemote.mockResolvedValue({
       ok: false,
       status: 409,
       data: { error: "Worktree has uncommitted changes" },
@@ -879,7 +921,7 @@ describe("worktree routes persisted identity", () => {
 
   it("preserves a remote checkout when deletion cannot reach the worker", async () => {
     const { remote } = await registerRemoteCheckout();
-    proxyToRemoteAuto.mockResolvedValue({
+    otherRemote.mockResolvedValue({
       ok: false,
       status: 0,
       data: { error: "Remote server is not connected" },
@@ -906,7 +948,7 @@ describe("worktree routes persisted identity", () => {
       "error",
       "pre-existing health failure",
     );
-    proxyToRemoteAuto.mockResolvedValue({
+    otherRemote.mockResolvedValue({
       ok: false,
       status: 500,
       data: { error: "Worker delete failed" },
@@ -926,7 +968,7 @@ describe("worktree routes persisted identity", () => {
 
   it("preserves a remote checkout when the deletion proxy throws", async () => {
     const { remote } = await registerRemoteCheckout();
-    proxyToRemoteAuto.mockRejectedValue(new Error("reverse-connect channel closed"));
+    otherRemote.mockRejectedValue(new Error("reverse-connect channel closed"));
 
     const response = await app.inject({
       method: "DELETE",
@@ -941,7 +983,7 @@ describe("worktree routes persisted identity", () => {
 
   it("does not overwrite a concurrent checkout status change after remote deletion fails", async () => {
     const { remote, registered } = await registerRemoteCheckout();
-    proxyToRemoteAuto.mockImplementation(async () => {
+    otherRemote.mockImplementation(async () => {
       await storage.workspaceRegistry.setCheckoutStatus(
         registered.checkout.id,
         "error",
@@ -975,7 +1017,7 @@ describe("worktree routes persisted identity", () => {
     await storage.projectRemotes.add({
       project_id: "p1", remote_server_id: second.id, remote_path: "/srv/two",
     });
-    proxyToRemoteAuto.mockResolvedValue({
+    otherRemote.mockResolvedValue({
       ok: true,
       status: 201,
       data: { worktree: { branch: "dev", worktreePath: "/srv/two/../dev" } },
@@ -986,13 +1028,14 @@ describe("worktree routes persisted identity", () => {
       url: "/api/projects/p1/worktrees",
       // A machine is named by its remote server id: with several remotes, one
       // "remote" checkbox could not say which of them the user picked.
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local", second.id] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId, second.id] },
     });
 
     expect(created.statusCode).toBe(201);
-    expect(Object.keys(created.json().results).sort()).toEqual(["local", second.id].sort());
-    expect(proxyToRemoteAuto).toHaveBeenCalledTimes(1);
-    expect(proxyToRemoteAuto.mock.calls[0][0]).toBe(second.id);
+    expect(Object.keys(created.json().results).sort()).toEqual([machineId, second.id].sort());
+    expect(proxyToRemoteAuto).toHaveBeenCalledTimes(2);
+    expect(otherRemote).toHaveBeenCalledTimes(1);
+    expect(otherRemote.mock.calls[0][0]).toBe(second.id);
     // The remote left out is left alone — no half-made checkout row for it.
     expect(await storage.workspaceRegistry.getByProjectBranch("p1", "dev", first.id)).toBeUndefined();
   });
@@ -1006,7 +1049,7 @@ describe("worktree routes persisted identity", () => {
     await storage.projectRemotes.add({
       project_id: "p1", remote_server_id: second.id, remote_path: "/srv/two",
     });
-    proxyToRemoteAuto.mockResolvedValue({
+    otherRemote.mockResolvedValue({
       ok: true,
       status: 200,
       data: { branches: ["main", "only-on-two"] },
@@ -1019,8 +1062,8 @@ describe("worktree routes persisted identity", () => {
 
     expect(listed.statusCode).toBe(200);
     expect(listed.json().branches).toEqual(["main", "only-on-two"]);
-    expect(proxyToRemoteAuto.mock.calls[0][0]).toBe(second.id);
-    expect(proxyToRemoteAuto.mock.calls[0][2]).toContain(encodeURIComponent("/srv/two"));
+    expect(otherRemote.mock.calls[0][0]).toBe(second.id);
+    expect(otherRemote.mock.calls[0][2]).toContain(encodeURIComponent("/srv/two"));
   });
 
   it("refuses branches from a machine the project does not have", async () => {
@@ -1038,7 +1081,7 @@ describe("worktree routes persisted identity", () => {
     const response = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local", "srv-gone"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId, "srv-gone"] },
     });
 
     expect(response.statusCode).toBe(400);
@@ -1055,7 +1098,7 @@ describe("worktree routes persisted identity", () => {
     await storage.projectRemotes.add({
       project_id: "p1", remote_server_id: second.id, remote_path: "/srv/two",
     });
-    proxyToRemoteAuto.mockResolvedValue({
+    otherRemote.mockResolvedValue({
       ok: true,
       status: 201,
       data: { worktree: { branch: "dev", worktreePath: "/srv/one/../dev" } },
@@ -1064,23 +1107,36 @@ describe("worktree routes persisted identity", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local", "remote"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: ["remote"] },
     });
 
     expect(created.statusCode).toBe(201);
-    expect(proxyToRemoteAuto).toHaveBeenCalledTimes(2);
+    expect(proxyToRemoteAuto).toHaveBeenCalledTimes(3);
+    expect(otherRemote).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses the legacy 'local' target: the hub runs no project itself", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/projects/p1/worktrees",
+      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+    });
+
+    expect(created.statusCode).toBe(400);
+    expect(proxyToRemoteAuto).not.toHaveBeenCalled();
+    expect(await workerCheckout("dev")).toBeUndefined();
   });
 
   it("reports a Git failure instead of passing off the root-only fallback as the list", async () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     expect(created.statusCode).toBe(201);
     const listUrl = `/api/path/worktrees?path=${encodeURIComponent(projectPath)}`;
 
-    const healthy = await app.inject({ method: "GET", url: listUrl });
+    const healthy = await worker.inject({ method: "GET", url: listUrl });
     expect(healthy.statusCode).toBe(200);
     expect(healthy.json().worktrees.map((w: { branch: string | null }) => w.branch)).toEqual([null, "dev"]);
     expect(healthy.json().gitError).toBeUndefined();
@@ -1092,7 +1148,7 @@ describe("worktree routes persisted identity", () => {
     writeFileSync(head, "garbage\n");
     invalidateWorktreeListCache(projectPath);
     try {
-      const broken = await app.inject({ method: "GET", url: listUrl });
+      const broken = await worker.inject({ method: "GET", url: listUrl });
       expect(broken.statusCode).toBe(200);
       expect(broken.json().worktrees.map((w: { branch: string | null }) => w.branch)).toEqual([null]);
       expect(broken.json().gitError).toMatch(/not a git repository/);
@@ -1107,7 +1163,7 @@ describe("worktree routes persisted identity", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/projects/p1/worktrees",
-      payload: { branchName: "dev", baseBranch: "main", targets: ["local"] },
+      payload: { branchName: "dev", baseBranch: "main", targets: [machineId] },
     });
     expect(created.statusCode).toBe(201);
     const listUrl = `/api/path/worktrees?path=${encodeURIComponent(projectPath)}`;
@@ -1118,7 +1174,7 @@ describe("worktree routes persisted identity", () => {
     chmodSync(projectPath, 0o000);
     invalidateWorktreeListCache(projectPath);
     try {
-      const denied = await app.inject({ method: "GET", url: listUrl });
+      const denied = await worker.inject({ method: "GET", url: listUrl });
       expect(denied.statusCode).toBe(200);
       expect(denied.json().worktrees.map((w: { branch: string | null }) => w.branch)).toEqual([null]);
       expect(typeof denied.json().gitError).toBe("string");
@@ -1130,7 +1186,7 @@ describe("worktree routes persisted identity", () => {
 
   it("reports a Git failure when the project path is gone", async () => {
     const missing = path.join(dir, "vanished");
-    const response = await app.inject({
+    const response = await worker.inject({
       method: "GET",
       url: `/api/path/worktrees?path=${encodeURIComponent(missing)}`,
     });
@@ -1143,7 +1199,7 @@ describe("worktree routes persisted identity", () => {
   it("does not flag a plain directory that is no repository", async () => {
     const plain = path.join(dir, "plain");
     mkdirSync(plain);
-    const response = await app.inject({
+    const response = await worker.inject({
       method: "GET",
       url: `/api/path/worktrees?path=${encodeURIComponent(plain)}`,
     });
@@ -1154,17 +1210,17 @@ describe("worktree routes persisted identity", () => {
 
   it("uses the canonical pseudo project for path-based registry rows", async () => {
     const pseudoProjectId = `path:${projectPath}`;
-    await storage.projects.create({ id: pseudoProjectId, name: "provider repo", path: projectPath });
+    await workerStorage.projects.create({ id: pseudoProjectId, name: "provider repo", path: projectPath });
 
-    const response = await app.inject({
+    const response = await worker.inject({
       method: "GET",
       url: `/api/path/worktrees?path=${encodeURIComponent(projectPath)}`,
     });
 
     expect(response.statusCode).toBe(200);
-    expect(await storage.workspaceRegistry.listByProject(pseudoProjectId, "local"))
+    expect(await workerStorage.workspaceRegistry.listByProject(pseudoProjectId, "local"))
       .toHaveLength(1);
-    expect(await storage.workspaceRegistry.listByProject("p1", "local"))
+    expect(await workerStorage.workspaceRegistry.listByProject("p1", machineId))
       .toEqual([]);
   });
   describe("workspace coverage across remotes", () => {
