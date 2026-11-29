@@ -92,7 +92,7 @@ describe.skipIf(process.env.FX_EXECUTOR_LIVE !== "1")("real fx executor and cron
     const dir = mkdtempSync(path.join(tmpdir(), "fx8-product-"));
     const storage = await createSqliteStorage(path.join(dir, "db.sqlite"));
     const pm = new ProcessManager(storage);
-    const scheduler = new SchedulerService(storage, pm);
+    const scheduler = new SchedulerService(storage);
     cleanup = async () => { scheduler.shutdown(); pm.shutdown(); await storage.close(); rmSync(dir, { recursive: true, force: true }); };
     await storage.projects.create({ id: "p", name: "probe", path: dir });
     const executor: Executor = { id: "fx", project_id: "p", workspace_id: "", name: "fx",

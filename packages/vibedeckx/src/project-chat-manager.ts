@@ -1222,7 +1222,8 @@ export class ProjectChatManager {
       const service = this.toolDependencies?.mutationServices;
       if (!service || !payload.workspaceId || !payload.target || payload.instruction === undefined
         || !payload.permissionMode || !payload.agentType) return;
-      if (payload.target !== "local" && !(await this.storage.projectRemotes.getByProjectAndServer(
+      // A legacy "local" target names no machine: the hub runs nothing itself.
+      if (!(await this.storage.projectRemotes.getByProjectAndServer(
         operation.project_id, payload.target,
       ))) {
         await this.transitionOperation(operation, "failed", {}, "Workspace is no longer authorized");
@@ -1256,7 +1257,7 @@ export class ProjectChatManager {
               ? "completed" : "failed";
             await this.transitionOperation(confirmed.operation, latestStatus, { sessionId },
               latestStatus === "failed" ? "Agent session failed" : null);
-          } else if (payload.target !== "local") {
+          } else {
             const latestRemote = await this.toolDependencies?.remoteSessions?.getMapping(sessionId);
             if (latestRemote?.projectId === operation.project_id) {
               const detail = await this.toolDependencies?.remoteSessions?.getDetail(latestRemote, {
@@ -1292,26 +1293,23 @@ export class ProjectChatManager {
       const service = this.toolDependencies?.mutationServices;
       if (!service || !operation.payload.instruction || !operation.payload.target) return;
       try {
-        if (operation.payload.target === "local") {
-          const session = await this.projectLocalSession(operation.payload.sessionId);
-          if (!session || session.projection.projectId !== operation.project_id) {
-            throw new Error("Agent session is no longer authorized");
-          }
-        } else {
-          const mapping = await this.toolDependencies?.remoteSessions?.getMapping(operation.payload.sessionId);
-          if (!mapping || mapping.projectId !== operation.project_id
-            || mapping.remoteServerId !== operation.payload.target.remoteServerId
-            || mapping.remoteSessionId !== operation.payload.target.remoteSessionId
-            || !(await this.storage.projectRemotes.getByProjectAndServer(
-              operation.project_id, mapping.remoteServerId,
-            ))) {
-            throw new Error("Agent session is no longer authorized");
-          }
+        // A legacy "local" target was a session the hub ran itself; there is
+        // nothing left to deliver it to.
+        const target = operation.payload.target;
+        if (target === "local") throw new Error("Agent session is no longer authorized");
+        const mapping = await this.toolDependencies?.remoteSessions?.getMapping(operation.payload.sessionId);
+        if (!mapping || mapping.projectId !== operation.project_id
+          || mapping.remoteServerId !== target.remoteServerId
+          || mapping.remoteSessionId !== target.remoteSessionId
+          || !(await this.storage.projectRemotes.getByProjectAndServer(
+            operation.project_id, mapping.remoteServerId,
+          ))) {
+          throw new Error("Agent session is no longer authorized");
         }
         const sent = await service.sendAgentInstruction({
           projectId: operation.project_id, userId: operation.user_id,
           sessionId: operation.payload.sessionId, instruction: operation.payload.instruction,
-          target: operation.payload.target, idempotencyKey: operation.idempotency_key,
+          target, idempotencyKey: operation.idempotency_key,
         });
         if (!sent) throw new Error("Agent session did not accept the instruction");
         if (!(await this.restoreOperationContext(operation, [
@@ -1409,7 +1407,6 @@ export class ProjectChatManager {
     const workspaces = await this.storage.searchCache.listWorkspacesByProject(projectId, 20);
     for (const workspace of workspaces) {
       if (workspace.branch !== branch) continue;
-      if (workspace.targetId === "local") return true;
       if (await this.storage.projectRemotes.getByProjectAndServer(projectId, workspace.targetId)) return true;
     }
     return false;

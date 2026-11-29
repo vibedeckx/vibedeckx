@@ -56,7 +56,10 @@ describe("Project Chat coordination tracer", () => {
     storage = await createSqliteStorage(databasePath);
     await storage.projects.create({ id: "project-1", name: "Primary", path: "/tmp/primary" }, "user-1");
     await storage.projects.create({ id: "project-foreign", name: "Foreign", path: "/tmp/foreign" }, "user-2");
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    // project-1 lives on a machine: the hub runs no project itself.
+    const machine = (await storage.remoteServers.create({ name: "machine" }, "user-1")).id;
+    await storage.projectRemotes.add({ project_id: "project-1", remote_server_id: machine, remote_path: "/repo" });
+    await storage.searchCache.applyCatalogSnapshot("project-1", machine, {
       workspaces: [{ branch: null }, { branch: "feature/login" }],
       sessions: [],
     });
@@ -167,10 +170,10 @@ describe("Project Chat coordination tracer", () => {
       return operationMessages(snapshot.messages).find(({ kind }) => kind === "workspace_selection");
     });
     expect(selection).toMatchObject({ status: "pending", candidates: expect.arrayContaining([
-      { id: JSON.stringify(["local", "feature/login"]), target: "local", branch: "feature/login" },
+      { id: JSON.stringify([machine, "feature/login"]), target: machine, branch: "feature/login" },
     ]) });
     const operationId = selection.operationId as string;
-    const workspaceId = JSON.stringify(["local", "feature/login"]);
+    const workspaceId = JSON.stringify([machine, "feature/login"]);
 
     const chosen = await manager.selectWorkspace(
       threadPrimary, "user-1", operationId, workspaceId,

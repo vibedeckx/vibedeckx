@@ -1,11 +1,8 @@
 import { createHash, randomUUID } from "crypto";
-import { existsSync } from "fs";
 import path from "path";
 import { Cron } from "croner";
-import type { Storage, Executor, ScheduledTask, ScheduledTaskRunStatus } from "./storage/types.js";
-import type { ProcessManager, LogMessage } from "./process-manager.js";
+import type { Storage, ScheduledTask, ScheduledTaskRunStatus } from "./storage/types.js";
 import type { EventBus } from "./event-bus.js";
-import { resolveWorktreePath } from "./utils/worktree-paths.js";
 import { proxyToRemoteAuto } from "./utils/remote-proxy.js";
 import type { ReverseConnectManager } from "./reverse-connect-manager.js";
 import type { RemoteExecutorMonitor } from "./remote-executor-monitor.js";
@@ -81,7 +78,6 @@ export class SchedulerService {
 
   constructor(
     private storage: Storage,
-    private processManager: ProcessManager,
     private remote?: SchedulerRemoteDeps,
   ) {}
 
@@ -133,13 +129,11 @@ export class SchedulerService {
     this.stopped = true;
     for (const job of this.jobs.values()) job.stop();
     this.jobs.clear();
-    // Cancel every in-flight run's timeout timer and process subscription so
-    // neither can fire after shutdown (an orphaned timer would otherwise call
-    // processManager.stop() and write a 'timeout' row post-close). We
-    // deliberately do NOT write a terminal status here: the row stays
-    // 'running' and is marked 'killed' by the sqlite startup fixup on next
-    // boot, once the in-flight child processes are killed by
-    // ProcessManager.shutdown().
+    // Cancel every in-flight run's timeout timer and watch so neither can fire
+    // after shutdown (an orphaned timer would otherwise proxy a stop and write
+    // a 'timeout' row post-close). We deliberately do NOT write a terminal
+    // status here: the row stays 'running' and is marked 'killed' by the
+    // sqlite startup fixup on next boot.
     for (const cleanup of this.activeRunCleanups.values()) cleanup();
     this.activeRunCleanups.clear();
   }
@@ -203,197 +197,14 @@ export class SchedulerService {
       return { runId, skipped: true };
     }
 
-    if (task.target !== "local") {
-      return this.executeRemoteRun(task, runId);
+    // Every schedule runs on a machine: the hub executes nothing itself. The
+    // built-in worker migration retargets legacy "local" schedules; one left
+    // over (a hub that never ran that migration) fails loudly, rather than
+    // silently picking a machine the user did not choose.
+    if (task.target === "local") {
+      return this.failWithoutStart(task, runId, "This server does not run schedules itself; edit the schedule to pick a machine");
     }
-
-    // Resolve the working directory.
-    let cwd: string;
-    if (task.cwd_mode === "directory") {
-      if (!task.directory || !path.isAbsolute(task.directory)) {
-        return this.failWithoutStart(task, runId, `Schedule directory must be an absolute path: ${task.directory ?? "(unset)"}`);
-      }
-      cwd = task.directory;
-    } else {
-      const project = await this.storage.projects.getById(task.project_id);
-      if (!project?.path) {
-        return this.failWithoutStart(task, runId, "Project has no local path");
-      }
-      try {
-        cwd = resolveWorktreePath(project.path, task.branch);
-      } catch (err) {
-        return this.failWithoutStart(task, runId, `Could not resolve worktree for branch ${task.branch}: ${err}`);
-      }
-    }
-    if (!existsSync(cwd)) {
-      return this.failWithoutStart(task, runId, `Working directory does not exist: ${cwd}`);
-    }
-
-    // Fabricated executor — same shape a UI command/prompt executor has, so
-    // ProcessManager applies its normal dispatch (command -> PTY; prompt ->
-    // claude stream-json with readable formatted log output). skipDb=true keeps
-    // ProcessManager from writing executor_processes rows (FK-bound to real
-    // executors); our run history lives in scheduled_task_runs instead.
-    const executor: Executor = {
-      id: `schedule-${task.id}`,
-      project_id: task.project_id,
-      workspace_id: "",
-      name: task.name,
-      command: buildRunContent(task),
-      executor_type: task.run_type,
-      prompt_provider: task.run_type === "prompt" ? (task.prompt_provider ?? "claude") : null,
-      cwd: null,
-      pty: true,
-      position: 0,
-      disabled_targets: [],
-      lifecycle: "oneshot",
-      created_at: new Date().toISOString(),
-    };
-
-    const claimedProcessId = `schedule-run-${runId}`;
-    const fingerprint = effectFingerprint({ projectId: task.project_id, scheduleId, runId, path: cwd,
-      command: executor.command, target: "local", executorType: executor.executor_type,
-      provider: executor.prompt_provider });
-    const claim = await this.storage.scheduledTaskRuns.claimStart({
-      id: runId, scheduleId, processId: claimedProcessId, ownerToken: this.ownerToken,
-      effectFingerprint: fingerprint, leaseMs: CLAIM_LEASE_MS,
-    });
-    if (claim === "conflict") return { error: "Run identity is already in use" };
-    if (claim === "existing") {
-      const existing = await this.storage.scheduledTaskRuns.getById(runId);
-      return { runId, skipped: existing?.status === "skipped" };
-    }
-    if (claim === "occupied") {
-      await this.storage.scheduledTaskRuns.create({ id: runId, schedule_id: scheduleId, status: "skipped" });
-      await this.storage.scheduledTaskRuns.prune(scheduleId, RUNS_KEEP);
-      this.eventBus?.emit({ type: "schedule:run-finished", projectId: task.project_id, scheduleId, runId, status: "skipped", exitCode: null });
-      return { runId, skipped: true };
-    }
-    let ownershipLost = false;
-    let ownedProcessId: string | undefined;
-    const renewOwnership = async () => {
-      try {
-        const renewed = await this.storage.scheduledTaskRuns.heartbeat(runId, this.ownerToken, CLAIM_LEASE_MS);
-        if (!renewed) ownershipLost = true;
-      } catch { ownershipLost = true; }
-      return !ownershipLost;
-    };
-    const heartbeat = setInterval(() => { void renewOwnership().then((owned) => {
-      if (!owned && ownedProcessId) void this.processManager.stop(ownedProcessId);
-    }); }, CLAIM_HEARTBEAT_MS);
-    heartbeat.unref();
-    if (!(await renewOwnership())) {
-      clearInterval(heartbeat);
-      return { error: "Scheduled execution ownership was lost" };
-    }
-    this.activeRuns.set(scheduleId, runId);
-
-    let processId: string;
-    try {
-      processId = await this.processManager.start(executor, cwd, true, claimedProcessId, fingerprint);
-      ownedProcessId = processId;
-    } catch (err) {
-      clearInterval(heartbeat);
-      this.activeRuns.delete(scheduleId);
-      return this.failWithoutStart(task, runId, `Failed to spawn: ${err instanceof Error ? err.message : String(err)}`, true);
-    }
-
-    if (ownershipLost || !(await renewOwnership())) {
-      await this.processManager.stop(processId);
-      clearInterval(heartbeat);
-      this.activeRuns.delete(scheduleId);
-      return { error: "Scheduled execution ownership was lost" };
-    }
-
-    if (processId !== claimedProcessId) {
-      await this.processManager.stop(processId);
-      clearInterval(heartbeat);
-      this.activeRuns.delete(scheduleId);
-      return this.failWithoutStart(task, runId, "Failed to confirm the scheduled process claim", true);
-    }
-    if (!(await this.storage.scheduledTaskRuns.markRunning(runId, claimedProcessId, claimedProcessId, this.ownerToken))) {
-      await this.processManager.stop(processId);
-      clearInterval(heartbeat);
-      this.activeRuns.delete(scheduleId);
-      return { error: "Scheduled execution ownership was lost" };
-    }
-    this.eventBus?.emit({ type: "schedule:run-started", projectId: task.project_id, scheduleId, runId });
-
-    let output = "";
-    let finalized = false;
-    let timer: NodeJS.Timeout | undefined;
-    let unsubscribe: (() => void) | null = null;
-
-    // Cancels the timeout timer + process subscription without touching
-    // storage or the event bus. Shared by the normal finalize path and by
-    // shutdown()'s abort path so both leave no dangling timer/subscription.
-    const releaseRunResources = () => {
-      if (timer) clearTimeout(timer);
-      clearInterval(heartbeat);
-      unsubscribe?.();
-    };
-
-    const finalize = async (status: ScheduledTaskRunStatus, exitCode: number | null, report?: string) => {
-      if (finalized) return;
-      if (ownershipLost) {
-        finalized = true;
-        releaseRunResources();
-        this.activeRuns.delete(scheduleId);
-        this.activeRunCleanups.delete(scheduleId);
-        return;
-      }
-      finalized = true;
-      releaseRunResources();
-      this.activeRuns.delete(scheduleId);
-      this.activeRunCleanups.delete(scheduleId);
-      const recorded = await this.storage.scheduledTaskRuns.finishOwned(runId, this.ownerToken, {
-        status, exit_code: exitCode, output: output.slice(-OUTPUT_CAP), report: report?.slice(0, OUTPUT_CAP) ?? null,
-      });
-      if (!recorded) return;
-      await this.storage.scheduledTaskRuns.prune(scheduleId, RUNS_KEEP);
-      this.eventBus?.emit({ type: "schedule:run-finished", projectId: task.project_id, scheduleId, runId, status, exitCode });
-    };
-
-    unsubscribe = this.processManager.subscribe(processId, (msg: LogMessage) => {
-      if (msg.type === "stdout" || msg.type === "stderr" || msg.type === "pty") {
-        output += msg.data;
-        // Trim lazily at 2x cap to avoid re-slicing on every chunk.
-        if (output.length > OUTPUT_CAP * 2) output = output.slice(-OUTPUT_CAP);
-      } else if (msg.type === "finished") {
-        void finalize(msg.exitCode === 0 ? "completed" : "failed", msg.exitCode, msg.finalResult).catch((err) => {
-          console.error(`[Scheduler] finalize failed for run ${runId}: ${err}`);
-        });
-      }
-    });
-    if (!unsubscribe) {
-      // Process vanished before we could observe it — should not happen
-      // (subscribe runs in the same tick as start), but don't leak activeRuns.
-      await finalize("failed", null);
-      return { runId, skipped: false };
-    }
-
-    timer = setTimeout(() => {
-      void (async () => {
-        await this.processManager.stop(processId);
-        await finalize("timeout", null);
-      })().catch((err) => {
-        console.error(`[Scheduler] timeout handling failed for run ${runId}: ${err}`);
-      });
-    }, task.timeout_seconds * 1000);
-    timer.unref(); // don't hold the event loop open for a sleeping timer
-
-    // Registered so shutdown() can cancel this run's timer/subscription
-    // instead of letting it fire (and touch storage) after teardown.
-    this.activeRunCleanups.set(scheduleId, () => {
-      if (finalized) return;
-      finalized = true;
-      releaseRunResources();
-      this.activeRuns.delete(scheduleId);
-      this.activeRunCleanups.delete(scheduleId);
-      // Deliberately no storage.finish()/eventBus.emit() here — see shutdown().
-    });
-
-    return { runId, skipped: false };
+    return this.executeRemoteRun(task, runId);
   }
 
   private async executeRemoteRun(task: ScheduledTask, runId: string): Promise<RunNowResult> {

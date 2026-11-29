@@ -202,13 +202,13 @@ export interface ProjectChatMutationServices {
   /**
    * At-least-once across process crashes. Callers persist `idempotencyKey`
    * before invoking this method and confirm delivery only after it resolves
-   * true. Local raw stdin cannot close the write-before-confirm crash window;
-   * remote transports receive the stable key when their endpoint supports it.
+   * true. The worker transport receives the stable key when its endpoint
+   * supports it.
    */
   sendAgentInstruction(input: {
     projectId: string; userId: string; sessionId: string; instruction: string;
     idempotencyKey: string;
-    target: "local" | { remoteServerId: string; remoteSessionId: string };
+    target: { remoteServerId: string; remoteSessionId: string };
   }): Promise<boolean>;
   runScheduleNow(scheduleId: string, runId: string): Promise<
     { runId: string; skipped: boolean } | { error: string }
@@ -590,9 +590,10 @@ export async function createProjectChatTools(options: CreateProjectChatToolsOpti
       if (!isToolSelectorId(id)) return [];
       return [{ id, target: row.targetId, branch: row.branch }];
     });
-    const authorized = await Promise.all(candidates.map(async (candidate) => candidate.target === "local"
-      ? candidate
-      : (await storage.projectRemotes.getByProjectAndServer(projectId, candidate.target)) ? candidate : undefined));
+    // Only workspaces on a linked machine: the hub runs none itself, so a
+    // legacy "local" row has nowhere to act.
+    const authorized = await Promise.all(candidates.map(async (candidate) =>
+      (await storage.projectRemotes.getByProjectAndServer(projectId, candidate.target)) ? candidate : undefined));
     const available = authorized.filter((candidate): candidate is NonNullable<typeof candidate> => Boolean(candidate));
     return { items: available.slice(0, LIST_LIMIT), truncated: available.length > LIST_LIMIT };
   };
@@ -605,10 +606,8 @@ export async function createProjectChatTools(options: CreateProjectChatToolsOpti
   const resolveWorkspace = async (workspaceId: string) => {
     const candidate = (await workspaceCandidates()).items.find(({ id }) => id === workspaceId);
     if (!candidate) throw new Error("Workspace is no longer available in this project");
-    if (candidate.target !== "local") {
-      const association = await storage.projectRemotes.getByProjectAndServer(projectId, candidate.target);
-      if (!association) throw new Error("Workspace is no longer available in this project");
-    }
+    const association = await storage.projectRemotes.getByProjectAndServer(projectId, candidate.target);
+    if (!association) throw new Error("Workspace is no longer available in this project");
     return candidate;
   };
   const sessionExistsInScope = async (sessionId: string): Promise<boolean> => {
@@ -642,9 +641,7 @@ export async function createProjectChatTools(options: CreateProjectChatToolsOpti
   const canonicalSessionId = (
     workspace: { target: string; branch: string | null }, seed: string,
   ): string => {
-    const sessionId = workspace.target === "local"
-      ? seed
-      : `remote-${workspace.target}-${projectId}-${seed}`;
+    const sessionId = `remote-${workspace.target}-${projectId}-${seed}`;
     if (!isToolSelectorId(sessionId)) throw new Error("Workspace identity is too long for a session handle");
     return sessionId;
   };
@@ -961,54 +958,29 @@ export async function createProjectChatTools(options: CreateProjectChatToolsOpti
       execute: async ({ sessionId, instruction }) => {
         const service = mutationService();
         await revalidateScope();
-        const local = await storage.agentSessions.getById(sessionId);
-        let target: "local" | { remoteServerId: string; remoteSessionId: string };
-        if (local) {
-          const localProjectId = local.workspace_checkout_id
-            ? (await storage.agentSessions.getActivityById(sessionId, "project-chat"))?.projectId
-            : local.project_id;
-          if (localProjectId !== projectId) {
-            throw new Error("Object is not part of this project");
-          }
-          target = "local";
-        } else {
-          const mapping = await remoteSessions?.getMapping(sessionId);
-          if (!mapping) throw new Error("Agent session not found");
-          if (mapping.projectId !== projectId) throw new Error("Object is not part of this project");
-          const association = await storage.projectRemotes.getByProjectAndServer(projectId, mapping.remoteServerId);
-          if (!association) throw new Error("Agent session not found");
-          target = { remoteServerId: mapping.remoteServerId, remoteSessionId: mapping.remoteSessionId };
-        }
+        // Every session runs on a machine; the hub delivers to none of its own.
+        const mapping = await remoteSessions?.getMapping(sessionId);
+        if (!mapping) throw new Error("Agent session not found");
+        if (mapping.projectId !== projectId) throw new Error("Object is not part of this project");
+        const association = await storage.projectRemotes.getByProjectAndServer(projectId, mapping.remoteServerId);
+        if (!association) throw new Error("Agent session not found");
+        const target = { remoteServerId: mapping.remoteServerId, remoteSessionId: mapping.remoteSessionId };
         const operation = await beginOperation("agent_instruction", "agent_session", sessionId, {
           sessionId, instruction, target, delivery: "pending",
         });
         let deliveryAttempted = false;
         try {
           await revalidateScope();
-          if (target === "local") {
-            const current = await storage.agentSessions.getById(sessionId);
-            const currentProjection = current
-              && current.workspace_checkout_id
-              ? await storage.agentSessions.getActivityById(sessionId, "project-chat")
-              : undefined;
-            const currentProjectId = current?.workspace_checkout_id
-              ? currentProjection?.projectId
-              : current?.project_id;
-            if (!current || currentProjectId !== projectId) {
-              throw new Error("Agent session is no longer authorized");
-            }
-          } else {
-            const current = await remoteSessions?.getMapping(sessionId);
-            if (!current || current.projectId !== projectId
-              || current.remoteServerId !== target.remoteServerId
-              || current.remoteSessionId !== target.remoteSessionId) {
-              throw new Error("Agent session is no longer authorized");
-            }
-            const association = await storage.projectRemotes.getByProjectAndServer(
-              projectId, current.remoteServerId,
-            );
-            if (!association) throw new Error("Agent session is no longer authorized");
+          const current = await remoteSessions?.getMapping(sessionId);
+          if (!current || current.projectId !== projectId
+            || current.remoteServerId !== target.remoteServerId
+            || current.remoteSessionId !== target.remoteSessionId) {
+            throw new Error("Agent session is no longer authorized");
           }
+          const association = await storage.projectRemotes.getByProjectAndServer(
+            projectId, current.remoteServerId,
+          );
+          if (!association) throw new Error("Agent session is no longer authorized");
           await markOperationRunning(operation, { sessionId, instruction, target, delivery: "pending" });
           deliveryAttempted = true;
           const sent = await service.sendAgentInstruction({

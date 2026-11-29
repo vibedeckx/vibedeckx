@@ -23,6 +23,9 @@ describe("createProjectChatTools", () => {
   const createAgentSession = vi.fn(async ({ sessionId }: { sessionId: string }) => ({ sessionId }));
   const sendAgentInstruction = vi.fn(async () => true);
   const runScheduleNow = vi.fn(async () => ({ runId: "run-1", skipped: false } as const));
+  // The machine project-1 lives on: the hub runs no project itself, so every
+  // workspace and session these tools act on is on a linked machine.
+  let srv: string;
 
   beforeEach(async () => {
     dir = mkdtempSync(path.join(tmpdir(), "vdx-project-chat-tools-"));
@@ -36,6 +39,7 @@ describe("createProjectChatTools", () => {
       getMapping: vi.fn(async () => undefined),
       getDetail: vi.fn(async () => undefined),
     };
+    srv = await linkedRemoteServer();
     localMessages.mockReset();
     localAlive.mockReset();
     createAgentSession.mockClear();
@@ -66,6 +70,11 @@ describe("createProjectChatTools", () => {
       project_id: "project-1", remote_server_id: server.id, remote_path: "/repo",
     });
     return server.id;
+  }
+
+  /** A session on project-1's machine, as the hub's mapping reader reports it. */
+  function mappedSession(id: string, projectId = "project-1") {
+    return { id, projectId, remoteServerId: srv, remoteSessionId: `worker-${id}`, branch: "dev" };
   }
 
   function randomSuffix(): string {
@@ -118,7 +127,7 @@ describe("createProjectChatTools", () => {
     await storage.scheduledTaskRuns.create({
       id: "revoked-run", schedule_id: "revoked-schedule", status: "completed",
     });
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "main" }], sessions: [],
     });
     const surface = await tools();
@@ -175,8 +184,8 @@ describe("createProjectChatTools", () => {
       { version: 1, kind: "agent_instruction", operationId: "op-instruction", status: "completed", sessionId: "front-session", instruction: "Continue" }],
     [{ version: 1, kind: "schedule_run", operationId: "op-run", status: "failed", scheduleId: "schedule-1", runId: "run-1", contextConfirmed: true, skipped: false },
       { version: 1, kind: "schedule_run", operationId: "op-run", status: "failed", scheduleId: "schedule-1", runId: "run-1", runAvailable: true, failure: { code: "failed", message: "Operation failed. Review the target and try again." } }],
-    [{ version: 1, kind: "workspace_selection", operationId: "op-selection", status: "pending", requestId: "request-1", candidates: [{ id: "public-selector", target: "local", branch: "dev" }] },
-      { version: 1, kind: "workspace_selection", operationId: "op-selection", status: "pending", requestId: "request-1", candidates: [{ id: "public-selector", target: "local", branch: "dev" }] }],
+    [{ version: 1, kind: "workspace_selection", operationId: "op-selection", status: "pending", requestId: "request-1", candidates: [{ id: "public-selector", target: "machine-1", branch: "dev" }] },
+      { version: 1, kind: "workspace_selection", operationId: "op-selection", status: "pending", requestId: "request-1", candidates: [{ id: "public-selector", target: "machine-1", branch: "dev" }] }],
   ] as const)("constructs an allowlisted public DTO for %#", (internal, expected) => {
     expect(JSON.parse(projectChatPublicOperationContent(internal as never))).toEqual(expected);
   });
@@ -228,7 +237,8 @@ describe("createProjectChatTools", () => {
 
   it("rejects foreign mutation targets before service, operation, or context side effects", async () => {
     await storage.tasks.create({ id: "foreign-task", project_id: "project-2", title: "Foreign" });
-    await storage.agentSessions.create({ id: "foreign-session", project_id: "project-2", branch: "secret" });
+    vi.mocked(remote.getMapping).mockImplementation(async (id) =>
+      id === "foreign-session" ? mappedSession(id, "project-2") : undefined);
     await storage.scheduledTasks.create({
       id: "foreign-schedule", project_id: "project-2", name: "Foreign", cron_expr: "0 * * * *",
       timezone: "UTC", run_type: "command", content: "true", cwd_mode: "project", target: "local",
@@ -244,7 +254,7 @@ describe("createProjectChatTools", () => {
     await expect(surface.run_schedule_now.execute({ scheduleId: "foreign-schedule" }))
       .rejects.toThrow("Object is not part of this project");
     await expect(surface.create_agent_session.execute({
-      workspaceId: JSON.stringify(["local", "secret"]), instruction: "No",
+      workspaceId: JSON.stringify([srv, "secret"]), instruction: "No",
     })).rejects.toThrow("Workspace is no longer available");
 
     expect(createOperation).not.toHaveBeenCalled();
@@ -308,7 +318,7 @@ describe("createProjectChatTools", () => {
 
   it("revalidates assigned task branches against current authorized workspaces and allows null clears", async () => {
     const serverId = await linkedRemoteServer();
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "dev" }], sessions: [],
     });
     await storage.searchCache.applyCatalogSnapshot("project-1", serverId, {
@@ -320,7 +330,7 @@ describe("createProjectChatTools", () => {
     const taskId = valid.taskId as string;
     expect((await storage.tasks.getById(taskId))?.assigned_branch).toBe("dev");
 
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", { workspaces: [], sessions: [] }, 2);
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, { workspaces: [], sessions: [] }, 2);
     await storage.searchCache.applyCatalogSnapshot("project-1", serverId, { workspaces: [], sessions: [] }, 2);
     const createOperation = vi.spyOn(storage.projectChatOperations, "create");
     await expect(surface.create_task.execute({ title: "Stale", assignedBranch: "dev" }))
@@ -335,14 +345,14 @@ describe("createProjectChatTools", () => {
   });
 
   it("requires explicit workspace selection even with one candidate and persists the request", async () => {
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "dev" }], sessions: [],
     });
     const result = await (await tools()).create_agent_session.execute({ instruction: "Implement it" });
 
     expect(result).toMatchObject({
       ok: false, status: "workspace_selection_required", requestId: expect.any(String),
-      candidates: [{ id: JSON.stringify(["local", "dev"]), target: "local", branch: "dev" }],
+      candidates: [{ id: JSON.stringify([srv, "dev"]), target: srv, branch: "dev" }],
     });
     expect(createAgentSession).not.toHaveBeenCalled();
     const messages = await storage.projectChatMessages.listByThread("thread-1", "project-1", "user-1");
@@ -352,7 +362,7 @@ describe("createProjectChatTools", () => {
   });
 
   it("resumes persisted workspace selection after a factory restart exactly once", async () => {
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: null }, { branch: "dev" }], sessions: [],
     });
     const requested = await (await tools()).create_agent_session.execute({ instruction: "Implement it" });
@@ -360,10 +370,10 @@ describe("createProjectChatTools", () => {
 
     const restartedSurface = await tools();
     const first = await restartedSurface.select_workspace.execute({
-      requestId, workspaceId: JSON.stringify(["local", "dev"]),
+      requestId, workspaceId: JSON.stringify([srv, "dev"]),
     });
     const replay = await (await tools()).select_workspace.execute({
-      requestId, workspaceId: JSON.stringify(["local", "dev"]),
+      requestId, workspaceId: JSON.stringify([srv, "dev"]),
     });
 
     expect(first).toMatchObject({ ok: true, status: "running", sessionId: expect.any(String) });
@@ -378,7 +388,7 @@ describe("createProjectChatTools", () => {
   });
 
   it("allows one side effect for simultaneous same-workspace selection and rejects a conflicting loser", async () => {
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "dev" }, { branch: "other" }], sessions: [],
     });
     createAgentSession.mockImplementationOnce(async ({ sessionId }) => {
@@ -390,16 +400,16 @@ describe("createProjectChatTools", () => {
     const firstSurface = await tools();
     const secondSurface = await tools();
     const same = await Promise.all([
-      firstSurface.select_workspace.execute({ requestId, workspaceId: JSON.stringify(["local", "dev"]) }),
-      secondSurface.select_workspace.execute({ requestId, workspaceId: JSON.stringify(["local", "dev"]) }),
+      firstSurface.select_workspace.execute({ requestId, workspaceId: JSON.stringify([srv, "dev"]) }),
+      secondSurface.select_workspace.execute({ requestId, workspaceId: JSON.stringify([srv, "dev"]) }),
     ]);
     expect(same[0]).toEqual(same[1]);
     expect(createAgentSession).toHaveBeenCalledTimes(1);
 
     const another = await (await tools()).create_agent_session.execute({ instruction: "Again" });
     const results = await Promise.allSettled([
-      (await tools()).select_workspace.execute({ requestId: another.requestId as string, workspaceId: JSON.stringify(["local", "dev"]) }),
-      (await tools()).select_workspace.execute({ requestId: another.requestId as string, workspaceId: JSON.stringify(["local", "other"]) }),
+      (await tools()).select_workspace.execute({ requestId: another.requestId as string, workspaceId: JSON.stringify([srv, "dev"]) }),
+      (await tools()).select_workspace.execute({ requestId: another.requestId as string, workspaceId: JSON.stringify([srv, "other"]) }),
     ]);
     expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
     expect(results.filter(({ status }) => status === "rejected")).toHaveLength(1);
@@ -409,7 +419,7 @@ describe("createProjectChatTools", () => {
   });
 
   it("returns an explicit retryable response while workspace selection is still resolving", async () => {
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "dev" }], sessions: [],
     });
     let release!: () => void;
@@ -420,7 +430,7 @@ describe("createProjectChatTools", () => {
     });
     const requested = await (await tools()).create_agent_session.execute({ instruction: "Implement it" });
     const input = {
-      requestId: requested.requestId as string, workspaceId: JSON.stringify(["local", "dev"]),
+      requestId: requested.requestId as string, workspaceId: JSON.stringify([srv, "dev"]),
     };
     const first = (await tools()).select_workspace.execute(input);
     await vi.waitFor(() => expect(createAgentSession).toHaveBeenCalledTimes(1));
@@ -435,26 +445,26 @@ describe("createProjectChatTools", () => {
   });
 
   it("rejects stale and foreign workspace selections before creating a session", async () => {
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "dev" }], sessions: [],
     }, 1);
     const requested = await (await tools()).create_agent_session.execute({ instruction: "Implement it" });
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", { workspaces: [], sessions: [] }, 2);
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, { workspaces: [], sessions: [] }, 2);
 
     await expect((await tools()).select_workspace.execute({
-      requestId: requested.requestId as string, workspaceId: JSON.stringify(["local", "dev"]),
+      requestId: requested.requestId as string, workspaceId: JSON.stringify([srv, "dev"]),
     })).rejects.toThrow("Workspace is no longer available");
     await storage.projectChatThreads.create({
       id: "thread-2", project_id: "project-2", user_id: "user-1", title: null,
     });
     await expect((await tools({ projectId: "project-2", threadId: "thread-2" })).select_workspace.execute({
-      requestId: requested.requestId as string, workspaceId: JSON.stringify(["local", "dev"]),
+      requestId: requested.requestId as string, workspaceId: JSON.stringify([srv, "dev"]),
     })).rejects.toThrow("Workspace selection request not found");
     expect(createAgentSession).not.toHaveBeenCalled();
   });
 
   it("does not treat a preallocated session as proof that initial instruction delivery succeeded", async () => {
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "dev" }], sessions: [],
     });
     createAgentSession.mockImplementationOnce(async ({ sessionId }) => {
@@ -464,7 +474,7 @@ describe("createProjectChatTools", () => {
     const requested = await (await tools()).create_agent_session.execute({ instruction: "Implement it" });
 
     const resolved = await (await tools()).select_workspace.execute({
-      requestId: requested.requestId as string, workspaceId: JSON.stringify(["local", "dev"]),
+      requestId: requested.requestId as string, workspaceId: JSON.stringify([srv, "dev"]),
     });
     expect(resolved).toMatchObject({ ok: false, status: "pending", sessionId: expect.any(String) });
     expect(createAgentSession).toHaveBeenCalledTimes(1);
@@ -473,7 +483,7 @@ describe("createProjectChatTools", () => {
   });
 
   it("keeps direct explicit creation pending when spawn succeeded but delivery confirmation failed", async () => {
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "dev" }], sessions: [],
     });
     createAgentSession.mockImplementationOnce(async ({ sessionId }) => {
@@ -482,7 +492,7 @@ describe("createProjectChatTools", () => {
     });
 
     const result = await (await tools()).create_agent_session.execute({
-      workspaceId: JSON.stringify(["local", "dev"]), instruction: "Implement it",
+      workspaceId: JSON.stringify([srv, "dev"]), instruction: "Implement it",
     });
     expect(result).toMatchObject({ ok: false, status: "pending", sessionId: expect.any(String) });
     expect(createAgentSession).toHaveBeenCalledTimes(1);
@@ -508,20 +518,21 @@ describe("createProjectChatTools", () => {
   });
 
   it("uses explicit session and schedule identities and returns bounded structured failures", async () => {
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "dev" }], sessions: [],
     });
-    await storage.agentSessions.create({ id: "local-session", project_id: "project-1", branch: "dev" });
+    vi.mocked(remote.getMapping).mockImplementation(async (id) =>
+      id === "local-session" ? mappedSession(id) : undefined);
     await storage.scheduledTasks.create({
       id: "schedule-1", project_id: "project-1", name: "Run", cron_expr: "0 * * * *",
       timezone: "UTC", run_type: "command", content: "true", cwd_mode: "project", target: "local",
     });
     const surface = await tools();
     await expect(surface.create_agent_session.execute({
-      workspaceId: JSON.stringify(["local", "dev"]), instruction: "Implement it", model: "bounded-model",
+      workspaceId: JSON.stringify([srv, "dev"]), instruction: "Implement it", model: "bounded-model",
     })).resolves.toMatchObject({ ok: true, sessionId: expect.any(String) });
     expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: expect.any(String), idempotencyKey: expect.any(String), target: "local", branch: "dev",
+      sessionId: expect.any(String), idempotencyKey: expect.any(String), target: srv, branch: "dev",
       instruction: "Implement it", model: "bounded-model",
     }));
     await expect(surface.send_agent_instruction.execute({ sessionId: "local-session", instruction: "Continue" }))
@@ -613,12 +624,10 @@ describe("createProjectChatTools", () => {
   );
 
   it("revalidates a session target immediately before sending the instruction", async () => {
-    const local = await storage.agentSessions.create({
-      id: "local-session", project_id: "project-1", branch: "dev",
-    });
-    const lookup = vi.spyOn(storage.agentSessions, "getById")
-      .mockResolvedValueOnce(local)
-      .mockResolvedValueOnce({ ...local, project_id: "project-2" });
+    // Moved to another project between the first lookup and the send.
+    const lookup = vi.mocked(remote.getMapping)
+      .mockResolvedValueOnce(mappedSession("local-session"))
+      .mockResolvedValueOnce(mappedSession("local-session", "project-2"));
 
     const result = await (await tools()).send_agent_instruction.execute({
       sessionId: "local-session", instruction: "Continue",
@@ -630,7 +639,8 @@ describe("createProjectChatTools", () => {
   });
 
   it("keeps an unconfirmed instruction durable and marks only confirmed sends completed", async () => {
-    await storage.agentSessions.create({ id: "local-session", project_id: "project-1", branch: "dev" });
+    vi.mocked(remote.getMapping).mockImplementation(async (id) =>
+      id === "local-session" ? mappedSession(id) : undefined);
     sendAgentInstruction.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const first = await (await tools()).send_agent_instruction.execute({
       sessionId: "local-session", instruction: "Continue safely",
@@ -682,21 +692,24 @@ describe("createProjectChatTools", () => {
   });
 
   it("lists cached local and remote workspaces within the project and tracks returned branches", async () => {
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", { workspaces: [{ branch: null }, { branch: "dev" }], sessions: [] });
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, { workspaces: [{ branch: null }, { branch: "dev" }], sessions: [] });
     await storage.searchCache.applyCatalogSnapshot("project-2", "local", { workspaces: [{ branch: "foreign" }], sessions: [] });
+    // A legacy hub-local row names no machine: nothing could act on it.
+    await storage.searchCache.applyCatalogSnapshot("project-1", "local", { workspaces: [{ branch: "legacy-hub" }], sessions: [] });
     const result = await (await tools()).list_workspaces.execute({});
 
     expect(result.items).toEqual([
-      { id: JSON.stringify(["local", null]), target: "local", branch: null },
-      { id: JSON.stringify(["local", "dev"]), target: "local", branch: "dev" },
+      { id: JSON.stringify([srv, null]), target: srv, branch: null },
+      { id: JSON.stringify([srv, "dev"]), target: srv, branch: "dev" },
     ]);
     expect(JSON.stringify(result)).not.toContain("foreign");
+    expect(JSON.stringify(result)).not.toContain("legacy-hub");
     expect((await storage.projectChatContextRefs.listByThread("thread-1", "project-1", "user-1"))
       .filter((ref) => ref.entity_type === "workspace")).toHaveLength(2);
   });
 
   it("reports workspace truncation only when another authorized workspace exists", async () => {
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: Array.from({ length: 20 }, (_, index) => ({ branch: `branch-${index}` })),
       sessions: [],
     });
@@ -706,7 +719,7 @@ describe("createProjectChatTools", () => {
       truncated: false,
     });
 
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: Array.from({ length: 21 }, (_, index) => ({ branch: `branch-${index}` })),
       sessions: [],
     }, 2);
@@ -1066,8 +1079,8 @@ describe("createProjectChatTools", () => {
     const firstRemote = await linkedRemoteServer();
     const secondRemote = await linkedRemoteServer();
     const pairs = [
-      { target: "local", branch: null },
-      { target: "local", branch: "main" },
+      { target: srv, branch: null },
+      { target: srv, branch: "main" },
       { target: firstRemote, branch: "c" },
       { target: secondRemote, branch: "b:c" },
     ];
@@ -1204,7 +1217,7 @@ describe("createProjectChatTools", () => {
       id: "task-id", project_id: "project-1", title: huge, description: huge,
       status: huge as never, priority: huge as never, assigned_branch: huge,
     });
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "branch" }], sessions: [],
     });
     await storage.agentSessions.create({

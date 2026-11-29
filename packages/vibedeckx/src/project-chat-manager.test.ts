@@ -68,6 +68,19 @@ describe("ProjectChatManager", () => {
     return manager.stopGeneration(threadId, userId, activeTurnId);
   }
 
+  // The machine project-1 lives on, and the hub's mapping of sessions on it.
+  let srv = "";
+  const mappedSessions = new Map<string, { id: string; projectId: string; remoteServerId: string; remoteSessionId: string; branch: string | null }>();
+  const mappedRemoteSessions = {
+    getMapping: async (id: string) => mappedSessions.get(id),
+    getDetail: async () => undefined,
+  };
+  /** Register a session on project-1's machine; returns its instruction target. */
+  function mapSession(id: string) {
+    mappedSessions.set(id, { id, projectId: "project-1", remoteServerId: srv, remoteSessionId: `worker-${id}`, branch: "dev" });
+    return { remoteServerId: srv, remoteSessionId: `worker-${id}` };
+  }
+
   async function correlate(
     threadId: string, operationId: string,
     kind: "agent_session_create" | "schedule_run",
@@ -82,7 +95,7 @@ describe("ProjectChatManager", () => {
         version: 1, kind, operationId, status: "running",
         ...(kind === "agent_session_create" ? { initialInstructionDelivery: "confirmed" } : {}),
         ...(kind === "agent_session_create" ? {
-          workspaceId: JSON.stringify(["local", "dev"]), target: "local", branch: "dev",
+          workspaceId: JSON.stringify([srv, "dev"]), target: srv, branch: "dev",
         } : {}),
         ...(kind === "schedule_run" ? { contextConfirmed: true } : {}),
         ...details,
@@ -97,6 +110,10 @@ describe("ProjectChatManager", () => {
     storage = await createSqliteStorage(dbPath);
     await storage.projects.create({ id: "project-1", name: "One", path: "/tmp/one" }, "user-1");
     await storage.projects.create({ id: "project-2", name: "Two", path: "/tmp/two" }, "user-1");
+    // project-1's machine: the hub runs no project itself.
+    srv = (await storage.remoteServers.create({ name: "machine" }, "user-1")).id;
+    await storage.projectRemotes.add({ project_id: "project-1", remote_server_id: srv, remote_path: "/repo" });
+    mappedSessions.clear();
   });
 
   afterEach(async () => {
@@ -882,7 +899,7 @@ describe("ProjectChatManager", () => {
     });
     const sessionPayload = (operationId: string, sessionId: string) => ({
       version: 1 as const, kind: "agent_session_create" as const, operationId, status: "pending" as const,
-      sessionId, workspaceId: JSON.stringify(["local", "dev"]), target: "local", branch: "dev",
+      sessionId, workspaceId: JSON.stringify([srv, "dev"]), target: srv, branch: "dev",
       instruction: "Implement", permissionMode: "edit", agentType: "claude-code", model: null,
       initialInstructionDelivery: "pending" as const,
     });
@@ -901,7 +918,7 @@ describe("ProjectChatManager", () => {
     await storage.projectChatOperations.create({
       id: "pending-send", thread_id: "thread-1", project_id: "project-1", user_id: "user-1",
       kind: "agent_instruction", status: "running", entity_type: "agent_session", entity_id: "already-created",
-      idempotency_key: "send-key", payload: { version: 1, kind: "agent_instruction", operationId: "pending-send", status: "running", sessionId: "already-created", instruction: "Continue", target: "local", delivery: "pending" }, error: null,
+      idempotency_key: "send-key", payload: { version: 1, kind: "agent_instruction", operationId: "pending-send", status: "running", sessionId: "already-created", instruction: "Continue", target: mapSession("already-created"), delivery: "pending" }, error: null,
     });
     const createAgentSession = vi.fn(async ({ sessionId }) => {
       if (!(await storage.agentSessions.getById(sessionId))) {
@@ -917,7 +934,7 @@ describe("ProjectChatManager", () => {
     const manager = new ProjectChatManager(storage, reply("unused"), {
       eventBus: new EventBus(),
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => false },
+        agentSessionManager: { loadMessages: async () => [], getSessionProcessAlive: () => false }, remoteSessions: mappedRemoteSessions,
         mutationServices: { createAgentSession, sendAgentInstruction, runScheduleNow },
       },
     });
@@ -942,15 +959,55 @@ describe("ProjectChatManager", () => {
         "agent_session:new-session",
         "schedule:schedule-1",
         "schedule_run:run-1",
-        `workspace:${JSON.stringify(["local", "dev"])}`,
+        `workspace:${JSON.stringify([srv, "dev"])}`,
       ].sort());
+    await manager.shutdown();
+  });
+
+  it("fails legacy hub-local operations instead of delivering them: the hub runs no session itself", async () => {
+    await createThread("thread-legacy");
+    await storage.agentSessions.create({ id: "hub-session", project_id: "project-1", branch: "dev" });
+    await storage.projectChatOperations.create({
+      id: "legacy-create", thread_id: "thread-legacy", project_id: "project-1", user_id: "user-1",
+      kind: "agent_session_create", status: "pending", entity_type: "agent_session", entity_id: "legacy-session",
+      idempotency_key: "legacy-create-key", payload: {
+        version: 1, kind: "agent_session_create", operationId: "legacy-create", status: "pending",
+        sessionId: "legacy-session", workspaceId: JSON.stringify(["local", "dev"]), target: "local", branch: "dev",
+        instruction: "Implement", permissionMode: "edit", agentType: "claude-code", model: null,
+        initialInstructionDelivery: "pending",
+      }, error: null,
+    });
+    await storage.projectChatOperations.create({
+      id: "legacy-send", thread_id: "thread-legacy", project_id: "project-1", user_id: "user-1",
+      kind: "agent_instruction", status: "running", entity_type: "agent_session", entity_id: "hub-session",
+      idempotency_key: "legacy-send-key", payload: {
+        version: 1, kind: "agent_instruction", operationId: "legacy-send", status: "running",
+        sessionId: "hub-session", instruction: "Continue", target: "local", delivery: "pending",
+      }, error: null,
+    });
+    const createAgentSession = vi.fn(async ({ sessionId }) => ({ sessionId }));
+    const sendAgentInstruction = vi.fn(async () => true);
+    const manager = new ProjectChatManager(storage, reply("unused"), {
+      eventBus: new EventBus(),
+      toolDependencies: {
+        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true }, remoteSessions: mappedRemoteSessions,
+        mutationServices: { createAgentSession, sendAgentInstruction, runScheduleNow: async (_id, runId) => ({ runId, skipped: false }) },
+      },
+    });
+    await manager.ready();
+    expect(createAgentSession).not.toHaveBeenCalled();
+    expect(sendAgentInstruction).not.toHaveBeenCalled();
+    expect(await storage.projectChatOperations.getById("legacy-create", "thread-legacy", "project-1", "user-1"))
+      .toMatchObject({ status: "failed", error: expect.stringMatching(/no longer authorized/) });
+    expect(await storage.projectChatOperations.getById("legacy-send", "thread-legacy", "project-1", "user-1"))
+      .toMatchObject({ status: "failed", error: expect.stringMatching(/no longer authorized/) });
     await manager.shutdown();
   });
 
   it("resolves an offered workspace through the durable tool protocol and publishes its live operation and Context", async () => {
     await createThread("selection-thread");
-    const workspaceId = JSON.stringify(["local", "dev"]);
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    const workspaceId = JSON.stringify([srv, "dev"]);
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "dev" }], sessions: [],
     });
     await storage.projectChatOperations.create({
@@ -960,14 +1017,14 @@ describe("ProjectChatManager", () => {
         version: 1, kind: "agent_session_create", operationId: "selection-op", status: "pending",
         phase: "workspace_selection", requestId: "selection-op", sessionId: "seed-1", workerSessionId: "seed-1",
         instruction: "Implement cards", permissionMode: "edit", agentType: "claude-code", model: null,
-        initialInstructionDelivery: "pending", candidates: [{ id: workspaceId, target: "local", branch: "dev" }],
+        initialInstructionDelivery: "pending", candidates: [{ id: workspaceId, target: srv, branch: "dev" }],
       }, error: null,
     });
     await storage.projectChatOperations.announce({
       id: "selection-op", thread_id: "selection-thread", project_id: "project-1", user_id: "user-1",
       message: { id: "operation:selection-op:workspace_selection", content: JSON.stringify({
         version: 1, kind: "workspace_selection", operationId: "selection-op", status: "pending",
-        requestId: "selection-op", candidates: [{ id: workspaceId, target: "local", branch: "dev" }],
+        requestId: "selection-op", candidates: [{ id: workspaceId, target: srv, branch: "dev" }],
       }) },
     });
     const creationGate = deferred<void>();
@@ -978,7 +1035,7 @@ describe("ProjectChatManager", () => {
     const manager = new ProjectChatManager(storage, reply("unused"), {
       eventBus: new EventBus(),
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true },
+        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true }, remoteSessions: mappedRemoteSessions,
         mutationServices: {
           createAgentSession, sendAgentInstruction: async () => true,
           runScheduleNow: async (_id, runId) => ({ runId, skipped: false }),
@@ -1031,7 +1088,7 @@ describe("ProjectChatManager", () => {
 
     expect(result).toMatchObject({ status: "running", sessionId: expect.any(String) });
     expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({
-      target: "local", branch: "dev", instruction: "Implement cards",
+      target: srv, branch: "dev", instruction: "Implement cards",
     }));
     const liveEntries = frames.flatMap((frame) => {
       const parsed = JSON.parse(frame) as { JsonPatch?: Array<{ value?: { type?: string; content?: unknown } }> };
@@ -1051,7 +1108,7 @@ describe("ProjectChatManager", () => {
       kind: "agent_session_create", status: "running",
     });
     await expect(manager.selectWorkspace(
-      "selection-thread", "user-1", "selection-op", JSON.stringify(["local", "other"]),
+      "selection-thread", "user-1", "selection-op", JSON.stringify([srv, "other"]),
     )).rejects.toBeInstanceOf(ProjectChatWorkspaceSelectionConflictError);
     await manager.shutdown();
   });
@@ -1064,7 +1121,7 @@ describe("ProjectChatManager", () => {
       kind: "agent_instruction", status: "running", entity_type: "agent_session", entity_id: "retry-session",
       idempotency_key: "retry-key", payload: {
         version: 1, kind: "agent_instruction", operationId: "retry-send", status: "running",
-        sessionId: "retry-session", instruction: "Continue", target: "local", delivery: "pending",
+        sessionId: "retry-session", instruction: "Continue", target: mapSession("retry-session"), delivery: "pending",
       }, error: null,
     });
     const sendAgentInstruction = vi.fn()
@@ -1073,7 +1130,7 @@ describe("ProjectChatManager", () => {
     const manager = new ProjectChatManager(storage, reply("unused"), {
       eventBus: new EventBus(), reconciliationIntervalMs: 5,
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true },
+        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true }, remoteSessions: mappedRemoteSessions,
         mutationServices: {
           createAgentSession: async ({ sessionId }) => ({ sessionId }), sendAgentInstruction,
           runScheduleNow: async (_id, runId) => ({ runId, skipped: false }),
@@ -1101,7 +1158,7 @@ describe("ProjectChatManager", () => {
       kind: "agent_instruction", status: "running", entity_type: "agent_session", entity_id: "slow-session",
       idempotency_key: "slow-key", payload: {
         version: 1, kind: "agent_instruction", operationId: "slow-send", status: "running",
-        sessionId: "slow-session", instruction: "Continue", target: "local", delivery: "pending",
+        sessionId: "slow-session", instruction: "Continue", target: mapSession("slow-session"), delivery: "pending",
       }, error: null,
     });
     const first = deferred<boolean>();
@@ -1114,7 +1171,7 @@ describe("ProjectChatManager", () => {
       eventBus: new EventBus(), reconciliationIntervalMs: 5,
       reconciliationOperationTimeoutMs: 10, startupReconciliationDeadlineMs: 20,
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true },
+        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true }, remoteSessions: mappedRemoteSessions,
         mutationServices: {
           createAgentSession: async ({ sessionId }) => ({ sessionId }), sendAgentInstruction,
           runScheduleNow: async (_id, runId) => ({ runId, skipped: false }),
@@ -1149,7 +1206,7 @@ describe("ProjectChatManager", () => {
 
   it("reconciles task create and update crash windows without overwriting later edits", async () => {
     await createThread("thread-task-recovery");
-    await storage.searchCache.applyCatalogSnapshot("project-1", "local", {
+    await storage.searchCache.applyCatalogSnapshot("project-1", srv, {
       workspaces: [{ branch: "dev" }], sessions: [],
     });
     await storage.tasks.create({
@@ -1204,13 +1261,13 @@ describe("ProjectChatManager", () => {
 
   it("does not let a spawn event confirm initial instruction delivery and retries the same local session", async () => {
     await createThread("thread-delivery");
-    const workspaceId = JSON.stringify(["local", "dev"]);
+    const workspaceId = JSON.stringify([srv, "dev"]);
     await storage.projectChatOperations.create({
       id: "delivery-op", thread_id: "thread-delivery", project_id: "project-1", user_id: "user-1",
       kind: "agent_session_create", status: "pending", entity_type: "agent_session", entity_id: "delivery-session",
       idempotency_key: "delivery-key", payload: {
         version: 1, kind: "agent_session_create", operationId: "delivery-op", status: "pending",
-        sessionId: "delivery-session", workspaceId, target: "local", branch: "dev",
+        sessionId: "delivery-session", workspaceId, target: srv, branch: "dev",
         instruction: "Deliver exactly this", permissionMode: "edit", agentType: "claude-code", model: null,
         initialInstructionDelivery: "pending",
       }, error: null,
@@ -1231,7 +1288,7 @@ describe("ProjectChatManager", () => {
     const manager = new ProjectChatManager(storage, reply("unused"), {
       eventBus,
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true },
+        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true }, remoteSessions: mappedRemoteSessions,
         mutationServices: { createAgentSession, sendAgentInstruction: async () => true, runScheduleNow: async (_id, runId) => ({ runId, skipped: false }) },
       },
     });
@@ -1249,7 +1306,7 @@ describe("ProjectChatManager", () => {
     const restarted = new ProjectChatManager(storage, reply("unused"), {
       eventBus: new EventBus(),
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true },
+        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true }, remoteSessions: mappedRemoteSessions,
         mutationServices: { createAgentSession: afterRestart, sendAgentInstruction: async () => true, runScheduleNow: async (_id, runId) => ({ runId, skipped: false }) },
       },
     });
@@ -1296,7 +1353,7 @@ describe("ProjectChatManager", () => {
     const manager = new ProjectChatManager(storage, reply("unused"), {
       eventBus,
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => false }, remoteSessions,
+        agentSessionManager: { loadMessages: async () => [], getSessionProcessAlive: () => false }, remoteSessions,
         mutationServices: { createAgentSession, sendAgentInstruction: async () => true, runScheduleNow: async (_id, runId) => ({ runId, skipped: false }) },
       },
     });
@@ -1316,7 +1373,7 @@ describe("ProjectChatManager", () => {
     const restarted = new ProjectChatManager(storage, reply("unused"), {
       eventBus: new EventBus(),
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => false }, remoteSessions,
+        agentSessionManager: { loadMessages: async () => [], getSessionProcessAlive: () => false }, remoteSessions,
         mutationServices: { createAgentSession: afterRestart, sendAgentInstruction: async () => true, runScheduleNow: async (_id, runId) => ({ runId, skipped: false }) },
       },
     });
@@ -1337,14 +1394,14 @@ describe("ProjectChatManager", () => {
       ...base, id: "context-create", kind: "agent_session_create", status: "pending",
       entity_type: "agent_session", entity_id: "created-context-session", idempotency_key: "context-create-key",
       payload: { version: 1, kind: "agent_session_create", operationId: "context-create", status: "pending",
-        sessionId: "created-context-session", workspaceId: JSON.stringify(["local", "dev"]), target: "local", branch: "dev",
+        sessionId: "created-context-session", workspaceId: JSON.stringify([srv, "dev"]), target: srv, branch: "dev",
         instruction: "Implement", permissionMode: "edit", agentType: "claude-code", model: null, initialInstructionDelivery: "pending" },
     });
     await storage.projectChatOperations.create({
       ...base, id: "context-send", kind: "agent_instruction", status: "running",
       entity_type: "agent_session", entity_id: "context-session", idempotency_key: "context-send-key",
       payload: { version: 1, kind: "agent_instruction", operationId: "context-send", status: "running",
-        sessionId: "context-session", instruction: "Continue", target: "local", delivery: "pending" },
+        sessionId: "context-session", instruction: "Continue", target: mapSession("context-session"), delivery: "pending" },
     });
     await storage.projectChatOperations.create({
       ...base, id: "context-run", kind: "schedule_run", status: "pending",
@@ -1356,7 +1413,7 @@ describe("ProjectChatManager", () => {
     const manager = new ProjectChatManager(storage, reply("unused"), {
       eventBus: new EventBus(),
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => false },
+        agentSessionManager: { loadMessages: async () => [], getSessionProcessAlive: () => false }, remoteSessions: mappedRemoteSessions,
         mutationServices: {
           createAgentSession: async ({ sessionId }) => {
             await storage.agentSessions.create({ id: sessionId, project_id: "project-1", branch: "dev" });
@@ -1402,7 +1459,7 @@ describe("ProjectChatManager", () => {
     const createAgentSession = vi.fn(async ({ sessionId }) => ({ sessionId }));
     const manager = new ProjectChatManager(storage, reply("unused"), {
       eventBus: new EventBus(), toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => false },
+        agentSessionManager: { loadMessages: async () => [], getSessionProcessAlive: () => false }, remoteSessions: mappedRemoteSessions,
         mutationServices: { createAgentSession, sendAgentInstruction: async () => true, runScheduleNow: async (_id, runId) => ({ runId, skipped: false }) },
       },
     });
@@ -1436,7 +1493,7 @@ describe("ProjectChatManager", () => {
     });
     const manager = new ProjectChatManager(storage, reply("unused"), {
       eventBus, toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => false },
+        agentSessionManager: { loadMessages: async () => [], getSessionProcessAlive: () => false }, remoteSessions: mappedRemoteSessions,
         mutationServices: { createAgentSession: async ({ sessionId }) => ({ sessionId }), sendAgentInstruction: async () => true, runScheduleNow },
       },
     });
@@ -1465,7 +1522,7 @@ describe("ProjectChatManager", () => {
     const payload = {
       version: 1 as const, kind: "agent_session_create" as const, operationId: "running-confirm-op",
       status: "pending" as const, sessionId: "running-confirm-session",
-      workspaceId: JSON.stringify(["local", "dev"]), target: "local", branch: "dev",
+      workspaceId: JSON.stringify([srv, "dev"]), target: srv, branch: "dev",
       instruction: "Deliver", permissionMode: "edit", agentType: "claude-code", model: null,
       initialInstructionDelivery: "pending" as const,
     };
@@ -1481,7 +1538,7 @@ describe("ProjectChatManager", () => {
     });
     const createAgentSession = vi.fn(async ({ sessionId }) => ({ sessionId }));
     const dependencies = {
-      agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true },
+      agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => true }, remoteSessions: mappedRemoteSessions,
       mutationServices: { createAgentSession, sendAgentInstruction: async () => true,
         runScheduleNow: async (_id: string, runId: string) => ({ runId, skipped: false } as const) },
     };
@@ -1735,7 +1792,7 @@ describe("ProjectChatManager", () => {
     };
     const manager = new ProjectChatManager(storage, runner, {
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => false },
+        agentSessionManager: { loadMessages: async () => [], getSessionProcessAlive: () => false }, remoteSessions: mappedRemoteSessions,
         mutationServices: {
           createAgentSession: async ({ sessionId }) => ({ sessionId }),
           sendAgentInstruction: async () => true,
@@ -1929,7 +1986,7 @@ describe("ProjectChatManager", () => {
     }, {
       eventBus: new EventBus(),
       toolDependencies: {
-        agentSessionManager: { getMessages: () => [], getSessionProcessAlive: () => false },
+        agentSessionManager: { loadMessages: async () => [], getSessionProcessAlive: () => false }, remoteSessions: mappedRemoteSessions,
         mutationServices: {
           createAgentSession: async ({ sessionId }) => ({ sessionId }),
           sendAgentInstruction: async () => true,

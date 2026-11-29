@@ -8,7 +8,6 @@ import { ChatSessionManager } from "../chat-session-manager.js";
 import { ProjectChatManager } from "../project-chat-manager.js";
 import { createRemoteProjectSessionReader } from "../project-chat-tools.js";
 import { WorkflowEngine, type AgentOps } from "../workflow-engine.js";
-import { deliverInstruction, serializeSessionMutation } from "../instruction-delivery.js";
 import { publishRemoteLoopSessions } from "../remote-loop-sessions.js";
 import { EventBus } from "../event-bus.js";
 import { ProxyManager } from "../utils/proxy-manager.js";
@@ -148,7 +147,7 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
   // frontend log-proxy subscription (see RemoteExecutorMonitor). Shared across
   // all remoteExecutorMap.set sites (panel start, boot recovery, chat).
   const remoteExecutorMonitor = new RemoteExecutorMonitor(reverseConnectManager, eventBus, opts.storage, remoteExecutorMap);
-  const scheduler = new SchedulerService(opts.storage, processManager, {
+  const scheduler = new SchedulerService(opts.storage, {
     reverseConnectManager,
     remoteExecutorMap,
     remoteExecutorMonitor,
@@ -189,25 +188,6 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
         // same call later, so there is no create-then-send compensation here.
         createAgentSession: async (input) => {
           const owner = { kind: "project_chat_operation", id: input.idempotencyKey } as const;
-          if (input.target === "local") {
-            const project = await opts.storage.projects.getById(input.projectId, input.userId);
-            if (!project?.path) throw new Error("Project has no local path");
-            const existing = await opts.storage.agentSessions.getById(input.workerSessionId);
-            if (existing && existing.project_id !== input.projectId) {
-              throw new Error("Session identity is already in use");
-            }
-            const started = await agentSessionLifecycle.start({
-              operationId: input.idempotencyKey,
-              sessionId: input.workerSessionId,
-              projectId: input.projectId, branch: input.branch,
-              permissionMode: input.permissionMode, agentType: input.agentType, model: input.model,
-              purpose: "project_chat", owner,
-              instruction: input.instruction, userId: input.userId,
-            });
-            assertProjectChatStarted(started);
-            return { sessionId: input.sessionId };
-          }
-
           const association = await opts.storage.projectRemotes.getByProjectAndServer(
             input.projectId, input.target,
           );
@@ -223,25 +203,6 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
           return { sessionId: input.sessionId };
         },
         sendAgentInstruction: async (input) => {
-          if (input.target === "local") {
-            const project = await opts.storage.projects.getById(input.projectId, input.userId);
-            if (!project?.path) return false;
-            const projectPath = project.path;
-            // Same keyed ledger and per-session mutex as the /message route, so
-            // a retried project-chat operation replays instead of re-sending.
-            // Anything short of delivered/replayed is reported as not-sent; the
-            // caller already treats an attempted-but-unconfirmed send as pending.
-            return serializeSessionMutation(input.sessionId, async () => {
-              const result = await deliverInstruction({
-                storage: opts.storage, sessionId: input.sessionId,
-                idempotencyKey: input.idempotencyKey, rawContent: input.instruction,
-                deliver: () => agentSessionManager.sendUserMessage(
-                  input.sessionId, input.instruction, projectPath, input.userId,
-                ),
-              });
-              return result === "delivered" || result === "replayed";
-            });
-          }
           const activityAt = Date.now();
           const result = await proxyToRemoteAuto(
             input.target.remoteServerId, "POST",
