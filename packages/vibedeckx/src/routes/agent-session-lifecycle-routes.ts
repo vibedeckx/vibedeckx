@@ -18,6 +18,7 @@
  * Every response is `{ kind, lifecycle, ... }` with the status from
  * `lifecycleHttpStatus`; there is no separate lifecycle GET (§9.1).
  */
+import { resolveProjectAgentMachine } from "../utils/project-machine.js";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { findWorkspaceMissingOnRemote, workspaceMissingOnRemoteBody } from "../workspace-presence.js";
 import fp from "fastify-plugin";
@@ -269,19 +270,14 @@ const routes: FastifyPluginAsync<LifecycleRoutesOptions> = async (fastify, opts)
       reply.code(404).send({ error: "Project not found" });
       return null;
     }
-    if (project.agent_mode !== "local") {
-      const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, project.agent_mode);
-      if (!remoteConfig?.remote_path) {
-        reply.code(400).send({ error: `Remote server configuration not found for agent_mode="${project.agent_mode}"` });
-        return null;
-      }
-      return { userId, project, remote: { serverId: project.agent_mode, path: remoteConfig.remote_path } };
-    }
-    if (!project.path) {
-      reply.code(400).send({ error: "Project has no local path" });
+    // Every project runs on a machine; the hub prepares nothing itself.
+    const agentMode = await resolveProjectAgentMachine(fastify.storage, project, { persist: true });
+    const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, agentMode);
+    if (!remoteConfig?.remote_path) {
+      reply.code(400).send({ error: `Remote server configuration not found for agent_mode="${agentMode}"` });
       return null;
     }
-    return { userId, project, remote: null };
+    return { userId, project, remote: { serverId: agentMode, path: remoteConfig.remote_path } };
   }
 
   fastify.post<{ Params: { projectId: string }; Body: PrepareBody }>("/api/projects/:projectId/agent-sessions/prepare", async (req, reply) => {
@@ -292,7 +288,7 @@ const routes: FastifyPluginAsync<LifecycleRoutesOptions> = async (fastify, opts)
     if (!purpose) return reply.code(400).send({ error: "Invalid purpose" });
     const agentType = resolveAgentType(req.body.agentType);
     if (agentType === null) return reply.code(400).send({ error: invalidAgentTypeMessage() });
-    const grants = await checkGrants(req.body.grantedRemoteIds, ctx.userId, ctx.remote?.serverId ?? null);
+    const grants = await checkGrants(req.body.grantedRemoteIds, ctx.userId, ctx.remote.serverId);
     if (!grants.ok) return reply.code(400).send({ error: grants.error });
     const common = {
       operationId: req.body.operationId,
@@ -302,22 +298,13 @@ const routes: FastifyPluginAsync<LifecycleRoutesOptions> = async (fastify, opts)
       model: modelOf(req.body.model),
       purpose,
     };
-    if (ctx.remote) {
-      const missing = await findWorkspaceMissingOnRemote(fastify.storage, {
-        projectId: ctx.project.id, remoteServerId: ctx.remote.serverId, branch: common.branch,
-      });
-      if (missing) return reply.code(409).send(workspaceMissingOnRemoteBody(missing));
-      const result = await remote().prepare({
-        ...common, projectId: ctx.project.id, remoteServerId: ctx.remote.serverId, remotePath: ctx.remote.path,
-        userId: ctx.userId, grantedRemoteIds: grants.ids,
-      });
-      return send(reply, result);
-    }
-    const result = await fastify.agentSessionLifecycle.prepare({
-      ...common,
-      sessionId: typeof req.body.sessionId === "string" ? req.body.sessionId : undefined,
-      projectId: ctx.project.id,
-      grants: grants.ids && { userId: ctx.userId, remoteServerIds: grants.ids },
+    const missing = await findWorkspaceMissingOnRemote(fastify.storage, {
+      projectId: ctx.project.id, remoteServerId: ctx.remote.serverId, branch: common.branch,
+    });
+    if (missing) return reply.code(409).send(workspaceMissingOnRemoteBody(missing));
+    const result = await remote().prepare({
+      ...common, projectId: ctx.project.id, remoteServerId: ctx.remote.serverId, remotePath: ctx.remote.path,
+      userId: ctx.userId, grantedRemoteIds: grants.ids,
     });
     return send(reply, result);
   });
@@ -330,7 +317,7 @@ const routes: FastifyPluginAsync<LifecycleRoutesOptions> = async (fastify, opts)
     if (req.body.purpose !== undefined && req.body.purpose !== "interactive") return reply.code(400).send({ error: "Invalid purpose" });
     const agentType = resolveAgentType(req.body.agentType);
     if (agentType === null) return reply.code(400).send({ error: invalidAgentTypeMessage() });
-    const grants = await checkGrants(req.body.grantedRemoteIds, ctx.userId, ctx.remote?.serverId ?? null);
+    const grants = await checkGrants(req.body.grantedRemoteIds, ctx.userId, ctx.remote.serverId);
     if (!grants.ok) return reply.code(400).send({ error: grants.error });
     const common = {
       operationId: req.body.operationId,
@@ -343,25 +330,14 @@ const routes: FastifyPluginAsync<LifecycleRoutesOptions> = async (fastify, opts)
       userId: ctx.userId,
     };
     const fallback = { permissionMode: common.permissionMode, agentType: common.agentType, model: common.model };
-    if (ctx.remote) {
-      const missing = await findWorkspaceMissingOnRemote(fastify.storage, {
-        projectId: ctx.project.id, remoteServerId: ctx.remote.serverId, branch: common.branch,
-      });
-      if (missing) return reply.code(409).send(workspaceMissingOnRemoteBody(missing));
-      const result = await remote().start({
-        ...common, purpose: "interactive", projectId: ctx.project.id,
-        remoteServerId: ctx.remote.serverId, remotePath: ctx.remote.path,
-        grantedRemoteIds: grants.ids,
-      });
-      return send(reply, result, fallback);
-    }
-    const sessionId = typeof req.body.sessionId === "string" ? req.body.sessionId : undefined;
-    const crossRemoteMcp = sessionId
-      ? await mintCrossRemoteMcpConfig({ storage: fastify.storage }, { userId: ctx.userId, sessionId, sourceRemoteServerId: null })
-      : undefined;
-    const result = await fastify.agentSessionLifecycle.start({
-      ...common, purpose: "interactive", sessionId, projectId: ctx.project.id, crossRemoteMcp,
-      grants: grants.ids && { userId: ctx.userId, remoteServerIds: grants.ids },
+    const missing = await findWorkspaceMissingOnRemote(fastify.storage, {
+      projectId: ctx.project.id, remoteServerId: ctx.remote.serverId, branch: common.branch,
+    });
+    if (missing) return reply.code(409).send(workspaceMissingOnRemoteBody(missing));
+    const result = await remote().start({
+      ...common, purpose: "interactive", projectId: ctx.project.id,
+      remoteServerId: ctx.remote.serverId, remotePath: ctx.remote.path,
+      grantedRemoteIds: grants.ids,
     });
     return send(reply, result, fallback);
   });

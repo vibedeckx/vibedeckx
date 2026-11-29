@@ -75,24 +75,21 @@ describe("alive agent-session routes", () => {
   });
 
   it("answers the whole project from the manager without reading any branch history", async () => {
+    // The machine's side: the worker the hub asks for this listing.
     let listByBranch: ReturnType<typeof vi.fn>;
     let countEntries: ReturnType<typeof vi.fn>;
-    ({ app, listByBranch, countEntries } = makeApp());
+    let listAliveSessions: ReturnType<typeof vi.fn>;
+    ({ app, listByBranch, countEntries, listAliveSessions } = makeApp());
     await app.register(agentSessionRoutes);
 
-    const res = await app.inject({ method: "GET", url: "/api/projects/p1/agent-sessions/alive" });
+    const res = await app.inject({ method: "GET", url: "/api/path/agent-sessions/alive?path=/worker/p1" });
 
     expect(res.statusCode).toBe(200);
-    // Exactly the four display fields — the project-scoped contract stays
-    // narrower than the internal worker→hub row, and carries no timestamp:
-    // the manager hands rows over most-recently-active first.
-    expect(res.json()).toEqual({
-      complete: true,
-      sessions: [
-        { id: "s-root", branch: null, title: "Root work", status: "stopped" },
-        { id: "s-dev", branch: "dev", title: null, status: "running" },
-      ],
-    });
+    // The manager hands rows over most-recently-active first.
+    expect(res.json().complete).toBe(true);
+    expect(res.json().sessions.map((s: { id: string }) => s.id)).toEqual(["s-root", "s-dev"]);
+    // Both identities a session there may carry.
+    expect(listAliveSessions).toHaveBeenCalledWith(["path:/worker/p1", "p1"]);
     // The point of the route: the per-branch listing scans every session of
     // every branch (plus a full entry-count pass) to find the same rows.
     expect(listByBranch).not.toHaveBeenCalled();

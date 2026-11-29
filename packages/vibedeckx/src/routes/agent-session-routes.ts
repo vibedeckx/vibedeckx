@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { getAuth } from "@clerk/fastify";
 import fp from "fastify-plugin";
+import { resolveProjectAgentMachine } from "../utils/project-machine.js";
 import { DEFAULT_AGENT_TYPE, invalidAgentTypeMessage, isAgentType, resolveAgentType } from "../agent-types.js";
 import type { AgentMessage, AgentType, ContentPart } from "../agent-types.js";
 import { ConversationPatch } from "../conversation-patch.js";
@@ -423,8 +424,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
     return reply.code(200).send(await listMachineModels(getProvider(req.params.type), { refresh: req.query.refresh === "1" }));
   });
 
-  // The model list for one execution target: this hub machine ("local") or a
-  // worker over the tunnel. Never fails: an old worker (404), an offline one,
+  // The model list for one execution target: a worker over the tunnel. Never fails: an old worker (404), an offline one,
   // or a CLI error all degrade to the static suggestions, which is what the
   // picker showed before.
   //
@@ -433,7 +433,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
   /** A worker answer without `expiresInMs` (malformed) is re-asked for after this long. */
   const MISSING_EXPIRY_MS = 60 * 60 * 1000;
   async function modelsForTarget(target: string, type: AgentType, refresh: boolean): Promise<MachineModelList> {
-    if (target === "local") return listMachineModels(getProvider(type), { refresh });
     const query = refresh ? "?refresh=1" : "";
     const result = await proxyAuto(target, "GET", `/api/agent-providers/${encodeURIComponent(type)}/models${query}`);
     const data = result.data as Partial<MachineModelList> | undefined;
@@ -464,7 +463,8 @@ const routes: FastifyPluginAsync = async (fastify) => {
       if (!project) {
         return reply.code(404).send({ error: "Project not found" });
       }
-      return reply.code(200).send(await modelsForTarget(project.agent_mode, type, req.query.refresh === "1"));
+      const machine = await resolveProjectAgentMachine(fastify.storage, project);
+      return reply.code(200).send(await modelsForTarget(machine, type, req.query.refresh === "1"));
     },
   );
 
@@ -492,7 +492,9 @@ const routes: FastifyPluginAsync = async (fastify) => {
       if (!row || !(await fastify.storage.projects.getById(row.project_id, userId))) {
         return reply.code(404).send({ error: "Session not found" });
       }
-      return reply.code(200).send(await modelsForTarget("local", type, req.query.refresh === "1"));
+      // A session the hub ran itself, from before it stopped running projects:
+      // it has no machine to ask.
+      return reply.code(200).send(suggestedModelList(type));
     },
   );
 
@@ -840,119 +842,73 @@ const routes: FastifyPluginAsync = async (fastify) => {
         return reply.code(404).send({ error: "Project not found" });
       }
 
-      const useRemoteAgent = project.agent_mode !== "local";
-
-      if (useRemoteAgent) {
-        const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, project.agent_mode);
-        if (!remoteConfig) {
-          // Remote misconfigured — return empty so the dropdown just shows nothing rather than 4xx.
-          return reply.code(200).send({ sessions: [] });
-        }
-        const params = new URLSearchParams();
-        params.set("path", remoteConfig.remote_path);
-        // Always forward branch (empty for main) so the remote stays on its
-        // branch-filtered query path instead of listing every branch's sessions.
-        params.set("branch", typeof req.query.branch === "string" ? req.query.branch : "");
-        const result = await proxyAuto(
-          project.agent_mode,
-          "GET",
-          `/api/path/agent-sessions?${params.toString()}`
-        );
-        if (!result.ok) {
-          console.error("[API] Remote agent-sessions list proxy error:", result.status, result.data);
-          return reply.code(proxyStatus(result)).send(result.data);
-        }
-        const data = result.data as { sessions: Array<{ id: string; status: string; branch?: string | null; entry_count?: number; processAlive?: boolean; [k: string]: unknown }> };
-        const mapped = await Promise.all(data.sessions.map(async (s) => {
-          const localSessionId = `remote-${project.agent_mode}-${project.id}-${s.id}`;
-          // Populate remoteSessionMap + persist so the user can navigate to ANY
-          // session in the dropdown (including ones created on the remote
-          // directly or by a previous local-server lifetime), and the mapping
-          // survives restarts.
-          if (!fastify.remoteSessionMap.has(localSessionId)) {
-            fastify.remoteSessionMap.set(localSessionId, {
-              remoteServerId: project.agent_mode,
-              remoteSessionId: s.id,
-              branch: s.branch ?? null,
-            });
-          }
-          // from_now: listing DISCOVERS existing worker sessions (see
-          // search-routes for the same reasoning). Insert-only, so a session
-          // this front created keeps its from_start policy.
-          await bindRemoteSessionMapping(fastify.storage, {
-            localSessionId, projectId: project.id, remoteServerId: project.agent_mode,
-            remoteSessionId: s.id, branch: s.branch ?? null,
-            remotePath: remoteConfig.remote_path,
-            reportedWorktreePath: typeof s.worktreePath === "string" ? s.worktreePath : null,
-            notificationSyncStart: "from_now",
-          });
-          const mapping = await fastify.storage.remoteSessionMappings.getAuthorizedByLocal(
-            localSessionId, project.id, "session-list",
-          );
-          const registered = mapping?.workspace_checkout_id
-            ? await fastify.storage.workspaceRegistry.getCheckoutById(mapping.workspace_checkout_id)
-            : undefined;
-          return {
-            ...s,
-            id: localSessionId,
-            projectId: registered?.workspace.project_id ?? mapping?.project_id ?? project.id,
-            branch: registered
-              ? (registered.workspace.branch === "" ? null : registered.workspace.branch)
-              : (mapping?.branch ?? null),
-            target: registered?.checkout.target_id ?? mapping?.remote_server_id ?? project.agent_mode,
-            workspaceCheckoutId: mapping?.workspace_checkout_id ?? null,
-            worktreePath: registered?.checkout.worktree_path
-              ?? (typeof s.worktreePath === "string" ? s.worktreePath : null),
-            checkoutDeletedAt: registered?.checkout.deleted_at ?? null,
-            processAlive: s.processAlive ?? false,
-            entry_count: s.entry_count ?? 0,
-          };
-        }));
-        return reply.code(200).send({ sessions: mapped });
-      }
-
-      if (!project.path) {
+      const agentMode = await resolveProjectAgentMachine(fastify.storage, project);
+      const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, agentMode);
+      if (!remoteConfig) {
+        // Remote misconfigured — return empty so the dropdown just shows nothing rather than 4xx.
         return reply.code(200).send({ sessions: [] });
       }
-
-      // Always filter by branch. A missing param means the main/default branch,
-      // which is stored with the empty-string sentinel (""). Falling back to
-      // getByProjectId() here would leak sessions from every branch into the list.
-      const dbSessions = await fastify.storage.agentSessions.listByBranch(
-        req.params.projectId,
-        typeof req.query.branch === "string" ? req.query.branch : "",
-        "session-list",
+      const params = new URLSearchParams();
+      params.set("path", remoteConfig.remote_path);
+      // Always forward branch (empty for main) so the remote stays on its
+      // branch-filtered query path instead of listing every branch's sessions.
+      params.set("branch", typeof req.query.branch === "string" ? req.query.branch : "");
+      const result = await proxyAuto(
+        agentMode,
+        "GET",
+        `/api/path/agent-sessions?${params.toString()}`
       );
-
-      const countMap = new Map(
-        (await fastify.storage.agentSessions.countEntries()).map(r => [r.session_id, r.cnt])
-      );
-      // Hide empty sessions from history — only sessions that actually held a
-      // conversation should appear in the dropdown.
-      const sessions = (await Promise.all(dbSessions
-        .map(async (s) => {
-          const inMemory = fastify.agentSessionManager.getSession(s.id);
-          const status = inMemory?.status ?? (s.status === "running" ? "stopped" : s.status);
-          const registered = s.workspace_checkout_id
-            ? await fastify.storage.workspaceRegistry.getCheckoutById(s.workspace_checkout_id)
-            : undefined;
-          return {
-            ...s,
-            status,
-            projectId: s.project_id,
-            branch: s.branch === "" ? null : s.branch,
-            target: registered?.checkout.target_id ?? "local",
-            workspaceCheckoutId: s.workspace_checkout_id,
-            worktreePath: registered?.checkout.worktree_path,
-            processAlive: fastify.agentSessionManager.getSessionProcessAlive(s.id),
-            entry_count: countMap.get(s.id) ?? 0,
-          };
-        })))
-        .filter(s => shouldShowBranchSessionInList({
-          entryCount: s.entry_count,
-          processAlive: s.processAlive,
-        }));
-      return reply.code(200).send({ sessions });
+      if (!result.ok) {
+        console.error("[API] Remote agent-sessions list proxy error:", result.status, result.data);
+        return reply.code(proxyStatus(result)).send(result.data);
+      }
+      const data = result.data as { sessions: Array<{ id: string; status: string; branch?: string | null; entry_count?: number; processAlive?: boolean; [k: string]: unknown }> };
+      const mapped = await Promise.all(data.sessions.map(async (s) => {
+        const localSessionId = `remote-${agentMode}-${project.id}-${s.id}`;
+        // Populate remoteSessionMap + persist so the user can navigate to ANY
+        // session in the dropdown (including ones created on the remote
+        // directly or by a previous local-server lifetime), and the mapping
+        // survives restarts.
+        if (!fastify.remoteSessionMap.has(localSessionId)) {
+          fastify.remoteSessionMap.set(localSessionId, {
+            remoteServerId: agentMode,
+            remoteSessionId: s.id,
+            branch: s.branch ?? null,
+          });
+        }
+        // from_now: listing DISCOVERS existing worker sessions (see
+        // search-routes for the same reasoning). Insert-only, so a session
+        // this front created keeps its from_start policy.
+        await bindRemoteSessionMapping(fastify.storage, {
+          localSessionId, projectId: project.id, remoteServerId: agentMode,
+          remoteSessionId: s.id, branch: s.branch ?? null,
+          remotePath: remoteConfig.remote_path,
+          reportedWorktreePath: typeof s.worktreePath === "string" ? s.worktreePath : null,
+          notificationSyncStart: "from_now",
+        });
+        const mapping = await fastify.storage.remoteSessionMappings.getAuthorizedByLocal(
+          localSessionId, project.id, "session-list",
+        );
+        const registered = mapping?.workspace_checkout_id
+          ? await fastify.storage.workspaceRegistry.getCheckoutById(mapping.workspace_checkout_id)
+          : undefined;
+        return {
+          ...s,
+          id: localSessionId,
+          projectId: registered?.workspace.project_id ?? mapping?.project_id ?? project.id,
+          branch: registered
+            ? (registered.workspace.branch === "" ? null : registered.workspace.branch)
+            : (mapping?.branch ?? null),
+          target: registered?.checkout.target_id ?? mapping?.remote_server_id ?? agentMode,
+          workspaceCheckoutId: mapping?.workspace_checkout_id ?? null,
+          worktreePath: registered?.checkout.worktree_path
+            ?? (typeof s.worktreePath === "string" ? s.worktreePath : null),
+          checkoutDeletedAt: registered?.checkout.deleted_at ?? null,
+          processAlive: s.processAlive ?? false,
+          entry_count: s.entry_count ?? 0,
+        };
+      }));
+      return reply.code(200).send({ sessions: mapped });
     }
   );
 
@@ -980,17 +936,8 @@ const routes: FastifyPluginAsync = async (fastify) => {
         return reply.code(404).send({ error: "Project not found" });
       }
 
-      if (project.agent_mode === "local") {
-        if (!project.path) {
-          return reply.code(200).send({ sessions: [], complete: true });
-        }
-        const alive = await hydrateAliveSessions(
-          fastify.agentSessionManager.listAliveSessions([project.id]),
-        );
-        return reply.code(200).send({ sessions: alive.map(aliveSessionSummary), complete: true });
-      }
-
-      const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, project.agent_mode);
+      const agentMode = await resolveProjectAgentMachine(fastify.storage, project);
+      const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, agentMode);
       if (!remoteConfig) {
         // Remote misconfigured — no sessions can be alive there, and a fan-out
         // would find nothing either (that path returns [] for the same reason).
@@ -1001,7 +948,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       // must be able to tell an older answer from a newer one.
       const readSeq = fastify.remoteLiveness.nextReadSeq();
       const result = await proxyAuto(
-        project.agent_mode,
+        agentMode,
         "GET",
         `/api/path/agent-sessions/alive?path=${encodeURIComponent(remoteConfig.remote_path)}`
       );
@@ -1021,7 +968,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
         ? data.sessions as Array<{ id: string; branch?: string | null; title?: string | null; status?: string; worktreePath?: string | null }>
         : [];
       const mapped = await Promise.all(rows.map(async (s) => {
-        const localSessionId = `remote-${project.agent_mode}-${project.id}-${s.id}`;
+        const localSessionId = `remote-${agentMode}-${project.id}-${s.id}`;
         const unbound = aliveSessionSummary({
           id: localSessionId,
           branch: s.branch ?? null,
@@ -1033,14 +980,14 @@ const routes: FastifyPluginAsync = async (fastify) => {
         // branch just to render a handful of sidebar rows.
         if (!fastify.remoteSessionMap.has(localSessionId)) {
           fastify.remoteSessionMap.set(localSessionId, {
-            remoteServerId: project.agent_mode,
+            remoteServerId: agentMode,
             remoteSessionId: s.id,
             branch: s.branch ?? null,
           });
         }
         try {
           await bindRemoteSessionMapping(fastify.storage, {
-            localSessionId, projectId: project.id, remoteServerId: project.agent_mode,
+            localSessionId, projectId: project.id, remoteServerId: agentMode,
             remoteSessionId: s.id, branch: s.branch ?? null,
             remotePath: remoteConfig.remote_path,
             reportedWorktreePath: s.worktreePath ?? null,
@@ -1070,7 +1017,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       // which the hub may not hold, so the tracker emits what this read drops.
       // Promise.all preserves order, so `mapped[i]` is `rows[i]`.
       fastify.remoteLiveness.accept(
-        project.id, project.agent_mode, remoteConfig.remote_path,
+        project.id, agentMode, remoteConfig.remote_path,
         rows.map((s, index) => ({
           localSessionId: mapped[index].id,
           remoteSessionId: s.id,
@@ -1097,187 +1044,104 @@ const routes: FastifyPluginAsync = async (fastify) => {
     const { branch, permissionMode, agentType, model, historyTurns } = req.body;
     if (resolveAgentType(agentType) === null) return reply.code(400).send({ error: invalidAgentTypeMessage() });
 
-    let agentMode = project.agent_mode;
-    let useRemoteAgent = agentMode !== 'local';
-
-    // Fallback: legacy "remote" value → resolve to actual remote server ID
-    if (useRemoteAgent && agentMode === 'remote') {
-      const remotes = await fastify.storage.projectRemotes.getByProject(project.id);
-      if (remotes.length > 0) {
-        const fallback = remotes[0];
-        agentMode = fallback.remote_server_id;
-        await fastify.storage.projects.update(project.id, { agent_mode: fallback.remote_server_id });
-        console.log(`[API] Auto-resolved agent_mode from 'remote' to '${fallback.remote_server_id}' (legacy value)`);
-      }
-    }
-
-    // Fallback: if local mode but no local path, try to find a remote to use
-    if (!useRemoteAgent && !project.path) {
-      const remotes = await fastify.storage.projectRemotes.getByProject(project.id);
-      if (remotes.length > 0) {
-        const fallback = remotes[0];
-        useRemoteAgent = true;
-        agentMode = fallback.remote_server_id;
-        // Fix the persisted agent_mode so future requests use the correct mode
-        await fastify.storage.projects.update(project.id, { agent_mode: fallback.remote_server_id });
-        console.log(`[API] Auto-resolved agent_mode from 'local' to '${fallback.remote_server_id}' (no local path)`);
-      }
-    }
-
-    // When remote, resolve connection info from project_remotes table
-    const remoteConfig = useRemoteAgent
-      ? await fastify.storage.projectRemotes.getByProjectAndServer(project.id, agentMode)
-      : undefined;
+    const agentMode = await resolveProjectAgentMachine(fastify.storage, project, { persist: true });
+    const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, agentMode);
 
     console.log(`[API] POST agent-sessions: projectId=${req.params.projectId}, ` +
-      `path=${project.path}, agent_mode=${agentMode}, ` +
-      `useRemoteAgent=${useRemoteAgent}, remoteConfig=${remoteConfig ? `path=${remoteConfig.remote_path}` : 'none'}`);
+      `agent_mode=${agentMode}, remoteConfig=${remoteConfig ? `path=${remoteConfig.remote_path}` : 'none'}`);
 
-    if (useRemoteAgent) {
-      if (!remoteConfig) {
-        return reply.code(400).send({ error: `Remote server configuration not found for agent_mode="${agentMode}"` });
-      }
-
-      try {
-        const result = await proxyAuto(
-          agentMode,
-          "POST",
-          `/api/path/agent-sessions`,
-          { path: remoteConfig.remote_path, branch, permissionMode, agentType, model, historyTurns }
-        );
-
-        console.log(`[API] Remote proxy result: ok=${result.ok}, status=${result.status}, ` +
-          `data=${JSON.stringify(result.data).substring(0, 500)}`);
-
-        if (result.ok) {
-          const remoteData = result.data as {
-            session: { id: string } | null;
-            messages: unknown[];
-            historyWindow?: ReturnType<typeof buildHistoryWindow>;
-          };
-          if (!remoteData.session) {
-            // Remote has no existing session for this branch — pass through.
-            return reply.code(200).send({ session: null, messages: [] });
-          }
-          const localSessionId = `remote-${agentMode}-${project.id}-${remoteData.session.id}`;
-          fastify.remoteSessionMap.set(localSessionId, {
-            remoteServerId: agentMode,
-            remoteSessionId: remoteData.session.id,
-            branch: branch ?? null,
-          });
-          // from_now: this resolves an EXISTING worker session for the branch
-          // (a null session above means there is none) — a discovery, not a
-          // creation.
-          await bindRemoteSessionMapping(fastify.storage, {
-            localSessionId, projectId: project.id, remoteServerId: agentMode,
-            remoteSessionId: remoteData.session.id, branch: branch ?? null,
-            remotePath: remoteConfig.remote_path,
-            reportedWorktreePath: typeof (remoteData.session as Record<string, unknown>).worktreePath === "string"
-              ? (remoteData.session as Record<string, unknown>).worktreePath as string : null,
-            notificationSyncStart: "from_now",
-          });
-
-          // Seed remotePatchCache with REST messages so WS replay has data immediately
-          if (remoteData.messages && remoteData.messages.length > 0) {
-            const cacheEntry = fastify.remotePatchCache.getOrCreate(localSessionId);
-            if (cacheEntry.messages.length === 0) {
-              const seededEntries = remoteData.historyWindow?.entries
-                ?? remoteData.messages.map((message, entryIndex) => ({ entryIndex, message: message as AgentMessage }));
-              for (const { entryIndex, message } of seededEntries) {
-                const patch = ConversationPatch.addEntry(entryIndex, message as AgentMessage);
-                fastify.remotePatchCache.appendMessage(localSessionId, JSON.stringify({ JsonPatch: patch }), true);
-              }
-              // Seeded from a REST read, so the cache is complete from the first
-              // index that read returned — for a bounded window that is the
-              // window's start, NOT 0.
-              fastify.remotePatchCache.declareCoverage(localSessionId, {
-                epoch: remoteData.historyWindow?.historyEpoch ?? null,
-                start: seededEntries[0]?.entryIndex ?? 0,
-              });
-              if (remoteData.historyWindow) {
-                fastify.remotePatchCache.setHistoryEpoch(localSessionId, remoteData.historyWindow.historyEpoch);
-                if (remoteData.historyWindow.lastTurnEndEntryIndex !== null) {
-                  fastify.remotePatchCache.setLastTurnEndEntryIndex(localSessionId, remoteData.historyWindow.lastTurnEndEntryIndex);
-                }
-              }
-              const seededStatus = (remoteData.session as Record<string, unknown>).status;
-              if (seededStatus === "running" || seededStatus === "stopped" || seededStatus === "error") {
-                fastify.remotePatchCache.setSessionStatus(localSessionId, seededStatus);
-              }
-              console.log(`[API] findExisting proxy: seeded cache with ${remoteData.messages.length} msgs for ${localSessionId}`);
-            } else {
-              console.log(`[API] findExisting proxy: cache already has ${cacheEntry.messages.length} msgs for ${localSessionId} (remote returned ${remoteData.messages.length}), skipping seed`);
-            }
-          } else {
-            console.log(`[API] findExisting proxy: remote returned 0 messages for ${localSessionId} — NOT seeding cache. Cache existing size=${fastify.remotePatchCache.getOrCreate(localSessionId).messages.length}`);
-          }
-
-          return reply.code(200).send({
-            session: {
-              ...(await mapRemoteSendBackFields(agentMode, remoteData.session as Record<string, unknown>)),
-              id: localSessionId,
-              projectId: req.params.projectId,
-            },
-            messages: remoteData.messages,
-            ...(remoteData.historyWindow ? { historyWindow: remoteData.historyWindow } : {}),
-          });
-        }
-        return reply.code(proxyStatus(result)).send(result.data);
-      } catch (error) {
-        console.error("[API] Remote agent session proxy error:", error);
-        return reply.code(502).send({ error: `Remote agent error: ${String(error)}` });
-      }
+    if (!remoteConfig) {
+      return reply.code(400).send({ error: `Remote server configuration not found for agent_mode="${agentMode}"` });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    console.log(`[API] Loading LOCAL agent session: projectId=${req.params.projectId}, branch=${branch ?? null}, path=${project.path}`);
 
     try {
-      const sessionId = await fastify.agentSessionManager.findExistingSession(
-        req.params.projectId,
-        branch ?? null,
-        project.path,
-        false,
+      const result = await proxyAuto(
+        agentMode,
+        "POST",
+        `/api/path/agent-sessions`,
+        { path: remoteConfig.remote_path, branch, permissionMode, agentType, model, historyTurns }
       );
 
-      if (!sessionId) {
-        // No existing session — UI shows empty placeholder. Session is created
-        // on first user message via /agent-sessions/new.
-        return reply.code(200).send({ session: null, messages: [] });
-      }
+      console.log(`[API] Remote proxy result: ok=${result.ok}, status=${result.status}, ` +
+        `data=${JSON.stringify(result.data).substring(0, 500)}`);
 
-      const session = fastify.agentSessionManager.getSession(sessionId);
-      const epoch = fastify.agentSessionManager.getHistoryEpoch(sessionId) ?? 0;
-      const rawMessages = await fastify.agentSessionManager.loadRawMessages(sessionId);
-      const messages = rawMessages.filter(Boolean);
-      const historyWindow = historyTurns
-        ? buildHistoryWindow(rawMessages, epoch, { turns: historyTurns })
-        : undefined;
-
-      const effectiveStatus = session?.status || "stopped";
-
-      return reply.code(200).send({
-        session: {
-          id: sessionId,
-          projectId: req.params.projectId,
+      if (result.ok) {
+        const remoteData = result.data as {
+          session: { id: string } | null;
+          messages: unknown[];
+          historyWindow?: ReturnType<typeof buildHistoryWindow>;
+        };
+        if (!remoteData.session) {
+          // Remote has no existing session for this branch — pass through.
+          return reply.code(200).send({ session: null, messages: [] });
+        }
+        const localSessionId = `remote-${agentMode}-${project.id}-${remoteData.session.id}`;
+        fastify.remoteSessionMap.set(localSessionId, {
+          remoteServerId: agentMode,
+          remoteSessionId: remoteData.session.id,
           branch: branch ?? null,
-              status: effectiveStatus,
-              permissionMode: session?.permissionMode || "edit",
-              agentType: session?.agentType || DEFAULT_AGENT_TYPE,
-              model: session?.model ?? null,
-              processAlive: session ? fastify.agentSessionManager.getSessionProcessAlive(sessionId) : false,
-              ...(session ? sendBackFields(session) : {}),
-              ...(await lifecycleWarningFields(sessionId)),
-            },
-        messages: historyWindow ? historyWindow.entries.map((entry) => entry.message) : messages,
-        ...(historyWindow ? { historyWindow } : {}),
-      });
+        });
+        // from_now: this resolves an EXISTING worker session for the branch
+        // (a null session above means there is none) — a discovery, not a
+        // creation.
+        await bindRemoteSessionMapping(fastify.storage, {
+          localSessionId, projectId: project.id, remoteServerId: agentMode,
+          remoteSessionId: remoteData.session.id, branch: branch ?? null,
+          remotePath: remoteConfig.remote_path,
+          reportedWorktreePath: typeof (remoteData.session as Record<string, unknown>).worktreePath === "string"
+            ? (remoteData.session as Record<string, unknown>).worktreePath as string : null,
+          notificationSyncStart: "from_now",
+        });
+
+        // Seed remotePatchCache with REST messages so WS replay has data immediately
+        if (remoteData.messages && remoteData.messages.length > 0) {
+          const cacheEntry = fastify.remotePatchCache.getOrCreate(localSessionId);
+          if (cacheEntry.messages.length === 0) {
+            const seededEntries = remoteData.historyWindow?.entries
+              ?? remoteData.messages.map((message, entryIndex) => ({ entryIndex, message: message as AgentMessage }));
+            for (const { entryIndex, message } of seededEntries) {
+              const patch = ConversationPatch.addEntry(entryIndex, message as AgentMessage);
+              fastify.remotePatchCache.appendMessage(localSessionId, JSON.stringify({ JsonPatch: patch }), true);
+            }
+            // Seeded from a REST read, so the cache is complete from the first
+            // index that read returned — for a bounded window that is the
+            // window's start, NOT 0.
+            fastify.remotePatchCache.declareCoverage(localSessionId, {
+              epoch: remoteData.historyWindow?.historyEpoch ?? null,
+              start: seededEntries[0]?.entryIndex ?? 0,
+            });
+            if (remoteData.historyWindow) {
+              fastify.remotePatchCache.setHistoryEpoch(localSessionId, remoteData.historyWindow.historyEpoch);
+              if (remoteData.historyWindow.lastTurnEndEntryIndex !== null) {
+                fastify.remotePatchCache.setLastTurnEndEntryIndex(localSessionId, remoteData.historyWindow.lastTurnEndEntryIndex);
+              }
+            }
+            const seededStatus = (remoteData.session as Record<string, unknown>).status;
+            if (seededStatus === "running" || seededStatus === "stopped" || seededStatus === "error") {
+              fastify.remotePatchCache.setSessionStatus(localSessionId, seededStatus);
+            }
+            console.log(`[API] findExisting proxy: seeded cache with ${remoteData.messages.length} msgs for ${localSessionId}`);
+          } else {
+            console.log(`[API] findExisting proxy: cache already has ${cacheEntry.messages.length} msgs for ${localSessionId} (remote returned ${remoteData.messages.length}), skipping seed`);
+          }
+        } else {
+          console.log(`[API] findExisting proxy: remote returned 0 messages for ${localSessionId} — NOT seeding cache. Cache existing size=${fastify.remotePatchCache.getOrCreate(localSessionId).messages.length}`);
+        }
+
+        return reply.code(200).send({
+          session: {
+            ...(await mapRemoteSendBackFields(agentMode, remoteData.session as Record<string, unknown>)),
+            id: localSessionId,
+            projectId: req.params.projectId,
+          },
+          messages: remoteData.messages,
+          ...(remoteData.historyWindow ? { historyWindow: remoteData.historyWindow } : {}),
+        });
+      }
+      return reply.code(proxyStatus(result)).send(result.data);
     } catch (error) {
-      console.error("[API] Failed to load agent session:", error);
-      return reply.code(500).send({ error: String(error) });
+      console.error("[API] Remote agent session proxy error:", error);
+      return reply.code(502).send({ error: `Remote agent error: ${String(error)}` });
     }
   });
 
@@ -1299,107 +1163,52 @@ const routes: FastifyPluginAsync = async (fastify) => {
     // Phase 0 (lifecycle design §12): accepted for log correlation only — no
     // replay semantics yet. The UI does not send it today.
     const operationId = typeof req.body.operationId === "string" ? req.body.operationId : undefined;
-    const agentMode = project.agent_mode;
-    const useRemoteAgent = agentMode !== 'local';
+    const agentMode = await resolveProjectAgentMachine(fastify.storage, project, { persist: true });
 
-    if (useRemoteAgent) {
-      const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, agentMode);
-      if (!remoteConfig) {
-        return reply.code(400).send({ error: `Remote server configuration not found for agent_mode="${agentMode}"` });
-      }
-      // The worker will not make a checkout for a session; say so here, with
-      // the machine named, instead of relaying its opaque failure.
-      const missing = await findWorkspaceMissingOnRemote(fastify.storage, {
-        projectId: project.id, remoteServerId: agentMode, branch: branch ?? null,
-      });
-      if (missing) return reply.code(409).send(workspaceMissingOnRemoteBody(missing));
-      try {
-        const created = await createRemoteAgentSession(
-          {
-            remoteSessionMap: fastify.remoteSessionMap,
-            remoteSessionMappings: fastify.storage.remoteSessionMappings,
-            remotePatchCache: fastify.remotePatchCache,
-            agentSessionManager: fastify.agentSessionManager,
-            reverseConnectManager: fastify.reverseConnectManager,
-            storage: fastify.storage,
-          },
-          {
-            projectId: project.id,
-            agentMode,
-            remoteConfig,
-            branch: branch ?? null,
-            permissionMode: permissionMode || "edit",
-            agentType,
-            force: force === true,
-            userId,
-            model,
-            purpose: "interactive",
-            operationId,
-          },
-        );
-        if (created.ok) {
-          return reply.code(200).send({
-            session: { ...created.remoteSession, id: created.localSessionId, projectId: req.params.projectId },
-            messages: created.messages,
-          });
-        }
-        return reply.code(proxyStatus({ status: created.status })).send(created.data);
-      } catch (error) {
-        console.error("[API] Remote agent session proxy error (new):", error);
-        return reply.code(502).send({ error: `Remote agent error: ${String(error)}` });
-      }
+    const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, agentMode);
+    if (!remoteConfig) {
+      return reply.code(400).send({ error: `Remote server configuration not found for agent_mode="${agentMode}"` });
     }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
+    // The worker will not make a checkout for a session; say so here, with
+    // the machine named, instead of relaying its opaque failure.
+    const missing = await findWorkspaceMissingOnRemote(fastify.storage, {
+      projectId: project.id, remoteServerId: agentMode, branch: branch ?? null,
+    });
+    if (missing) return reply.code(409).send(workspaceMissingOnRemoteBody(missing));
     try {
-      const preSessionId = randomUUID();
-      const crossRemoteMcp = await mintCrossRemoteMcpConfig(
-        { storage: fastify.storage },
-        { userId, sessionId: preSessionId, sourceRemoteServerId: null },
-      );
-
-      const sessionId = await fastify.agentSessionManager.createNewSession(
-        req.params.projectId,
-        branch ?? null,
-        project.path,
-        false,
-        permissionMode || "edit",
-        agentType,
-        false,
-        force === true,
-        { sessionId: preSessionId, crossRemoteMcp, model, userId: userId ?? undefined, purpose: "interactive", operationId },
-      );
-      const session = fastify.agentSessionManager.getSession(sessionId);
-      return reply.code(200).send({
-        session: {
-          id: sessionId,
-          projectId: req.params.projectId,
-          branch: branch ?? null,
-          status: session?.status || "running",
-          permissionMode: session?.permissionMode || "edit",
-          agentType: session?.agentType || DEFAULT_AGENT_TYPE,
-          model: session?.model ?? null,
-          processAlive: session ? fastify.agentSessionManager.getSessionProcessAlive(sessionId) : false,
+      const created = await createRemoteAgentSession(
+        {
+          remoteSessionMap: fastify.remoteSessionMap,
+          remoteSessionMappings: fastify.storage.remoteSessionMappings,
+          remotePatchCache: fastify.remotePatchCache,
+          agentSessionManager: fastify.agentSessionManager,
+          reverseConnectManager: fastify.reverseConnectManager,
+          storage: fastify.storage,
         },
-        messages: [],
-      });
-    } catch (error) {
-      if (error instanceof WorkspaceCheckoutUnavailableError) {
-        return reply.code(error.statusCode).send({ errorCode: error.code, error: error.message });
-      }
-      if (error instanceof ResidentProcessLimitError) {
-        return reply.code(409).send({
-          errorCode: error.errorCode,
-          error: error.message,
-          maxResidentAgentProcesses: error.maxResidentAgentProcesses,
-          runningSessions: error.runningSessions,
+        {
+          projectId: project.id,
+          agentMode,
+          remoteConfig,
+          branch: branch ?? null,
+          permissionMode: permissionMode || "edit",
+          agentType,
+          force: force === true,
+          userId,
+          model,
+          purpose: "interactive",
+          operationId,
+        },
+      );
+      if (created.ok) {
+        return reply.code(200).send({
+          session: { ...created.remoteSession, id: created.localSessionId, projectId: req.params.projectId },
+          messages: created.messages,
         });
       }
-      console.error("[API] Failed to create new agent session:", error);
-      return reply.code(500).send({ error: String(error) });
+      return reply.code(proxyStatus({ status: created.status })).send(created.data);
+    } catch (error) {
+      console.error("[API] Remote agent session proxy error (new):", error);
+      return reply.code(502).send({ error: `Remote agent error: ${String(error)}` });
     }
   });
 

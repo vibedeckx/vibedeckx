@@ -31,11 +31,11 @@ function makeApp() {
   const app = Fastify();
   app.decorate("authEnabled", false);
   app.decorate("storage", {
-    // agent_mode: "local" is required so the route takes the local create path
-    // (asserted via the directly-mocked agentSessionManager.createNewSession)
-    // instead of the remote-proxy branch, which needs storage.projectRemotes —
-    // not decorated here since these tests target local creation.
-    projects: { getById: async () => ({ id: "p1", path: "/tmp/p1", agent_mode: "local" }) },
+    // The create tests drive the machine's own route (/api/path/agent-sessions/new),
+    // asserted via the directly-mocked agentSessionManager.createNewSession.
+    // agent_mode "local" is the legacy alias, resolved to the primary machine.
+    projects: { getById: async () => ({ id: "p1", path: null, agent_mode: "local" }) },
+    projectRemotes: { getByProject: async () => [{ remote_server_id: "srv-1", remote_path: "/srv/p1" }] } as never,
     agentSessions: { getById: async () => ({ id: SESSION_ID, project_id: "p1" }) },
   });
   app.decorate("agentSessionManager", {
@@ -147,19 +147,13 @@ describe("agent session model routes", () => {
       expect(res.statusCode).toBe(400);
     });
 
-    it("a local project lists on the hub machine, for every agent type", async () => {
-      vi.spyOn(getProvider("fx"), "listModels").mockResolvedValue(["x/local"]);
-      vi.spyOn(getProvider("claude-code"), "listModels").mockResolvedValue(["opus", "claude-opus-5"]);
-      vi.spyOn(getProvider("codex"), "listModels").mockResolvedValue(["gpt-6.2-sol"]);
+    it("a legacy 'local' project lists on its primary machine", async () => {
+      proxyToRemoteAuto.mockResolvedValueOnce({ ok: true, status: 200, data: { models: ["y/primary"], source: "machine" } } as never);
       ({ app } = makeApp());
       await app.register(agentSessionRoutes);
-      const fx = await app.inject({ method: "GET", url: "/api/projects/p1/agent-providers/fx/models" });
-      expect(fx.json()).toMatchObject({ models: ["x/local"], source: "machine" });
-      const claude = await app.inject({ method: "GET", url: "/api/projects/p1/agent-providers/claude-code/models" });
-      expect(claude.json()).toMatchObject({ models: ["opus", "claude-opus-5"], source: "machine" });
-      const codex = await app.inject({ method: "GET", url: "/api/projects/p1/agent-providers/codex/models" });
-      expect(codex.json()).toMatchObject({ models: ["gpt-6.2-sol"], source: "machine" });
-      expect(proxyToRemoteAuto).not.toHaveBeenCalled();
+      const res = await app.inject({ method: "GET", url: "/api/projects/p1/agent-providers/fx/models" });
+      expect(res.json()).toMatchObject({ models: ["y/primary"], source: "machine" });
+      expect(proxyToRemoteAuto).toHaveBeenCalledWith("srv-1", "GET", "/api/agent-providers/fx/models", undefined, expect.anything());
     });
 
     it("a CLI that cannot list falls back to that agent's suggestions", async () => {
@@ -167,7 +161,7 @@ describe("agent session model routes", () => {
       vi.spyOn(getProvider("claude-code"), "listModels").mockRejectedValue(new Error("claude is not installed"));
       ({ app } = makeApp());
       await app.register(agentSessionRoutes);
-      const claude = await app.inject({ method: "GET", url: "/api/projects/p1/agent-providers/claude-code/models" });
+      const claude = await app.inject({ method: "GET", url: "/api/agent-providers/claude-code/models" });
       expect(claude.json()).toMatchObject({ models: ["opus", "sonnet", "haiku", "fable"], source: "suggestions" });
     });
 
@@ -215,12 +209,11 @@ describe("agent session model routes", () => {
       proxyToRemoteAuto.mockImplementation(async () => ({ ok: true, status: 200, data: { success: true, model: "gpt-5.6-sol" } }));
     });
 
-    it("an existing local session lists on the hub even when the project now targets a worker", async () => {
-      vi.spyOn(getProvider("fx"), "listModels").mockResolvedValue(["x/hub"]);
+    it("a legacy hub-run session answers suggestions: it has no machine to ask", async () => {
       ({ app } = remoteApp());
       await app.register(agentSessionRoutes);
       const res = await app.inject({ method: "GET", url: `/api/agent-sessions/${SESSION_ID}/agent-providers/fx/models` });
-      expect(res.json()).toMatchObject({ models: ["x/hub"], source: "machine" });
+      expect(res.json()).toMatchObject({ source: "suggestions" });
       expect(proxyToRemoteAuto).not.toHaveBeenCalled();
     });
 
@@ -269,8 +262,8 @@ describe("agent session model routes", () => {
 
     const res = await app.inject({
       method: "POST",
-      url: "/api/projects/p1/agent-sessions/new",
-      payload: { branch: null, permissionMode: "edit", agentType: "claude-code", model: "opus" },
+      url: "/api/path/agent-sessions/new",
+      payload: { path: "/tmp/p1", branch: null, permissionMode: "edit", agentType: "claude-code", model: "opus" },
     });
 
     expect(res.statusCode).toBe(200);
@@ -285,8 +278,8 @@ describe("agent session model routes", () => {
 
     const res = await app.inject({
       method: "POST",
-      url: "/api/projects/p1/agent-sessions/new",
-      payload: { branch: null, model: "not-a-real-model" },
+      url: "/api/path/agent-sessions/new",
+      payload: { path: "/tmp/p1", branch: null, model: "not-a-real-model" },
     });
 
     expect(res.statusCode).toBe(200);
@@ -299,8 +292,8 @@ describe("agent session model routes", () => {
 
     const res = await app.inject({
       method: "POST",
-      url: "/api/projects/p1/agent-sessions/new",
-      payload: { branch: null },
+      url: "/api/path/agent-sessions/new",
+      payload: { path: "/tmp/p1", branch: null },
     });
 
     expect(res.json().session.model ?? null).toBeNull();

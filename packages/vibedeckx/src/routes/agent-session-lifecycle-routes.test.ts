@@ -1,3 +1,4 @@
+import type { ProjectRemoteWithServer } from "../storage/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 
@@ -55,8 +56,11 @@ describe("agent session lifecycle routes", () => {
         },
         getByPath: async () => undefined,
         create: async () => { throw new Error("unexpected create"); },
+        update: async () => undefined,
       },
       projectRemotes: {
+        // A legacy "local" agent_mode resolves to the primary machine.
+        getByProject: async () => [{ remote_server_id: "srv", remote_path: "/remote/w" }] as ProjectRemoteWithServer[],
         getByProjectAndServer: async () => ({
           remote_server_id: "srv", server_name: "worker3", remote_path: "/remote/w",
           worktrees_synced_at: opts.remoteListed ? "2026-09-09 00:00:00.000" : null,
@@ -87,14 +91,16 @@ describe("agent session lifecycle routes", () => {
     return { lifecycle, remoteLifecycle };
   }
 
-  it("project prepare/start dispatch locally with server-assigned purpose and map kinds to status", async () => {
-    const { lifecycle } = makeApp();
+  it("project prepare/start validate, assign purpose and map kinds to status — always on the machine", async () => {
+    // agent_mode "local" (legacy): the hub runs nothing itself, it resolves to the primary machine.
+    const { lifecycle, remoteLifecycle } = makeApp();
     const prepared = await app.inject({ method: "POST", url: "/api/projects/p1/agent-sessions/prepare",
       payload: { operationId: "op-1", branch: "dev", agentType: "codex", purpose: "interactive_upload" } });
     expect(prepared.statusCode).toBe(201);
-    expect(prepared.json()).toMatchObject({ kind: "prepared", lifecycle: { sessionId: "s1" } });
-    expect(lifecycle.prepare).toHaveBeenCalledWith(expect.objectContaining({
+    expect(prepared.json()).toMatchObject({ kind: "prepared" });
+    expect(remoteLifecycle.prepare).toHaveBeenCalledWith(expect.objectContaining({
       operationId: "op-1", projectId: "p1", branch: "dev", agentType: "codex", purpose: "interactive_upload", permissionMode: "edit",
+      remoteServerId: "srv", remotePath: "/remote/w",
     }));
 
     const forbidden = await app.inject({ method: "POST", url: "/api/projects/p1/agent-sessions/prepare",
@@ -102,15 +108,13 @@ describe("agent session lifecycle routes", () => {
     expect(forbidden.statusCode).toBe(400);
 
     const started = await app.inject({ method: "POST", url: "/api/projects/p1/agent-sessions/start",
-      payload: { operationId: "op-3", instruction: "hi", sessionId: "pre" } });
-    expect(started.statusCode).toBe(201);
-    // A real session carries the UI summary; the placeholder prepare above did not.
-    expect(started.json().session).toMatchObject({ id: "s1", projectId: "p1", status: "running", processAlive: true });
-    expect(prepared.json().session).toBeUndefined();
-    expect(lifecycle.start).toHaveBeenCalledWith(expect.objectContaining({
-      operationId: "op-3", instruction: "hi", sessionId: "pre", purpose: "interactive", userId: "user-1",
-      crossRemoteMcp: { url: "https://hub/mcp", token: "t" },
+      payload: { operationId: "op-3", instruction: "hi" } });
+    expect(started.statusCode).toBe(202);
+    expect(remoteLifecycle.start).toHaveBeenCalledWith(expect.objectContaining({
+      operationId: "op-3", instruction: "hi", purpose: "interactive", userId: "user-1", remoteServerId: "srv",
     }));
+    expect(lifecycle.prepare).not.toHaveBeenCalled();
+    expect(lifecycle.start).not.toHaveBeenCalled();
 
     expect((await app.inject({ method: "POST", url: "/api/projects/p1/agent-sessions/start", payload: { operationId: "op-4" } })).statusCode).toBe(400);
     expect((await app.inject({ method: "POST", url: "/api/projects/p1/agent-sessions/start", payload: { instruction: "x" } })).statusCode).toBe(400);
