@@ -9,6 +9,9 @@ import { validateCron } from "../scheduler.js";
 import { isProjectSourceSession, resolveSourceSessions, validSourceId } from "./source-sessions.js";
 import "../server-types.js";
 
+/** The hub runs no schedule itself: every schedule targets a machine. */
+const LOCAL_TARGET_ERROR = "This server does not run schedules itself; pick a machine";
+
 const RUN_TYPES: ScheduledTaskRunType[] = ["command", "prompt"];
 const CWD_MODES: ScheduledTaskCwdMode[] = ["branch", "directory"];
 
@@ -135,8 +138,12 @@ const routes: FastifyPluginAsync = async (fastify) => {
       const error = validateResolved(resolved);
       if (error) return reply.code(400).send({ error });
 
-      const target = b.target ?? "local";
-      if (target !== "local" && !(await fastify.storage.projectRemotes.getByProjectAndServer(req.params.projectId, target))) {
+      // Schedules run on a machine; the hub runs nothing itself. Omitted =
+      // the primary machine, as the schedule form preselects.
+      if (b.target === "local") return reply.code(400).send({ error: LOCAL_TARGET_ERROR });
+      const target = b.target ?? (await fastify.storage.projectRemotes.getByProject(req.params.projectId))[0]?.remote_server_id;
+      if (!target) return reply.code(400).send({ error: "This project has no machine to run schedules on" });
+      if (!(await fastify.storage.projectRemotes.getByProjectAndServer(req.params.projectId, target))) {
         return reply.code(400).send({ error: "Unknown remote target" });
       }
 
@@ -251,6 +258,9 @@ const routes: FastifyPluginAsync = async (fastify) => {
       const error = validateResolved(merged);
       if (error) return reply.code(400).send({ error });
 
+      // Moving a schedule onto the hub is refused; a legacy "local" one stays
+      // editable (e.g. to disable it, or to pick a machine).
+      if (b.target === "local") return reply.code(400).send({ error: LOCAL_TARGET_ERROR });
       const nextTarget = b.target !== undefined ? b.target : existing.target;
       if (nextTarget !== "local" && !(await fastify.storage.projectRemotes.getByProjectAndServer(existing.project_id, nextTarget))) {
         return reply.code(400).send({ error: "Unknown remote target" });

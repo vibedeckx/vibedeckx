@@ -70,6 +70,11 @@ describe("schedule create from an agent proposal", () => {
     await storage.projectRemotes.add({
       project_id: "project-1", remote_server_id: remoteServerId, remote_path: "/srv/mine",
     });
+    // Every project runs on a machine: project-2 has one too, so its
+    // rejections below are about the source, not about having nowhere to run.
+    await storage.projectRemotes.add({
+      project_id: "project-2", remote_server_id: remoteServerId, remote_path: "/srv/other",
+    });
     await storage.remoteSessionMappings.upsert(
       REMOTE_SESSION, "project-1", remoteServerId, "worker-side-id", "feature-x",
     );
@@ -116,11 +121,46 @@ describe("schedule create from an agent proposal", () => {
       run_type: "prompt",
       prompt_provider: "codex",
       branch: "feature-x",
-      target: "local",
+      // No target sent: the primary machine, as the form preselects.
+      target: remoteServerId,
       source_session_id: "sess-1",
       source_tool_use_id: "toolu_1",
     });
     expect(reschedule).toHaveBeenCalledWith(schedule.id);
+  });
+
+  it("refuses a schedule the hub would have to run itself, on create and on edit", async () => {
+    const local = await create(body({ target: "local" }));
+    expect(local.statusCode).toBe(400);
+    expect(local.json().error).toMatch(/does not run schedules itself/);
+
+    const created = await create(body({ target: remoteServerId }));
+    expect(created.statusCode).toBe(201);
+    const moved = await app.inject({
+      method: "PUT", url: `/api/schedules/${created.json().schedule.id}`, payload: { target: "local" },
+    });
+    expect(moved.statusCode).toBe(400);
+    expect((await storage.scheduledTasks.getById(created.json().schedule.id))?.target).toBe(remoteServerId);
+  });
+
+  it("refuses a schedule for a project with no machine", async () => {
+    await storage.projects.create({ id: "project-3", name: "Bare", path: null }, "user-1");
+    const res = await create(body({ source: undefined }), "project-3");
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/no machine/);
+    expect(await storage.scheduledTasks.getByProjectId("project-3")).toEqual([]);
+  });
+
+  it("keeps a legacy local schedule editable, e.g. to point it at a machine", async () => {
+    await storage.scheduledTasks.create({
+      id: "legacy", project_id: "project-1", name: "Old", cron_expr: "0 9 * * *", timezone: "UTC",
+      run_type: "command", content: "true", cwd_mode: "branch", target: "local",
+    });
+    const disabled = await app.inject({ method: "PUT", url: "/api/schedules/legacy", payload: { enabled: false } });
+    expect(disabled.statusCode).toBe(200);
+    const moved = await app.inject({ method: "PUT", url: "/api/schedules/legacy", payload: { target: remoteServerId } });
+    expect(moved.statusCode).toBe(200);
+    expect((await storage.scheduledTasks.getById("legacy"))?.target).toBe(remoteServerId);
   });
 
   it("is idempotent: a replayed confirmation returns the first schedule with 200", async () => {
