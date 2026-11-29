@@ -152,7 +152,7 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
     remoteExecutorMap,
     remoteExecutorMonitor,
   });
-  const chatSessionManager = new ChatSessionManager(opts.storage, processManager, agentSessionManager, remoteSessionMap, remoteExecutorMap, remotePatchCache, reverseConnectManager);
+  const chatSessionManager = new ChatSessionManager(opts.storage, agentSessionManager, remoteSessionMap, remoteExecutorMap, remotePatchCache, reverseConnectManager);
   const projectChatRemoteSessions = createRemoteProjectSessionReader({
     storage: opts.storage,
     proxy: (remoteServerId, method, apiPath) => proxyToRemoteAuto(

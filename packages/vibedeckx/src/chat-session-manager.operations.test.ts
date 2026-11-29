@@ -115,7 +115,7 @@ function setup(opts: {
       return { ok: true, status: 200, data: {} };
     };
   }
-  const manager = new ChatSessionManager(storage, processManager, agentSessionManager, remoteSessionMap, new Map(), {} as RemotePatchCache);
+  const manager = new ChatSessionManager(storage, agentSessionManager, remoteSessionMap, new Map(), {} as RemotePatchCache);
   const lifecycleStart = vi.fn(async () => opts.spawn?.(bus));
   manager.setSessionLifecycle({ start: lifecycleStart } as unknown as RemoteSessionLifecycleAdapter);
   manager.setEventBus(bus);

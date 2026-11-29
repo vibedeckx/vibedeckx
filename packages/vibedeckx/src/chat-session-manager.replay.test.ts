@@ -15,7 +15,6 @@ describe("ChatSessionManager.subscribe replay", () => {
   function makeManager() {
     return new ChatSessionManager(
       {} as Storage,
-      {} as ProcessManager,
       { getSessionByBranch: vi.fn(() => null), emitBranchActivityIfChanged: vi.fn() } as unknown as AgentSessionManager,
       new Map(),
       new Map(),

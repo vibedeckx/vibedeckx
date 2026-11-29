@@ -89,6 +89,10 @@ function setup(doStream: MockLanguageModelV3["doStream"], opts: { running?: bool
     },
     remoteExecutorProcesses: {
       getById: vi.fn(async (id: string) => ({ ...(opts.lastRow ?? processRow), id })),
+      // What getExecutorStatus reads: the latest run on a machine.
+      getLastByExecutorId: vi.fn(async () => ({
+        ...(opts.lastRow ?? processRow), local_process_id: "remote-e1-last", remote_server_id: "srv",
+      })),
     },
     remoteServers: { getById: vi.fn(async () => null), getAll: vi.fn(async () => []) },
     projectRemotes: {
@@ -111,7 +115,7 @@ function setup(doStream: MockLanguageModelV3["doStream"], opts: { running?: bool
   } as unknown as ProcessManager;
   const emitBranchActivityIfChanged = vi.fn();
   const manager = new ChatSessionManager(
-    storage, processManager,
+    storage,
     { emitBranchActivityIfChanged, getCurrentBranchActivity: vi.fn(() => "main-running") } as unknown as AgentSessionManager,
     new Map(), remoteExecutorMap, {} as RemotePatchCache,
   );

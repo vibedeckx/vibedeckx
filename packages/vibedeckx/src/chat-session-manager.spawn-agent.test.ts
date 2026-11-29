@@ -64,7 +64,6 @@ describe("commander spawnAgentSession", () => {
       : []);
     const manager = new ChatSessionManager(
       storage,
-      {} as ProcessManager,
       agentSessionManager,
       remoteSessionMap,
       new Map(),

@@ -101,6 +101,21 @@ describe("RemoteExecutorMonitor", () => {
     expect(h.openedPaths).toHaveLength(2);
   });
 
+  it("exposes a run's recent output while it runs and the tail it finished with", async () => {
+    const h = createHarness();
+    expect(h.monitor.getRecentOutput(h.localProcessId)).toBeUndefined();
+
+    h.monitor.watch(h.localProcessId, h.info);
+    h.adapters[0].deliverMessage(JSON.stringify({ type: "pty", data: "\x1B[32mbuilding\x1B[0m\n" }));
+    expect(h.monitor.getRecentOutput(h.localProcessId)).toBe("building\n");
+
+    h.adapters[0].deliverMessage(JSON.stringify({ type: "stdout", data: "done\n" }));
+    h.adapters[0].deliverMessage(JSON.stringify({ type: "finished", exitCode: 0 }));
+    await Promise.resolve();
+    // The channel is gone, but a status read right after the run still sees it.
+    expect(h.monitor.getRecentOutput(h.localProcessId)).toBe("building\ndone\n");
+  });
+
   it("defers a watch created while offline and attaches it when the server comes online", () => {
     const h = createHarness(false);
 

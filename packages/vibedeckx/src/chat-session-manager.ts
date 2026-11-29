@@ -25,7 +25,6 @@ import { ConversationPatch } from "./conversation-patch.js";
 import type { Patch, AgentWsMessage, ChatSessionStatus } from "./conversation-patch.js";
 import type { Executor, Storage } from "./storage/types.js";
 import type { EventBus, GlobalEvent } from "./event-bus.js";
-import type { ProcessManager, LogMessage } from "./process-manager.js";
 import type { AgentSessionManager } from "./agent-session-manager.js";
 import { isLegacyMachineAlias, resolveProjectAgentMachine } from "./utils/project-machine.js";
 import { proxyToRemoteAuto } from "./utils/remote-proxy.js";
@@ -294,15 +293,6 @@ function stripAnsi(text: string): string {
   return text.replace(/[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><~]/g, "");
 }
 
-function extractLogText(logs: LogMessage[], tailLines: number): string {
-  const textLogs = logs
-    .filter((l): l is Exclude<LogMessage, { type: "finished" }> => l.type !== "finished")
-    .map((l) => l.data);
-  const joined = textLogs.join("");
-  const lines = joined.split("\n");
-  return stripAnsi(lines.slice(-tailLines).join("\n"));
-}
-
 /**
  * Parse a timestamp stored in executor_processes to epoch ms. The column holds
  * two formats depending on the write path: ISO-8601 (`new Date().toISOString()`,
@@ -437,7 +427,6 @@ export class ChatSessionManager {
 
   private storage: Storage;
   private eventBus: EventBus | null = null;
-  private processManager: ProcessManager;
   private agentSessionManager: AgentSessionManager;
   private remoteSessionMap: Map<string, RemoteSessionInfo>;
   private remoteExecutorMap: Map<string, RemoteExecutorInfo>;
@@ -449,7 +438,6 @@ export class ChatSessionManager {
 
   constructor(
     storage: Storage,
-    processManager: ProcessManager,
     agentSessionManager: AgentSessionManager,
     remoteSessionMap: Map<string, RemoteSessionInfo>,
     remoteExecutorMap: Map<string, RemoteExecutorInfo>,
@@ -457,7 +445,6 @@ export class ChatSessionManager {
     reverseConnectManager?: ReverseConnectManager,
   ) {
     this.storage = storage;
-    this.processManager = processManager;
     this.agentSessionManager = agentSessionManager;
     this.remoteSessionMap = remoteSessionMap;
     this.remoteExecutorMap = remoteExecutorMap;
@@ -2209,7 +2196,6 @@ export class ChatSessionManager {
 
   private createTools(projectId: string, branch: string | null, sessionId?: string) {
     const storage = this.storage;
-    const processManager = this.processManager;
     // Captured for turn-attribution in getExecutorStatus. createTools runs once
     // per stream, after the turn opened, so this is stable for the turn.
     const turnStartedAt = (sessionId ? this.sessions.get(sessionId)?.turnStartedAt : null) ?? null;
@@ -2564,12 +2550,15 @@ export class ChatSessionManager {
           const now = Date.now();
 
           const results = await Promise.all(executors.map(async (executor) => {
-            // Lifecycle + timestamps come from the persistent row (authoritative,
-            // survives restart, has exit code). Recent output stays in-memory
-            // (logs aren't persisted).
-            const lastRow = await storage.executorProcesses.getLastByExecutorId(executor.id);
-            const liveProcesses = processManager.getProcessesByExecutorId(executor.id);
-            const latestLive = liveProcesses[liveProcesses.length - 1];
+            // Executors run on machines. Lifecycle + timestamps come from the
+            // hub's persistent record of the latest remote run (authoritative,
+            // survives restart, has exit code) — the same source as the
+            // Executor panel. Recent output is what the hub's monitor saw of
+            // that run (logs aren't persisted).
+            const lastRow = await storage.remoteExecutorProcesses.getLastByExecutorId(executor.id);
+            const recentOutput = lastRow
+              ? this.remoteExecutorMonitor?.getRecentOutput(lastRow.local_process_id)
+              : undefined;
 
             if (!lastRow) {
               return {
@@ -2599,14 +2588,15 @@ export class ChatSessionManager {
               lifecycle: executor.lifecycle,
               status: lastRow.status, // 'running' | 'completed' | 'failed' | 'killed'
               exitCode: lastRow.exit_code,
+              target: lastRow.remote_server_id,
               startedAt: lastRow.started_at,
               startedAgo: formatRelativeAge(lastRow.started_at, now),
               startedThisTurn,
               finishedAt: lastRow.finished_at,
               finishedAgo: lastRow.finished_at ? formatRelativeAge(lastRow.finished_at, now) : null,
               finishedThisTurn,
-              recentOutput: latestLive
-                ? extractLogText(latestLive.logs, tailLines)
+              recentOutput: recentOutput
+                ? stripAnsi(recentOutput.split("\n").slice(-tailLines).join("\n"))
                 : "(no buffered output — logs may have expired since the process finished)",
             };
           }));

@@ -71,7 +71,7 @@ describe("Commander task plans", () => {
     const getWorkspaceByProjectBranch = vi.fn();
     const manager = new ChatSessionManager(
       { workspaceRegistry: { getWorkspaceByProjectBranch } } as unknown as Storage,
-      {} as ProcessManager, {} as AgentSessionManager,
+      {} as AgentSessionManager,
       new Map(), new Map(), {} as RemotePatchCache,
     );
     const planState = new ChatPlanState();

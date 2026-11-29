@@ -5,7 +5,6 @@ import type { CommanderOperationLedger } from "../src/commander-operations.js";
 import type { AgentMessage } from "../src/agent-types.js";
 import type { ChatProviderConfig } from "../src/utils/chat-model.js";
 import type { Storage } from "../src/storage/types.js";
-import type { ProcessManager } from "../src/process-manager.js";
 import type { AgentSessionManager } from "../src/agent-session-manager.js";
 import type { RemotePatchCache } from "../src/remote-patch-cache.js";
 
@@ -30,13 +29,14 @@ export function planText(plan: ChatPlanInput): string {
 /** Real manager/prompt/schema/approval. Only external tool execution is simulated. */
 export function createHarness(config: ChatProviderConfig) {
   const storage = {
-    projects: { getById: async () => ({ id: "eval", name: "Eval project", path: "/eval/project" }) },
-    projectRemotes: { getByProject: async () => [] },
+    projects: { getById: async () => ({ id: "eval", name: "Eval project", path: null, agent_mode: "eval-machine" }) },
+    projectRemotes: { getByProject: async () => [{ remote_server_id: "eval-machine", remote_path: "/eval/project", server_name: "eval-machine" }] },
+    remoteServers: { getById: async () => ({ id: "eval-machine", name: "eval-machine" }) },
     rules: { getByWorkspace: async () => [] },
     userSettings: { get: async (_user: string, key: string) => key === "chat_provider" ? JSON.stringify(config) : undefined },
   } as unknown as Storage;
   const manager = new ChatSessionManager(
-    storage, {} as ProcessManager,
+    storage,
     {
       emitBranchActivityIfChanged: () => {},
       getCurrentBranchActivity: () => "main-running",
@@ -87,7 +87,8 @@ export function createHarness(config: ChatProviderConfig) {
           id: operationId, kind: "executor", chatSessionId: id, turnId: manager.getSession(id)!.turn?.id ?? null,
           planId: stepId ? plan?.planId ?? null : null, stepId: stepId ?? null,
           executorId: `sim-${name}`, service, executorName,
-          target: "local", processId,
+          // Executors run on machines; the eval project's is "eval-machine".
+          target: "eval-machine", processId,
         });
         internal.operations.settleStart(operationId, "started");
         if (service) return {

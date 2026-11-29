@@ -50,7 +50,7 @@ function setup(doStream: MockLanguageModelV3["doStream"]) {
   const model = new MockLanguageModelV3({ doStream });
   vi.mocked(resolveChatModel).mockResolvedValue(model);
   const manager = new ChatSessionManager(
-    {} as Storage, {} as ProcessManager,
+    {} as Storage,
     {
       emitBranchActivityIfChanged: vi.fn(),
       getCurrentBranchActivity: vi.fn(() => "main-running"),
