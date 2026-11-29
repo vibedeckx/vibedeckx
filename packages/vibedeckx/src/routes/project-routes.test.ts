@@ -1,0 +1,61 @@
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createSqliteStorage } from "../storage/sqlite.js";
+import type { Storage } from "../storage/types.js";
+import projectRoutes from "./project-routes.js";
+
+// The hub never runs a project itself: a project lives on machines
+// (project_remotes), so no route may give it a hub-local path.
+describe("project routes refuse hub-local paths", () => {
+  let app: FastifyInstance;
+  let storage: Storage;
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(path.join(tmpdir(), "vdx-project-routes-"));
+    storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
+    app = Fastify({ logger: false });
+    app.decorate("authEnabled", false);
+    app.decorate("storage", storage);
+    await app.register(projectRoutes);
+    await app.ready();
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await storage.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("creates a project without a path and refuses one with a path", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/projects", payload: { name: "p" } });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().project.path).toBeNull();
+
+    const local = await app.inject({ method: "POST", url: "/api/projects", payload: { name: "q", path: dir } });
+    expect(local.statusCode).toBe(400);
+    expect((await storage.projects.getAll()).map((p) => p.name)).toEqual(["p"]);
+  });
+
+  it("refuses setting a path but still lets a legacy one be cleared", async () => {
+    await storage.projects.create({ id: "legacy", name: "legacy", path: dir });
+    const remote = await storage.remoteServers.create({ name: "This machine" });
+    await storage.projectRemotes.add({ project_id: "legacy", remote_server_id: remote.id, remote_path: dir });
+
+    const set = await app.inject({ method: "PUT", url: "/api/projects/legacy", payload: { path: "/elsewhere" } });
+    expect(set.statusCode).toBe(400);
+
+    const cleared = await app.inject({ method: "PUT", url: "/api/projects/legacy", payload: { path: null } });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().project.path).toBeNull();
+  });
+
+  it("no longer serves the hub's folder picker or its directory listing", async () => {
+    await storage.projects.create({ id: "p1", name: "p1", path: null });
+    expect((await app.inject({ method: "POST", url: "/api/dialog/select-folder" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/api/projects/p1/files" })).statusCode).toBe(404);
+  });
+});

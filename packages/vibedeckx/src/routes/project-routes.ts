@@ -5,7 +5,6 @@ import { exec } from "child_process";
 import { randomUUID } from "crypto";
 import { readdir, mkdir } from "fs/promises";
 import type { Project } from "../storage/types.js";
-import { selectFolder } from "../dialog.js";
 import { requireAuth } from "../server.js";
 import { resolveUserId } from "../utils/resolve-user-id.js";
 import "../server-types.js";
@@ -35,15 +34,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(404).send({ error: "Project not found" });
     }
     return reply.code(200).send({ project });
-  });
-
-  // 打开目录选择对话框
-  fastify.post("/api/dialog/select-folder", async (req, reply) => {
-    const folderPath = await selectFolder();
-    if (!folderPath) {
-      return reply.code(200).send({ path: null, cancelled: true });
-    }
-    return reply.code(200).send({ path: folderPath, cancelled: false });
   });
 
   // Browse directory - for remote access to list directories
@@ -100,7 +90,8 @@ const routes: FastifyPluginAsync = async (fastify) => {
     }
   });
 
-  // 创建项目 (unified: local, remote, or both)
+  // 创建项目. A project lives on machines (project_remotes); the hub runs
+  // nothing itself, so a local `path` is refused.
   fastify.post<{
     Body: {
       name: string;
@@ -119,22 +110,15 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(400).send({ error: "Project name is required" });
     }
 
-    if (fastify.noLocalProjects && projectPath && projectPath.trim().length > 0) {
+    if (projectPath && projectPath.trim().length > 0) {
       return reply.code(400).send({ error: "Local projects are disabled on this server" });
-    }
-
-    if (projectPath) {
-      const existing = await fastify.storage.projects.getByPath(projectPath);
-      if (existing) {
-        return reply.code(409).send({ error: "Project with this path already exists" });
-      }
     }
 
     const id = randomUUID();
     const project = await fastify.storage.projects.create({
       id,
       name,
-      path: projectPath || null,
+      path: null,
       remote_path: remotePath,
       agent_mode: agentMode,
       executor_mode: executorMode,
@@ -164,9 +148,9 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
     const { name, path: newPath, remotePath, agentMode, executorMode } = req.body;
 
-    // Block setting/adding a local path when local projects are disabled.
-    // Existing local paths are untouched: only guard when the caller sends a new non-empty path.
-    if (fastify.noLocalProjects && newPath !== undefined && newPath !== null && newPath.trim().length > 0) {
+    // Block setting a local path: the hub runs no project itself. Clearing a
+    // legacy one (null) is still allowed.
+    if (newPath !== undefined && newPath !== null && newPath.trim().length > 0) {
       return reply.code(400).send({ error: "Local projects are disabled on this server" });
     }
 
@@ -178,13 +162,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
       const remotes = await fastify.storage.projectRemotes.getByProject(req.params.id);
       if (remotes.length === 0) {
         return reply.code(400).send({ error: "Project must have at least one of local path or remote path" });
-      }
-    }
-
-    if (newPath && newPath !== project.path) {
-      const existing = await fastify.storage.projects.getByPath(newPath);
-      if (existing && existing.id !== req.params.id) {
-        return reply.code(409).send({ error: "Another project already uses this path" });
       }
     }
 
@@ -254,41 +231,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(200).send({ success: result.exitCode === 0, ...result });
     } catch {
       return reply.code(500).send({ error: "Command execution failed" });
-    }
-  });
-
-  // 获取项目目录文件列表
-  fastify.get<{ Params: { id: string } }>("/api/projects/:id/files", async (req, reply) => {
-    const authResult = requireAuth(req, reply);
-    if (authResult === null) return;
-    const userId = resolveUserId(authResult);
-    const project = await fastify.storage.projects.getById(req.params.id, userId);
-    if (!project) {
-      return reply.code(404).send({ error: "Project not found" });
-    }
-
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
-    }
-
-    try {
-      const entries = await readdir(project.path, { withFileTypes: true });
-      const files = entries
-        .filter((entry) => !entry.name.startsWith("."))
-        .map((entry) => ({
-          name: entry.name,
-          type: entry.isDirectory() ? "directory" : "file" as const,
-        }))
-        .sort((a, b) => {
-          if (a.type !== b.type) {
-            return a.type === "directory" ? -1 : 1;
-          }
-          return a.name.localeCompare(b.name);
-        });
-
-      return reply.code(200).send({ files });
-    } catch {
-      return reply.code(500).send({ error: "Failed to read directory" });
     }
   });
 };

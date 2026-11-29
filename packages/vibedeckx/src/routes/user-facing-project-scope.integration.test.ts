@@ -11,6 +11,13 @@ import scheduleRoutes from "./schedule-routes.js";
 import fileRoutes from "./file-routes.js";
 import projectRemoteRoutes from "./project-remote-routes.js";
 import agentSessionRoutes from "./agent-session-routes.js";
+import { loopbackProxy } from "../__fixtures__/loopback-worker.js";
+
+const proxyToRemoteAuto = vi.hoisted(() => vi.fn());
+vi.mock("../utils/remote-proxy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../utils/remote-proxy.js")>()),
+  proxyToRemoteAuto,
+}));
 
 describe("no-auth user-facing project child routes", () => {
   let app: FastifyInstance;
@@ -28,9 +35,12 @@ describe("no-auth user-facing project child routes", () => {
       mkdir(localPath), mkdir(authenticatedPath),
     ]));
     storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
-    await storage.projects.create({
-      id: "local-project", name: "Local", path: localPath,
-    });
+    // The no-auth ("local") user's project, on this machine. The app doubles
+    // as the machine's worker for the project routes that proxy.
+    await storage.projects.create({ id: "local-project", name: "Local", path: null });
+    const machine = await storage.remoteServers.create({ name: "This machine" });
+    await storage.projectRemotes.add({ project_id: "local-project", remote_server_id: machine.id, remote_path: localPath });
+    await storage.projects.update("local-project", { agent_mode: machine.id });
     await storage.projects.create({
       id: "authenticated-project", name: "Private", path: authenticatedPath,
     }, "authenticated-user");
@@ -69,6 +79,8 @@ describe("no-auth user-facing project child routes", () => {
     await app.register(projectRemoteRoutes);
     await app.register(agentSessionRoutes);
     await app.ready();
+    proxyToRemoteAuto.mockReset();
+    proxyToRemoteAuto.mockImplementation(loopbackProxy({ [machine.id]: app }));
   });
 
   afterEach(async () => {

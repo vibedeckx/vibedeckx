@@ -73,7 +73,7 @@ describe("Project Chat local user scope", () => {
     const projectResponse = await app.inject({
       method: "POST",
       url: "/api/projects",
-      payload: { name: "Local project", path: "/tmp/local-project" },
+      payload: { name: "Local project" },
     });
     expect(projectResponse.statusCode).toBe(201);
     const projectId = projectResponse.json().project.id as string;
