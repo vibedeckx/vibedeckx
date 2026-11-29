@@ -441,7 +441,7 @@ export const MainConversation = forwardRef<MainConversationHandle, MainConversat
                   if (taskPlans.current?.plan.planId === original.planId) return null;
                   const saved = taskPlans.history.get(original.planId);
                   if (!saved || saved.firstIndex !== index) return null;
-                  return <div key={index} className="mx-4 my-2"><TaskPlanCard plan={saved.plan} /></div>;
+                  return <div key={index} className="mx-4 my-2"><TaskPlanCard plan={saved.plan} cancelled={taskPlans.cancelled.has(original.planId)} /></div>;
                 }
               }
               return (

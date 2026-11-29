@@ -28,6 +28,28 @@ describe("task plan cards", () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  it("a cancelled plan shows its unfinished steps as not done, not as still running", async () => {
+    const stopped: TaskPlan = { ...plan, waitingOn: "Which suite?", steps: [
+      plan.steps[0],
+      { id: "preview", title: "Start preview", status: "in_progress" },
+      { id: "deploy", title: "Deploy", status: "pending" },
+    ] };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<TaskPlanCard plan={stopped} cancelled />));
+      expect(host.textContent).toContain("Cancelled · 1/3");
+      expect(host.textContent).not.toContain("Waiting for you");
+      expect(host.querySelectorAll(".animate-spin")).toHaveLength(0);
+      expect(host.querySelectorAll('[aria-label="Not done"]')).toHaveLength(2);
+      expect(host.querySelectorAll('[aria-label="Completed"]')).toHaveLength(1);
+
+      await act(async () => root.render(<TaskPlanCard plan={stopped} />));
+      expect(host.querySelectorAll(".animate-spin")).toHaveLength(1);
+      expect(host.textContent).not.toContain("Cancelled");
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("confirms a plan through the existing approval endpoint", async () => {
     const host = document.createElement("div");
     const root = createRoot(host);

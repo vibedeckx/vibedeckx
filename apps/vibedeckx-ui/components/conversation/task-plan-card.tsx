@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Circle, Loader2, XCircle, MinusCircle } from "lucide-react";
+import { CheckCircle2, Circle, CircleSlash, Loader2, XCircle, MinusCircle } from "lucide-react";
 
 export interface TaskPlan {
   planId?: string;
@@ -35,15 +35,20 @@ export function readPlanResult(output: string): TaskPlan | null {
 const icons = { pending: Circle, in_progress: Loader2, completed: CheckCircle2, failed: XCircle, skipped: MinusCircle };
 const labels = { pending: "Pending", in_progress: "In progress", completed: "Completed", failed: "Failed", skipped: "Skipped" };
 
-export function TaskPlanCard({ plan, draft = false }: { plan: TaskPlan; draft?: boolean }) {
+/**
+ * `cancelled`: the user's Stop dropped this plan. Its last snapshot still says
+ * a step is in progress; shown as is, the card would look like it is still
+ * running, so steps it never finished are shown as not done instead.
+ */
+export function TaskPlanCard({ plan, draft = false, cancelled = false }: { plan: TaskPlan; draft?: boolean; cancelled?: boolean }) {
   const done = plan.steps.filter((step) => step.status === "completed" || step.status === "skipped").length;
   return (
     <div className="rounded-lg border bg-muted/20 p-3 space-y-3 text-sm">
       <div className="flex items-start justify-between gap-3">
         <span className="font-medium break-words">{plan.goal}</span>
-        <span className="shrink-0 text-xs text-muted-foreground">{draft ? "Plan draft" : `${done}/${plan.steps.length}`}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">{draft ? "Plan draft" : cancelled ? `Cancelled · ${done}/${plan.steps.length}` : `${done}/${plan.steps.length}`}</span>
       </div>
-      {plan.waitingOn && !draft && (
+      {plan.waitingOn && !draft && !cancelled && (
         <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-300 break-words">
           Waiting for you: {plan.waitingOn}
         </div>
@@ -54,6 +59,18 @@ export function TaskPlanCard({ plan, draft = false }: { plan: TaskPlan; draft?: 
       </div>
       <ol className="space-y-2">
         {plan.steps.map((step) => {
+          const notDone = cancelled && (step.status === "pending" || step.status === "in_progress");
+          if (notDone) {
+            return (
+              <li key={step.id} className="flex gap-2">
+                <CircleSlash aria-label="Not done" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                <div className="min-w-0">
+                  <div className="break-words text-muted-foreground">{step.title}</div>
+                  {step.result && <div className="text-xs text-muted-foreground whitespace-pre-wrap break-words">{step.result}</div>}
+                </div>
+              </li>
+            );
+          }
           const Icon = icons[step.status];
           return (
             <li key={step.id} className="flex gap-2">

@@ -30,6 +30,8 @@ const isFinished = (plan: TaskPlan) =>
 /** The same snapshots drive the pinned panel and the cards in chat history. */
 export function collectTaskPlans(messages: AgentMessage[]) {
   const history = new Map<string, { plan: TaskPlan; firstIndex: number }>();
+  /** Plans the user's Stop dropped, for the history cards. */
+  const cancelled = new Set<string>();
   let current: PinnedTaskPlan | null = null;
   // The backend's stall marker applies to the plan on screen until the plan is
   // updated again or the user speaks (which resets the stall server-side).
@@ -53,6 +55,7 @@ export function collectTaskPlans(messages: AgentMessage[]) {
       stalled = true;
     } else if (message.type === "system" && message.content.startsWith(PLAN_CANCELLED_PREFIX)) {
       // Stopped by the user: the backend dropped the plan, so the panel goes too.
+      if (current && !current.approval && current.plan.planId) cancelled.add(current.plan.planId);
       current = null;
       stalled = false;
     } else if (message.type === "user" && message.origin !== "commander") {
@@ -68,7 +71,7 @@ export function collectTaskPlans(messages: AgentMessage[]) {
     void _answered;
     current = { ...current, plan };
   }
-  return { current, history };
+  return { current, history, cancelled };
 }
 
 export function TaskPlanPanel({ task, sessionId }: { task: PinnedTaskPlan; sessionId: string }) {

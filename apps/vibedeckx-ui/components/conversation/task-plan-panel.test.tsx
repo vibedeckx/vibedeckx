@@ -34,8 +34,10 @@ describe("collectTaskPlans", () => {
     const cancelled: AgentMessage = { type: "system", content: '[Plan Cancelled] Stopped by you: "Verify and preview" will not be continued.', timestamp: 1 };
     const running: AgentMessage[] = [result(plan()), cancelled];
     expect(collectTaskPlans(running).current).toBeNull();
-    // The snapshot stays in history for the inline cards.
+    // The snapshot stays in history for the inline cards, marked cancelled.
     expect(collectTaskPlans(running).history.get("plan-1")).toBeDefined();
+    expect(collectTaskPlans(running).cancelled.has("plan-1")).toBe(true);
+    expect(collectTaskPlans([result(plan())]).cancelled.size).toBe(0);
     const proposed: AgentMessage[] = [
       { type: "tool_approval_request", tool: "setPlan", input: plan(), approvalId: "a1", resolved: "denied", timestamp: 0 },
       cancelled,
