@@ -54,18 +54,13 @@ const routes: FastifyPluginAsync = async (fastify) => {
       }
 
       // Build a per-target "Last run" map for each executor so the UI can show
-      // the correct timestamp when the user switches between local/remote tabs
+      // the correct timestamp when the user switches between machine tabs
       // (and reconnect to the buffered log of a finished process). Skip the
-      // local query entirely for projects with no local path, and the remote
-      // query for projects with no configured remotes.
+      // query for projects with no configured machines.
       const executorIds = executors.map((e) => e.id);
-      const hasLocal = !!project.path;
       const hasRemotes =
         (await fastify.storage.projectRemotes.getByProject(req.params.projectId)).length > 0;
 
-      const localRows = hasLocal && executorIds.length > 0
-        ? await fastify.storage.executorProcesses.getLastByExecutorIds(executorIds)
-        : [];
       const remoteRows = hasRemotes && executorIds.length > 0
         ? await fastify.storage.remoteExecutorProcesses.getLastByExecutorIdsGroupedByServer(executorIds)
         : [];
@@ -79,11 +74,6 @@ const routes: FastifyPluginAsync = async (fastify) => {
         }
         return entry;
       };
-      for (const row of localRows) {
-        const startedAt = normalizeSqlTimestamp(row.started_at);
-        if (!startedAt) continue;
-        ensure(row.executor_id).local = { started_at: startedAt, process_id: row.id };
-      }
       for (const row of remoteRows) {
         const startedAt = normalizeSqlTimestamp(row.started_at);
         if (!startedAt) continue;

@@ -110,122 +110,91 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
     // Use explicit target from request if provided, otherwise fall back to project setting
     let executorMode = req.body?.target || project.executor_mode;
-    let useRemoteExecutor = executorMode !== 'local';
 
-    // Fallback: legacy "remote" value → resolve to actual remote server ID
-    if (useRemoteExecutor && executorMode === 'remote') {
+    // Legacy values: "remote" (one remote, before multi-remote) and "local"
+    // (from when the hub ran projects itself) both mean the primary machine.
+    if (executorMode === "remote" || executorMode === "local") {
       const remotes = await fastify.storage.projectRemotes.getByProject(project.id);
       if (remotes.length > 0) {
+        const legacy = executorMode;
         const fallback = remotes[0];
         executorMode = fallback.remote_server_id;
         await fastify.storage.projects.update(project.id, { executor_mode: fallback.remote_server_id });
-        console.log(`[API] Auto-resolved executor_mode from 'remote' to '${fallback.remote_server_id}' (legacy value)`);
+        console.log(`[API] Auto-resolved executor_mode from '${legacy}' to '${fallback.remote_server_id}' (legacy value)`);
       }
     }
 
-    // Fallback: if local mode but no local path, try to find a remote to use
-    if (!useRemoteExecutor && !project.path) {
-      const remotes = await fastify.storage.projectRemotes.getByProject(project.id);
-      if (remotes.length > 0) {
-        const fallback = remotes[0];
-        useRemoteExecutor = true;
-        executorMode = fallback.remote_server_id;
-        await fastify.storage.projects.update(project.id, { executor_mode: fallback.remote_server_id });
-        console.log(`[API] Auto-resolved executor_mode from 'local' to '${fallback.remote_server_id}' (no local path)`);
-      }
-    }
-
-    // Block start only on the resolved target. An executor disabled on "local"
-    // can still run on a remote, and vice-versa. Evaluated on the controller
-    // before any proxy, so it covers both local and remote starts.
+    // Block start only on the resolved target: an executor disabled on one
+    // machine can still run on another. Evaluated before any proxy.
     if (executor.disabled_targets.includes(executorMode)) {
       return reply.code(409).send({ error: "Executor is disabled for this target" });
     }
 
-    // When remote, resolve connection info from project_remotes table
-    const remoteConfig = useRemoteExecutor
-      ? await fastify.storage.projectRemotes.getByProjectAndServer(project.id, executorMode)
-      : undefined;
+    const remoteConfig = await fastify.storage.projectRemotes.getByProjectAndServer(project.id, executorMode);
 
     console.log(`[API] POST executors/${req.params.id}/start: ` +
-      `executor_mode=${executorMode}, useRemoteExecutor=${useRemoteExecutor}, ` +
+      `executor_mode=${executorMode}, ` +
       `remoteConfig=${remoteConfig ? `path=${remoteConfig.remote_path}` : 'none'}`);
 
-    if (useRemoteExecutor) {
-      if (!remoteConfig) {
-        return reply.code(400).send({ error: `Remote server configuration not found for executor_mode="${executorMode}"` });
-      }
-
-      // "Retry now" names the start it retries (by the local id the delivery
-      // notice shows); it must never become a fresh run.
-      const retryProcessId = req.body?.retryProcessId;
-      const retryPrefix = `remote-${executor.id}-`;
-      if (retryProcessId !== undefined && (typeof retryProcessId !== "string" || !retryProcessId.startsWith(retryPrefix))) {
-        return reply.code(400).send({ error: "retryProcessId does not belong to this executor" });
-      }
-      const outcome = await remoteStarts.start({
-        executorId: executor.id,
-        executorName: executor.name,
-        ...(retryProcessId ? { processId: retryProcessId.slice(retryPrefix.length), retryOnly: true } : {}),
-        projectId: project.id,
-        remoteServerId: executorMode,
-        branch,
-        body: {
-          path: remoteConfig.remote_path,
-          command: executor.command,
-          executor_type: executor.executor_type,
-          prompt_provider: executor.prompt_provider,
-          branch: branch ?? undefined,
-          cwd: executor.cwd || undefined,
-          pty: executor.pty,
-        },
-      });
-      switch (outcome.kind) {
-        case "started":
-          return reply.code(200).send({ processId: outcome.processId });
-        case "already_running":
-          return reply.code(409).send({
-            error: "Executor is already running on this target",
-            code: "already_running",
-            processId: outcome.processId,
-          });
-        case "starting":
-          return reply.code(409).send({ error: "Executor is already starting on this target", code: "starting" });
-        case "unknown":
-          return reply.code(503).send({
-            error: outcome.retrying
-              ? `Could not reach the remote (${outcome.error}). Retrying automatically; it will not run twice.`
-              : `Start result unknown (${outcome.error}). Starting again once the remote is back is safe.`,
-            code: "start_unknown",
-            retrying: outcome.retrying,
-          });
-        case "retry_ended":
-          return reply.code(409).send({
-            error: "That start is no longer being retried: it was delivered or given up. Nothing new was started.",
-            code: "retry_ended",
-          });
-        case "gave_up":
-          return reply.code(409).send({
-            error: "Retrying stopped: this start could not be delivered in time. Check whether it ran, then start it again.",
-            code: "delivery_gave_up",
-          });
-        case "rejected":
-          return reply.code(proxyStatus(outcome.result)).send(outcome.result.data);
-      }
+    if (!remoteConfig) {
+      return reply.code(400).send({ error: `Remote server configuration not found for executor_mode="${executorMode}"` });
     }
 
-    if (!project.path) {
-      return reply.code(400).send({ error: "Project has no local path" });
+    // "Retry now" names the start it retries (by the local id the delivery
+    // notice shows); it must never become a fresh run.
+    const retryProcessId = req.body?.retryProcessId;
+    const retryPrefix = `remote-${executor.id}-`;
+    if (retryProcessId !== undefined && (typeof retryProcessId !== "string" || !retryProcessId.startsWith(retryPrefix))) {
+      return reply.code(400).send({ error: "retryProcessId does not belong to this executor" });
     }
-
-    const basePath = resolveWorktreePath(project.path, branch ?? null);
-
-    try {
-      const processId = await fastify.processManager.start(executor, basePath);
-      return reply.code(200).send({ processId });
-    } catch (error) {
-      console.error("[API] Failed to start executor:", error);
-      return reply.code(500).send({ error: String(error) });
+    const outcome = await remoteStarts.start({
+      executorId: executor.id,
+      executorName: executor.name,
+      ...(retryProcessId ? { processId: retryProcessId.slice(retryPrefix.length), retryOnly: true } : {}),
+      projectId: project.id,
+      remoteServerId: executorMode,
+      branch,
+      body: {
+        path: remoteConfig.remote_path,
+        command: executor.command,
+        executor_type: executor.executor_type,
+        prompt_provider: executor.prompt_provider,
+        branch: branch ?? undefined,
+        cwd: executor.cwd || undefined,
+        pty: executor.pty,
+      },
+    });
+    switch (outcome.kind) {
+      case "started":
+        return reply.code(200).send({ processId: outcome.processId });
+      case "already_running":
+        return reply.code(409).send({
+          error: "Executor is already running on this target",
+          code: "already_running",
+          processId: outcome.processId,
+        });
+      case "starting":
+        return reply.code(409).send({ error: "Executor is already starting on this target", code: "starting" });
+      case "unknown":
+        return reply.code(503).send({
+          error: outcome.retrying
+            ? `Could not reach the remote (${outcome.error}). Retrying automatically; it will not run twice.`
+            : `Start result unknown (${outcome.error}). Starting again once the remote is back is safe.`,
+          code: "start_unknown",
+          retrying: outcome.retrying,
+        });
+      case "retry_ended":
+        return reply.code(409).send({
+          error: "That start is no longer being retried: it was delivered or given up. Nothing new was started.",
+          code: "retry_ended",
+        });
+      case "gave_up":
+        return reply.code(409).send({
+          error: "Retrying stopped: this start could not be delivered in time. Check whether it ran, then start it again.",
+          code: "delivery_gave_up",
+        });
+      case "rejected":
+        return reply.code(proxyStatus(outcome.result)).send(outcome.result.data);
     }
   });
 
