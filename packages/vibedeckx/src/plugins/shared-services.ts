@@ -171,7 +171,7 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
     remotePatchCache, agentSessionManager, reverseConnectManager, storage: opts.storage,
     eventBus,
   });
-  chatSessionManager.setSessionLifecycle(agentSessionLifecycle, remoteSessionLifecycle);
+  chatSessionManager.setSessionLifecycle(remoteSessionLifecycle);
   const projectChatManager = new ProjectChatManager(opts.storage, undefined, {
     eventBus,
     toolDependencies: {

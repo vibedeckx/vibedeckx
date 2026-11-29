@@ -8,6 +8,8 @@ import type { Storage } from "./storage/types.js";
 import type { ProcessManager } from "./process-manager.js";
 import type { AgentSessionManager } from "./agent-session-manager.js";
 import type { RemotePatchCache } from "./remote-patch-cache.js";
+import type { RemoteExecutorStarts, RemoteStartRequest } from "./remote-executor-starts.js";
+import type { RemoteExecutorInfo } from "./server-types.js";
 
 vi.mock("./utils/chat-model.js", () => ({ resolveChatModel: vi.fn() }));
 
@@ -56,6 +58,12 @@ const explicitPlan = () => chatPlanSchema.parse({
 
 const executor = { id: "e1", name: "build", command: "pnpm build", workspace_id: "w1", executor_type: "command", prompt_provider: null, cwd: null, pty: true };
 
+/**
+ * The project lives on the machine "srv" (the hub runs nothing itself). Its
+ * worker is emulated: a start spawns under the identity the hub asked for
+ * (`start` records it), the hub's map of remote processes reports it alive
+ * while `running` (default true), and `lastRow` is its process record.
+ */
 function setup(doStream: MockLanguageModelV3["doStream"], opts: { running?: boolean; lastRow?: Record<string, unknown> } = {}) {
   const model = new MockLanguageModelV3({ doStream });
   vi.mocked(resolveChatModel).mockResolvedValue(model);
@@ -71,25 +79,45 @@ function setup(doStream: MockLanguageModelV3["doStream"], opts: { running?: bool
     executors: { getByWorkspaceId: vi.fn(async () => [executor]), getById: vi.fn(async () => executor) },
     executorProcesses: {
       getLastByExecutorId: vi.fn(async () => opts.lastRow ?? processRow),
+    },
+    remoteExecutorProcesses: {
       getById: vi.fn(async (id: string) => ({ ...(opts.lastRow ?? processRow), id })),
     },
     remoteServers: { getById: vi.fn(async () => null), getAll: vi.fn(async () => []) },
-    projectRemotes: { getByProject: vi.fn(async () => []) },
+    projectRemotes: {
+      getByProject: vi.fn(async () => [{ remote_server_id: "srv", remote_path: "/remote/repo" }]),
+      getByProjectAndServer: vi.fn(async () => ({ remote_server_id: "srv", remote_path: "/remote/repo" })),
+    },
     notificationOutbox: { insert: outboxInsert },
   } as unknown as Storage;
-  const start = vi.fn(async (_executor: unknown, _base: string, _skipDb: boolean, processId: string) => processId);
+  // The worker's spawns, by the process id the hub correlates them under.
+  const start = vi.fn((processId: string) => processId);
+  const spawned = new Set<string>();
+  class LiveRemoteProcesses extends Map<string, RemoteExecutorInfo> {
+    override has(processId: string): boolean {
+      return super.has(processId) || (spawned.has(processId) && (opts.running ?? true));
+    }
+  }
+  const remoteExecutorMap = new LiveRemoteProcesses();
   const processManager = {
-    start,
     getProcessesByExecutorId: vi.fn(() => []),
-    isRunning: vi.fn(() => opts.running ?? true),
   } as unknown as ProcessManager;
   const emitBranchActivityIfChanged = vi.fn();
   const manager = new ChatSessionManager(
     storage, processManager,
     { emitBranchActivityIfChanged, getCurrentBranchActivity: vi.fn(() => "main-running") } as unknown as AgentSessionManager,
-    new Map(), new Map(), {} as RemotePatchCache,
+    new Map(), remoteExecutorMap, {} as RemotePatchCache,
   );
   manager.setEventBus(bus);
+  manager.setRemoteExecutorStarts({
+    start: vi.fn(async (request: RemoteStartRequest) => {
+      const processId = `remote-e1-${request.processId}`;
+      spawned.add(processId);
+      start(processId);
+      return { kind: "started", processId };
+    }),
+    isRetrying: vi.fn(() => false),
+  } as unknown as RemoteExecutorStarts);
   managers.push(manager);
   const milestones = vi.fn();
   manager.setMilestoneListener(milestones);
@@ -204,7 +232,7 @@ describe("plan continuation watchdog", () => {
     await idle();
     expect(phase).toBe(2);
     expect(start).toHaveBeenCalledTimes(1);
-    processId = start.mock.calls[0][3];
+    processId = start.mock.calls[0][0];
     expect(continuations()).toEqual([]);
     expect(manager.getSession(id)!.planState.nudges).toBe(0);
 
@@ -248,7 +276,7 @@ describe("plan continuation watchdog", () => {
     expect(refusal).toContain("cannot be completed yet");
     expect(manager.getSession(id)!.planState.current?.steps[0].status).toBe("pending");
 
-    stop(start.mock.calls[0][3]);
+    stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(manager.getSession(id)!.taskCompleted).toBe(true));
     await idle();
     expect(phase).toBe(7);
@@ -390,7 +418,7 @@ describe("no-tool rule (no unfinished plan)", () => {
     });
     await manager.sendMessage(id, "Build, then push");
     await idle();
-    stop(start.mock.calls[0][3]);
+    stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(phase).toBe(5));
     await idle();
     expect(corrections(userMessages())).toHaveLength(3);

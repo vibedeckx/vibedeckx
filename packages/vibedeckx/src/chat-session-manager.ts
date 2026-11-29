@@ -19,7 +19,7 @@ import {
 import { z } from "zod";
 import { resolveChatModel, resolveFastChatModel } from "./utils/chat-model.js";
 import type WebSocket from "ws";
-import type { AgentMessage, AgentType } from "./agent-types.js";
+import type { AgentMessage } from "./agent-types.js";
 import type { BranchActivity } from "./branch-activity.js";
 import { ConversationPatch } from "./conversation-patch.js";
 import type { Patch, AgentWsMessage, ChatSessionStatus } from "./conversation-patch.js";
@@ -27,10 +27,9 @@ import type { Executor, Storage } from "./storage/types.js";
 import type { EventBus, GlobalEvent } from "./event-bus.js";
 import type { ProcessManager, LogMessage } from "./process-manager.js";
 import type { AgentSessionManager } from "./agent-session-manager.js";
-import { resolveWorktreePath } from "./utils/worktree-paths.js";
+import { isLegacyMachineAlias, resolveProjectAgentMachine } from "./utils/project-machine.js";
 import { proxyToRemoteAuto } from "./utils/remote-proxy.js";
 import { ensureRemoteAgentStream, generateAndPushRemoteSessionTitle } from "./remote-agent-sessions.js";
-import type { AgentSessionLifecycleService, StartResult } from "./agent-session-lifecycle.js";
 import type { RemoteSessionLifecycleAdapter } from "./remote-session-lifecycle.js";
 import type { RemoteExecutorInfo, RemoteSessionInfo } from "./server-types.js";
 import type { RemotePatchCache } from "./remote-patch-cache.js";
@@ -446,7 +445,6 @@ export class ChatSessionManager {
   private reverseConnectManager: ReverseConnectManager | null = null;
   private workflowEngine: { shouldSuppressAgentEvent(sessionId: string): boolean } | null = null;
   /** Prepared-session lifecycle (design §10.2): the only way the commander starts a coding agent. */
-  private sessionLifecycle: AgentSessionLifecycleService | null = null;
   private remoteSessionLifecycle: RemoteSessionLifecycleAdapter | null = null;
 
   constructor(
@@ -525,8 +523,8 @@ export class ChatSessionManager {
     this.workflowEngine = engine;
   }
 
-  setSessionLifecycle(local: AgentSessionLifecycleService, remote: RemoteSessionLifecycleAdapter): void {
-    this.sessionLifecycle = local;
+  /** Sessions the commander spawns all start on a machine, through this adapter. */
+  setSessionLifecycle(remote: RemoteSessionLifecycleAdapter): void {
     this.remoteSessionLifecycle = remote;
   }
 
@@ -618,14 +616,6 @@ export class ChatSessionManager {
         }
       }
     }
-  }
-
-  /**
-   * The latest turn end known for a local agent session: a completion at or
-   * below it belongs to an earlier task than the one being dispatched now.
-   */
-  private agentDispatchFloor(agentSessionId: string, transcriptTail = -1): number {
-    return Math.max(transcriptTail, this.agentDispatches.lastTurnEndOf(agentSessionId));
   }
 
   /**
@@ -1127,7 +1117,7 @@ export class ChatSessionManager {
         // The hub is still re-delivering it: its own result (started, refused
         // or given up) reaches the chat as an event.
         if (this.remoteExecutorStarts?.isRetrying(operation.processId)) continue;
-        if (this.remoteExecutorMap.has(operation.processId) || (operation.target === "local" && this.processManager.isRunning(operation.processId))) continue;
+        if (this.remoteExecutorMap.has(operation.processId)) continue;
         this.operations.markUnconfirmedReported(operation.id, now);
         console.warn(`[ChatSession] reconcile: start of ${operation.executorName} on ${operation.target} (operation ${operation.id}) is still unconfirmed after ${Math.round(age / 60_000)} min`);
         this.deliverOwn(session, "executor", operation.id, { source: "result", content: [
@@ -1142,24 +1132,14 @@ export class ChatSessionManager {
       }
       if (age < IN_FLIGHT_RECONCILE_MIN_AGE_MS) continue;
 
-      let exitCode: number | null | undefined;
-      if (operation.target === "local") {
-        if (this.processManager.isRunning(operation.processId)) continue;
-        const row = await this.storage.executorProcesses.getById(operation.processId).catch(() => undefined);
-        // No row at all means the start never materialized; a running row with
-        // a live process was handled above, so a running row here is a finish
-        // the process manager has not persisted yet — give it another tick.
-        if (row?.status === "running") continue;
-        exitCode = row?.exit_code;
-      } else {
-        // The hub still believes the remote process is running: its monitor
-        // will deliver the finish (or replay it once the worker reconnects).
-        if (this.remoteExecutorMap.has(operation.processId)) continue;
-        if (this.reverseConnectManager && !this.reverseConnectManager.isConnected(operation.target)) continue;
-        const row = await this.storage.remoteExecutorProcesses.getById(operation.processId).catch(() => undefined);
-        if (row?.status === "running") continue;
-        exitCode = row?.exit_code;
-      }
+      // Executors run only on machines. The hub still believes the remote
+      // process is running: its monitor will deliver the finish (or replay it
+      // once the worker reconnects).
+      if (this.remoteExecutorMap.has(operation.processId)) continue;
+      if (this.reverseConnectManager && !this.reverseConnectManager.isConnected(operation.target)) continue;
+      const row = await this.storage.remoteExecutorProcesses.getById(operation.processId).catch(() => undefined);
+      if (row?.status === "running") continue;
+      const exitCode = row?.exit_code;
 
       const known = typeof exitCode === "number";
       console.warn(
@@ -1172,7 +1152,7 @@ export class ChatSessionManager {
         executorId: operation.executorId,
         processId: operation.processId,
         exitCode: known ? exitCode as number : null,
-        target: operation.target === "local" ? undefined : operation.target,
+        target: operation.target,
         tailOutput: "(no output captured: the finish event was not observed)",
       }, known
         ? "Reconciled: the finish event was not observed; the exit code comes from the process record."
@@ -1405,7 +1385,14 @@ export class ChatSessionManager {
     // Guard: reject only if an existing remote session for this branch is actively running.
     let staleLocalId: string | null = null;
     const existing = this.findRemoteSessionForProject(projectId, branch);
-    if (existing) {
+    // The session occupying the branch may be THIS operation's own (the
+    // original call succeeded but its response was lost): that is a replay
+    // for lifecycle.start to answer, never an obstacle — and never stale.
+    const ownIntent = existing
+      ? await this.storage.remoteSessionCreationIntents?.getByPrepareOperationId(operationId).catch(() => undefined)
+      : undefined;
+    const isThisOperation = !!existing && ownIntent?.local_session_id === existing.localSessionId;
+    if (existing && !isThisOperation) {
       try {
         const statusRes = await proxyToRemoteAuto(
           existing.info.remoteServerId,
@@ -1731,102 +1718,6 @@ export class ChatSessionManager {
 
   // ---- Terminal watcher ----
 
-  private startTerminalWatcher(sessionId: string, terminalId: string, turnId: string | null): void {
-    if (!this.turnStillOpen(sessionId, turnId)) return;
-    // Clean up any existing watcher for this terminal
-    this.stopTerminalWatcher(terminalId);
-
-    const DEBOUNCE_MS = 3000;
-    const IDLE_TIMEOUT_MS = 60000;
-    const MAX_LINES = 100;
-    const MAX_BYTES = 8192;
-
-    // Mutable state shared between subscriber callback and flush — kept as a single
-    // object so the terminalWatchers map always has a live reference to current timers.
-    const state = {
-      debounceTimer: null as ReturnType<typeof setTimeout> | null,
-      idleTimer: setTimeout(() => this.terminalWatchIdle(terminalId, IDLE_TIMEOUT_MS), IDLE_TIMEOUT_MS),
-      outputBuffer: "",
-    };
-
-    const flush = () => {
-      if (!state.outputBuffer.trim()) return;
-
-      console.debug(`[ChatSession] terminal watcher flush: ${state.outputBuffer.length} bytes (terminal=${terminalId})`);
-
-      // Strip ANSI codes
-      let output = state.outputBuffer.replace(
-        /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><~]/g,
-        "",
-      );
-
-      // Cap at MAX_LINES / MAX_BYTES
-      const lines = output.split("\n");
-      if (lines.length > MAX_LINES) {
-        output = lines.slice(-MAX_LINES).join("\n");
-      }
-      if (output.length > MAX_BYTES) {
-        output = output.slice(-MAX_BYTES);
-      }
-
-      const message = [
-        `[Terminal Event: Output]`,
-        `Terminal: ${terminalId}`,
-        ``,
-        `Output:`,
-        `---`,
-        output,
-        `---`,
-        ``,
-        `Summarize what happened in 1-2 sentences.`,
-      ].join("\n");
-
-      // Clean up watcher before sending (prevents duplicate flushes)
-      this.stopTerminalWatcher(terminalId);
-
-      // The watched command's output is the result of this chat's own work.
-      this.deliver(sessionId, { source: "result", content: message });
-    };
-
-    const unsubscribe = this.processManager.subscribe(terminalId, (msg) => {
-      if (msg.type === "finished") {
-        // Terminal exited — flush what we have
-        if (state.debounceTimer) clearTimeout(state.debounceTimer);
-        state.debounceTimer = null;
-        flush();
-        return;
-      }
-
-      if (msg.type === "pty" || msg.type === "stdout" || msg.type === "stderr") {
-        state.outputBuffer += msg.data;
-
-        // Reset debounce timer
-        if (state.debounceTimer) clearTimeout(state.debounceTimer);
-        state.debounceTimer = setTimeout(flush, DEBOUNCE_MS);
-
-        // Reset idle timer
-        clearTimeout(state.idleTimer);
-        state.idleTimer = setTimeout(() => this.terminalWatchIdle(terminalId, IDLE_TIMEOUT_MS), IDLE_TIMEOUT_MS);
-      }
-    });
-
-    if (!unsubscribe) {
-      console.warn(`[ChatSession] Cannot watch terminal ${terminalId} — not found in processManager`);
-      clearTimeout(state.idleTimer);
-      return;
-    }
-
-    const watchingSession = this.sessions.get(sessionId);
-    if (watchingSession) this.owe(watchingSession, { kind: "terminal_watch", id: terminalId, label: `output of terminal ${terminalId}` }, turnId);
-    this.terminalWatchers.set(terminalId, {
-      unsubscribe,
-      state, // live reference — timer IDs stay current
-      sessionId,
-    });
-
-    console.debug(`[ChatSession] Started terminal watcher for terminal=${terminalId} session=${sessionId}`);
-  }
-
   /**
    * The watched terminal went quiet without anything to report (no output, or
    * it ended with none). The watch is the turn's to resolve, so say so instead
@@ -1873,8 +1764,7 @@ export class ChatSessionManager {
   /**
    * Start a watcher for a remote terminal by opening a virtual channel over
    * the existing reverse-connect WebSocket.
-   * Mirrors the local startTerminalWatcher() — accumulates output with
-   * debounce, flushes on "finished" or idle timeout, and feeds the result
+   * Accumulates output with debounce, flushes on "finished" or idle timeout, and feeds the result
    * into deliver().
    */
   private startRemoteTerminalWatcher(
@@ -2609,92 +2499,14 @@ export class ChatSessionManager {
             return { success: false, message: "No session context available." };
           }
           const project = await storage.projects.getById(projectId);
-          const agentMode = project?.agent_mode;
+          if (!project) return { success: false, message: "Project not found." };
+          // Every project runs on a machine; a legacy agent_mode means the primary one.
+          const agentMode = await resolveProjectAgentMachine(storage, project);
           // The tool call id is the commander's natural operation key (design
           // §10.2): a retried call replays the same session instead of
           // starting a second one.
           const operationId = toolOptions?.toolCallId ?? randomUUID();
-          if (project && agentMode && agentMode !== "local") {
-            return await this.spawnRemoteAgentSession({ projectId, branch, agentMode, prompt, agentType, chatSessionId: sessionId, turnId: owningTurnId, operationId });
-          }
-          if (!project?.path) {
-            return { success: false, message: "No project path configured for this workspace." };
-          }
-          const lifecycle = this.sessionLifecycle;
-          if (!lifecycle) return { success: false, message: "Session lifecycle is not available." };
-          const existing = agentSessionManager.getSessionByBranch(projectId, branch);
-          if (existing) {
-            // Is the session occupying this branch THIS operation's row? Then
-            // every state of it is a replay case, never an obstacle: a live
-            // one means the original call succeeded (lost response — start()
-            // returns `replayed`); a dormant one is the restored anchor after
-            // a restart. Rejecting or deleting it would either refuse an
-            // idempotent retry or destroy the anchor and prompt a SECOND
-            // session. The anchor check therefore comes BEFORE the generic
-            // busy rejection.
-            const storedLifecycle = await storage.agentSessions.getLifecycleById(existing.id).catch(() => undefined);
-            const isThisOperation = storedLifecycle?.prepare_operation_id === operationId;
-            if (!isThisOperation) {
-              if (!existing.dormant) {
-                return {
-                  success: false,
-                  message:
-                    "This workspace already has an active coding agent. Use sendToAgentSession to send it a message instead.",
-                };
-              }
-              // A dormant session from some other origin still occupies this
-              // branch's slot. createNewSession only stops non-dormant
-              // sessions, so leaving it would leave two sessions on the same
-              // branch — and getSessionByBranch returns the first/stale one.
-              await agentSessionManager.deleteSession(existing.id);
-            }
-          }
-          // One `start`: identity, spawn and first instruction under the
-          // tool call's key. The session exists only once it has the task —
-          // there is no create-then-send window to compensate for.
-          let started: StartResult;
-          try {
-            started = await lifecycle.start({
-              operationId,
-              projectId,
-              branch,
-              permissionMode: "edit",
-              agentType: (agentType as AgentType | undefined) ?? DEFAULT_AGENT_TYPE,
-              purpose: "commander",
-              owner: { kind: "commander_request", id: sessionId },
-              instruction: prompt,
-              // Announce over the event bus so an open agent window on this
-              // workspace (incl. a blank "New Conversation" placeholder)
-              // surfaces this spawned session instead of leaving it only in
-              // the dropdown.
-              announceRunning: true,
-            });
-          } catch (error) {
-            console.error(`[ChatSession] Failed to start a coding agent for ${projectId}/${branch ?? "main"}:`, error);
-            return { success: false, message: `Failed to start the coding agent: ${String(error)}` };
-          }
-          if (started.kind !== "activated" && started.kind !== "replayed" && started.kind !== "uncertain") {
-            return { success: false, message: describeSpawnFailure(started) };
-          }
-          const newSessionId = started.view.sessionId;
-          // Wake on completion even when delivery is uncertain: if the agent
-          // did start, its finish is the commander's only evidence. Success
-          // itself is reported only for a confirmed activation.
-          this.registerAgentDispatch({
-            id: operationId, chatSessionId: sessionId, turnId: owningTurnId, agentSessionId: newSessionId,
-            // The session was created for this operation: its first turn is this task.
-            afterEntryIndex: started.view.userEntryIndex ?? -1,
-          });
-          this.trackAgentSessionForChat(sessionId, newSessionId);
-          if (started.kind === "uncertain") {
-            return { success: false, agentSessionId: newSessionId, message: UNCERTAIN_SPAWN_MESSAGE };
-          }
-          return {
-            success: true,
-            agentSessionId: newSessionId,
-            message:
-              "Coding agent started and given the task. It runs autonomously; you'll be woken with an '[Agent Event: Task Completed]' message when it finishes. Do not claim completion yet.",
-          };
+          return await this.spawnRemoteAgentSession({ projectId, branch, agentMode, prompt, agentType, chatSessionId: sessionId, turnId: owningTurnId, operationId });
         },
       }),
 
@@ -2718,48 +2530,7 @@ export class ChatSessionManager {
             return { success: false, message: "No session context available." };
           }
           const operationId = toolOptions?.toolCallId ?? randomUUID();
-          const sendProject = await storage.projects.getById(projectId);
-          const sendAgentMode = sendProject?.agent_mode;
-          if (sendProject && sendAgentMode && sendAgentMode !== "local") {
-            return await this.sendToRemoteAgentSession({ projectId, branch, message, chatSessionId: sessionId, turnId: owningTurnId, operationId });
-          }
-          const project = await storage.projects.getById(projectId);
-          const target = agentSessionManager.getSessionByBranch(projectId, branch);
-          if (!target) {
-            return {
-              success: false,
-              message:
-                "This workspace has no coding agent yet. Use spawnAgentSession to start one.",
-            };
-          }
-          if (target.status === "running") {
-            return {
-              success: false,
-              message:
-                "The coding agent is busy mid-turn. You'll be woken with an '[Agent Event: Task Completed]' message when it finishes — send your message then.",
-            };
-          }
-          // Registered before delivery so the turn's completion cannot outrun
-          // it; everything already in the transcript predates this task.
-          this.registerAgentDispatch({
-            id: operationId, chatSessionId: sessionId, turnId: owningTurnId, agentSessionId: target.id,
-            afterEntryIndex: this.agentDispatchFloor(target.id, (target.store?.entries.length ?? 0) - 1),
-          });
-          let sent = false;
-          try {
-            sent = await agentSessionManager.sendUserMessage(target.id, message, project?.path ?? undefined);
-          } finally {
-            if (!sent) this.agentDispatches.cancel(target.id, operationId);
-          }
-          if (!sent) {
-            return { success: false, message: "Failed to deliver the message to the coding agent." };
-          }
-          this.trackAgentSessionForChat(sessionId, target.id);
-          return {
-            success: true,
-            message:
-              "Message delivered to the coding agent. You'll be woken with an '[Agent Event: Task Completed]' message when it finishes. Do not claim completion yet.",
-          };
+          return await this.sendToRemoteAgentSession({ projectId, branch, message, chatSessionId: sessionId, turnId: owningTurnId, operationId });
         },
       }),
 
@@ -2859,7 +2630,7 @@ export class ChatSessionManager {
           remote: z
             .string()
             .optional()
-            .describe("Remote server name or ID to run the executor on. If omitted, uses project executor_mode or runs locally."),
+            .describe("Remote server name or ID to run the executor on. If omitted, uses the project executor_mode, else its primary machine."),
           stepId: z
             .string()
             .optional()
@@ -2922,137 +2693,104 @@ export class ChatSessionManager {
             // Resolve remote target: explicit param → project.executor_mode fallback
             // This matches the behavior of process-routes.ts start handler so the
             // executor panel (which filters by executor_mode) sees the process.
+            // A legacy "local"/"remote" executor_mode (or none) means the
+            // primary machine: the hub runs no executor itself.
             const project = await storage.projects.getById(projectId);
-            let executorMode = remoteServerId || project?.executor_mode;
-            let resolvedRemote = executorMode && executorMode !== "local" ? executorMode : undefined;
-
-            // Fallback: if local mode but no local path, try to find a remote
-            if (!resolvedRemote && !project?.path) {
-              const remotes = await storage.projectRemotes.getByProject(projectId);
-              if (remotes.length > 0) {
-                resolvedRemote = remotes[0].remote_server_id;
-              }
+            let resolvedRemote = remoteServerId || project?.executor_mode;
+            if (!resolvedRemote || isLegacyMachineAlias(resolvedRemote)) {
+              resolvedRemote = (await storage.projectRemotes.getByProject(projectId))[0]?.remote_server_id;
+            }
+            if (!resolvedRemote) {
+              return { success: false, message: "This project has no machine to run executors on." };
             }
 
-            if (resolvedRemote) {
-              const remoteConfig = await storage.projectRemotes.getByProjectAndServer(projectId, resolvedRemote);
-              if (!remoteConfig) {
-                return { success: false, message: `Remote server "${resolvedRemote}" not configured for this project.` };
-              }
-              if (!this.remoteExecutorStarts) {
-                return { success: false, message: "Remote executor starts are not available on this server." };
-              }
-
-              // Registered under the identity the worker is asked to use, so an
-              // instant exit — or a start confirmed only after a reconnect —
-              // still finds this operation.
-              // This chat's own unknown start of the same executor is resumed
-              // under its identity: the worker either returns the process the
-              // lost request spawned or starts it now — once either way.
-              const processPrefix = `remote-${executor.id}-`;
-              const resumed = sessionId ? this.operations.findUnknownStart(sessionId, executor.id, resolvedRemote) : undefined;
-              // The hub is already re-delivering it: a second call would only
-              // race that delivery. The pending result stays the earlier call's.
-              if (resumed && this.remoteExecutorStarts.isRetrying(resumed.processId)) {
-                return {
-                  success: false, operationId: resumed.id, ...(resumed.stepId ? { stepId: resumed.stepId } : {}),
-                  startUnknown: true, executorName: executor.name, target: resolvedRemote,
-                  message: `The hub is still re-delivering this start (operation ${resumed.id}) and will not run it twice. Do not call runExecutor for it again: its Process Finished or Delivery Failed event will reach you. The user can retry it right away from the Executor tab.`,
-                };
-              }
-              if (resumed) this.operations.supersede(resumed.id);
-              const remoteProcessId = resumed ? resumed.processId.slice(processPrefix.length) : randomUUID();
-              registerOperation(resolvedRemote, `${processPrefix}${remoteProcessId}`, executor);
-              const outcome = await this.remoteExecutorStarts.start({
-                executorId: executor.id,
-                executorName: executor.name,
-                ...(sessionId ? { chatSessionId: sessionId } : {}),
-                projectId,
-                remoteServerId: resolvedRemote,
-                branch,
-                processId: remoteProcessId,
-                body: {
-                  path: remoteConfig.remote_path,
-                  command: executor.command,
-                  executor_type: executor.executor_type,
-                  prompt_provider: executor.prompt_provider,
-                  branch: branch ?? undefined,
-                  cwd: executor.cwd || undefined,
-                  pty: executor.pty,
-                },
-              });
-
-              switch (outcome.kind) {
-                case "started":
-                  // Workers older than the idempotent-execute contract ignore
-                  // the requested id; follow the one they actually used.
-                  this.operations.rebindProcess(operationId, outcome.processId);
-                  return settle("started", {
-                    success: true, ...linked, processId: outcome.processId, executorName: executor.name,
-                    command: executor.command, target: resolvedRemote,
-                    ...(executor.lifecycle === "service" ? { service: true } : {}),
-                    message: `Started "${executor.name}" on remote server "${resolvedRemote}".${serviceNote(executor)}`,
-                  });
-                case "already_running":
-                  return settle("rejected", {
-                    success: false, processId: outcome.processId, executorName: executor.name, target: resolvedRemote,
-                    message: `Executor "${executor.name}" is already running on "${resolvedRemote}" (processId=${outcome.processId}). This call did not start it, so its result will not be reported to you.`,
-                  });
-                case "starting":
-                  return settle("rejected", {
-                    success: false, executorName: executor.name, target: resolvedRemote,
-                    message: `Another start of "${executor.name}" on "${resolvedRemote}" is still unconfirmed. It is confirmed when the remote answers or reconnects; calling again now will not start it.`,
-                  });
-                case "unknown":
-                  return settle("start_unknown", {
-                    success: false, ...linked, startUnknown: true, executorName: executor.name, target: resolvedRemote,
-                    message: outcome.retrying
-                      ? `Could not confirm the start on "${resolvedRemote}" (${outcome.error}). The hub is re-delivering it automatically under the same identity, which does not run it twice (unless the worker restarts in between), until ${new Date(outcome.deadlineAt ?? Date.now()).toISOString()}. Do not call runExecutor for it again and do not report it as started or failed yet: you will get its Process Finished event (naming operation ${operationId}) once it is delivered, or a Delivery Failed event if it never is. You may tell the user the start is being retried; they can watch it, or retry it themselves, from the Executor tab.`
-                      : `Start result unknown (${outcome.error}). If the process did start, its Process Finished event will name operation ${operationId}. Do not report it as started or failed yet. Calling runExecutor for it again resumes this same start without launching a second process.`,
-                  });
-                case "gave_up":
-                  return settle("rejected", {
-                    success: false, executorName: executor.name, target: resolvedRemote,
-                    message: `The hub stopped re-delivering an earlier start of "${executor.name}" on "${resolvedRemote}", so this call did not send it. Whether that earlier start ran is unknown: tell the user to check on the machine before running it again.`,
-                  });
-                case "rejected":
-                  return settle("rejected", {
-                    success: false, executorName: executor.name, target: resolvedRemote,
-                    message: `Remote start failed: ${JSON.stringify(outcome.result.data)}`,
-                  });
-              }
+            const remoteConfig = await storage.projectRemotes.getByProjectAndServer(projectId, resolvedRemote);
+            if (!remoteConfig) {
+              return { success: false, message: `Remote server "${resolvedRemote}" not configured for this project.` };
+            }
+            if (!this.remoteExecutorStarts) {
+              return { success: false, message: "Remote executor starts are not available on this server." };
             }
 
-            // Check if already running (local only)
-            const processes = processManager.getProcessesByExecutorId(executor.id);
-            const running = processes.find((p) => p.isRunning);
-            if (running) {
+            // Registered under the identity the worker is asked to use, so an
+            // instant exit — or a start confirmed only after a reconnect —
+            // still finds this operation.
+            // This chat's own unknown start of the same executor is resumed
+            // under its identity: the worker either returns the process the
+            // lost request spawned or starts it now — once either way.
+            const processPrefix = `remote-${executor.id}-`;
+            const resumed = sessionId ? this.operations.findUnknownStart(sessionId, executor.id, resolvedRemote) : undefined;
+            // The hub is already re-delivering it: a second call would only
+            // race that delivery. The pending result stays the earlier call's.
+            if (resumed && this.remoteExecutorStarts.isRetrying(resumed.processId)) {
               return {
-                success: false,
-                processId: running.processId,
-                executorName: executor.name,
-                message: `Executor "${executor.name}" is already running (processId=${running.processId}). This call did not start it, so its result will not be reported to you.`,
+                success: false, operationId: resumed.id, ...(resumed.stepId ? { stepId: resumed.stepId } : {}),
+                startUnknown: true, executorName: executor.name, target: resolvedRemote,
+                message: `The hub is still re-delivering this start (operation ${resumed.id}) and will not run it twice. Do not call runExecutor for it again: its Process Finished or Delivery Failed event will reach you. The user can retry it right away from the Executor tab.`,
               };
             }
+            if (resumed) this.operations.supersede(resumed.id);
+            const remoteProcessId = resumed ? resumed.processId.slice(processPrefix.length) : randomUUID();
+            registerOperation(resolvedRemote, `${processPrefix}${remoteProcessId}`, executor);
+            const outcome = await this.remoteExecutorStarts.start({
+              executorId: executor.id,
+              executorName: executor.name,
+              ...(sessionId ? { chatSessionId: sessionId } : {}),
+              projectId,
+              remoteServerId: resolvedRemote,
+              branch,
+              processId: remoteProcessId,
+              body: {
+                path: remoteConfig.remote_path,
+                command: executor.command,
+                executor_type: executor.executor_type,
+                prompt_provider: executor.prompt_provider,
+                branch: branch ?? undefined,
+                cwd: executor.cwd || undefined,
+                pty: executor.pty,
+              },
+            });
 
-            // Resolve project path (local execution)
-            if (!project?.path) {
-              return { success: false, message: "No project path configured and no remote servers available." };
-            }
-
-            const basePath = resolveWorktreePath(project.path, branch);
-            const processId = randomUUID();
-            registerOperation("local", processId, executor);
-            try {
-              await processManager.start(executor, basePath, false, processId);
-              return settle("started", {
-                success: true, ...linked, processId, executorName: executor.name, command: executor.command,
-                ...(executor.lifecycle === "service" ? { service: true } : {}),
-                message: `Started "${executor.name}".${serviceNote(executor)}`,
-              });
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : "Unknown error";
-              return settle("rejected", { success: false, message: `Failed to start executor: ${msg}` });
+            switch (outcome.kind) {
+              case "started":
+                // Workers older than the idempotent-execute contract ignore
+                // the requested id; follow the one they actually used.
+                this.operations.rebindProcess(operationId, outcome.processId);
+                return settle("started", {
+                  success: true, ...linked, processId: outcome.processId, executorName: executor.name,
+                  command: executor.command, target: resolvedRemote,
+                  ...(executor.lifecycle === "service" ? { service: true } : {}),
+                  message: `Started "${executor.name}" on remote server "${resolvedRemote}".${serviceNote(executor)}`,
+                });
+              case "already_running":
+                return settle("rejected", {
+                  success: false, processId: outcome.processId, executorName: executor.name, target: resolvedRemote,
+                  message: `Executor "${executor.name}" is already running on "${resolvedRemote}" (processId=${outcome.processId}). This call did not start it, so its result will not be reported to you.`,
+                });
+              case "starting":
+                return settle("rejected", {
+                  success: false, executorName: executor.name, target: resolvedRemote,
+                  message: `Another start of "${executor.name}" on "${resolvedRemote}" is still unconfirmed. It is confirmed when the remote answers or reconnects; calling again now will not start it.`,
+                });
+              case "unknown":
+                return settle("start_unknown", {
+                  success: false, ...linked, startUnknown: true, executorName: executor.name, target: resolvedRemote,
+                  message: outcome.retrying
+                    ? `Could not confirm the start on "${resolvedRemote}" (${outcome.error}). The hub is re-delivering it automatically under the same identity, which does not run it twice (unless the worker restarts in between), until ${new Date(outcome.deadlineAt ?? Date.now()).toISOString()}. Do not call runExecutor for it again and do not report it as started or failed yet: you will get its Process Finished event (naming operation ${operationId}) once it is delivered, or a Delivery Failed event if it never is. You may tell the user the start is being retried; they can watch it, or retry it themselves, from the Executor tab.`
+                    : `Start result unknown (${outcome.error}). If the process did start, its Process Finished event will name operation ${operationId}. Do not report it as started or failed yet. Calling runExecutor for it again resumes this same start without launching a second process.`,
+                });
+              case "gave_up":
+                return settle("rejected", {
+                  success: false, executorName: executor.name, target: resolvedRemote,
+                  message: `The hub stopped re-delivering an earlier start of "${executor.name}" on "${resolvedRemote}", so this call did not send it. Whether that earlier start ran is unknown: tell the user to check on the machine before running it again.`,
+                });
+              case "rejected":
+                return settle("rejected", {
+                  success: false, executorName: executor.name, target: resolvedRemote,
+                  message: `Remote start failed: ${JSON.stringify(outcome.result.data)}`,
+                });
+              default:
+                return settle("rejected", { success: false, message: "Unexpected remote start outcome." });
             }
           });
         },
@@ -3142,9 +2880,7 @@ export class ChatSessionManager {
               }
             }
 
-            if (!remoteEntry) {
-              // Not running on remote, fall through to local check
-            } else {
+            if (remoteEntry) {
               const result = await proxyToRemoteAuto(
                 remoteEntry.info.remoteServerId,
                 "POST",
@@ -3170,25 +2906,11 @@ export class ChatSessionManager {
             }
           }
 
-          const processes = processManager.getProcessesByExecutorId(executor.id);
-          const running = processes.find((p) => p.isRunning);
-
-          if (!running) {
-            return {
-              success: false,
-              executorName: executor.name,
-              message: `Executor "${executor.name}" is not running.`,
-            };
-          }
-
-          const stopped = await processManager.stop(running.processId);
+          // Executors run only on machines; nothing found there means it is not running.
           return {
-            success: stopped,
+            success: false,
             executorName: executor.name,
-            processId: running.processId,
-            message: stopped
-              ? `Stopped "${executor.name}" (processId=${running.processId}).`
-              : `Failed to stop "${executor.name}".`,
+            message: `Executor "${executor.name}" is not running.`,
           };
         },
       }),
@@ -3199,16 +2921,7 @@ export class ChatSessionManager {
           "Use this to discover available terminals before running commands with runInTerminal.",
         inputSchema: z.object({}),
         execute: async () => {
-          // Local terminals
-          const localTerminals = processManager.getTerminals(projectId, branch).map((t) => ({
-            id: t.id,
-            name: t.name,
-            cwd: t.cwd,
-            branch: t.branch,
-            location: "local" as const,
-          }));
-
-          // Remote terminals from remoteExecutorMap
+          // Terminals open on the project's machines (the hub runs none itself)
           const remoteTerminals: Array<{
             id: string;
             name: string;
@@ -3228,7 +2941,7 @@ export class ChatSessionManager {
             });
           }
 
-          const terminals = [...localTerminals, ...remoteTerminals];
+          const terminals = remoteTerminals;
           if (terminals.length === 0) {
             return {
               terminals: [],
@@ -3280,19 +2993,7 @@ export class ChatSessionManager {
               return { sent: true, message: "Command sent to remote terminal. Output will arrive as a [Terminal Event]." };
             }
 
-            // Local terminal — send command and start watcher
-            processManager.sendToTerminal(terminalId, command, projectId, branch);
-            console.log(`[runInTerminal] Command sent to PTY for terminal=${terminalId}`);
-
-            // Find the chat session that called this tool so we can inject the [Terminal Event] later
-            console.log(`[runInTerminal] sessionId=${sessionId ?? "NOT FOUND"}`);
-            if (sessionId) {
-              this.startTerminalWatcher(sessionId, terminalId, owningTurnId);
-            } else {
-              console.log(`[runInTerminal] WARNING: No chat session found — terminal watcher NOT started`);
-            }
-
-            return { sent: true, message: "Command sent to terminal. Output will arrive as a [Terminal Event]." };
+            return { sent: false, message: `Terminal ${terminalId} not found.` };
           } catch (err) {
             const msg = err instanceof Error ? err.message : "Unknown error";
             return { sent: false, message: msg };

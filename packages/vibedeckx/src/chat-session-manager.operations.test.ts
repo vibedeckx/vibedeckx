@@ -10,7 +10,6 @@ import type { ProcessManager } from "./process-manager.js";
 import type { RemotePatchCache } from "./remote-patch-cache.js";
 import type { RemoteExecutorStarts, RemoteStartOutcome, RemoteStartRequest } from "./remote-executor-starts.js";
 import type { Storage } from "./storage/types.js";
-import type { AgentSessionLifecycleService } from "./agent-session-lifecycle.js";
 import type { RemoteSessionLifecycleAdapter } from "./remote-session-lifecycle.js";
 import type { RemoteSessionInfo } from "./server-types.js";
 import type { ProxyResult } from "./utils/remote-proxy.js";
@@ -36,15 +35,31 @@ const executor = { id: "e1", name: "build", command: "pnpm build", workspace_id:
 
 type ToolResult = Record<string, unknown>;
 
+/**
+ * The hub runs nothing itself: every project lives on the machine "srv". Its
+ * `agent_mode`/`executor_mode` default to the legacy "local" alias, which the
+ * commander resolves to that (primary) machine. Unless a test scripts
+ * `remoteStart` itself, the machine's worker is emulated: it refuses an
+ * executor already `running` there, and otherwise spawns it (`start`, which
+ * may observe the spawn via `onSpawn`) under the identity the hub asked for.
+ */
+const AGENT = "remote-srv-p1-agent-1";
+
 function setup(opts: {
   remote?: boolean;
-  /** Called inside processManager.start, before it returns (e.g. an instant exit). */
-  onLocalStart?: (processId: string) => void;
+  /** Called inside the emulated worker's spawn, before the start answers (e.g. an instant exit). */
+  onSpawn?: (processId: string) => void;
+  /** Processes of this executor already running on the machine. */
   running?: Array<{ processId: string; isRunning: boolean }>;
   remoteStart?: (request: RemoteStartRequest) => Promise<RemoteStartOutcome>;
-  /** Whether the hub is still re-delivering the start of this local process id. */
+  /** Whether the hub is still re-delivering the start of this process id. */
   retrying?: (processId: string) => boolean;
-  /** The local agent session on the branch, for sendToAgentSession. */
+  /**
+   * The coding agent on the branch, on the machine (its mapping is `id`), for
+   * sendToAgentSession: its worker head reports `status` and the latest entry
+   * (`entries - 1`, advanced by each of its completions); `send` answers the
+   * message POST.
+   */
   agent?: { id: string; status: string; entries: number; send?: () => Promise<boolean> };
   /** Run the coding agent on a remote: the branch's remote session. */
   remoteAgent?: boolean;
@@ -68,36 +83,50 @@ function setup(opts: {
     remoteServers: { getById: vi.fn(async () => ({ id: "srv" })), getAll: vi.fn(async () => []) },
     projectRemotes: {
       getByProjectAndServer: vi.fn(async () => ({ remote_path: "/remote/repo" })),
-      getByProject: vi.fn(async () => []),
+      getByProject: vi.fn(async () => [{ remote_server_id: "srv", remote_path: "/remote/repo" }]),
     },
   } as unknown as Storage;
-  const start = vi.fn(async (_executor: unknown, _base: string, _skipDb: boolean, processId: string) => {
-    opts.onLocalStart?.(processId);
-    return processId;
-  });
-  const processManager = {
-    start,
-    getProcessesByExecutorId: vi.fn(() => opts.running ?? []),
-  } as unknown as ProcessManager;
-  const sendUserMessage = vi.fn(opts.agent?.send ?? (async () => true));
+  // The emulated worker's spawn of a fresh process.
+  const start = vi.fn((processId: string) => { opts.onSpawn?.(processId); });
+  const processManager = {} as unknown as ProcessManager;
   const agentSessionManager = {
     emitBranchActivityIfChanged: vi.fn(),
-    getSessionByBranch: vi.fn(() => opts.agent
-      ? { id: opts.agent.id, status: opts.agent.status, store: { entries: new Array(opts.agent.entries) } }
-      : null),
-    sendUserMessage,
   } as unknown as AgentSessionManager;
   const remoteSessionMap = new Map<string, RemoteSessionInfo>(opts.remoteAgent
     ? [["remote-srv-p1-rs1", { remoteServerId: "srv", remoteSessionId: "rs1", branch: "dev" }]]
     : []);
+  const sendUserMessage = vi.fn(opts.agent?.send ?? (async () => true));
+  if (opts.agent) {
+    const agent = opts.agent;
+    remoteSessionMap.set(agent.id, { remoteServerId: "srv", remoteSessionId: "agent-rs", branch: "dev" });
+    let latestEntryIndex = agent.entries - 1;
+    bus.subscribe((event) => {
+      if (event.type === "session:taskCompleted" && event.sessionId === agent.id && typeof event.turnEndEntryIndex === "number") {
+        latestEntryIndex = Math.max(latestEntryIndex, event.turnEndEntryIndex);
+      }
+    });
+    proxy.handler = async (method, path) => {
+      if (method === "GET" && path.endsWith("/history-head")) {
+        return { ok: true, status: 200, data: { status: agent.status, latestEntryIndex, lastTurnEndEntryIndex: latestEntryIndex } };
+      }
+      if (method === "POST" && path.endsWith("/message")) {
+        return await sendUserMessage() ? { ok: true, status: 200, data: {} } : { ok: false, status: 500, data: {} };
+      }
+      return { ok: true, status: 200, data: {} };
+    };
+  }
   const manager = new ChatSessionManager(storage, processManager, agentSessionManager, remoteSessionMap, new Map(), {} as RemotePatchCache);
   const lifecycleStart = vi.fn(async () => opts.spawn?.(bus));
-  manager.setSessionLifecycle(
-    { start: lifecycleStart } as unknown as AgentSessionLifecycleService,
-    { start: lifecycleStart } as unknown as RemoteSessionLifecycleAdapter,
-  );
+  manager.setSessionLifecycle({ start: lifecycleStart } as unknown as RemoteSessionLifecycleAdapter);
   manager.setEventBus(bus);
-  const remoteStart = vi.fn(opts.remoteStart ?? (async () => ({ kind: "unknown", error: "unset" }) as RemoteStartOutcome));
+  const worker = async (request: RemoteStartRequest): Promise<RemoteStartOutcome> => {
+    const running = (opts.running ?? []).find((process) => process.isRunning);
+    if (running) return { kind: "already_running", processId: running.processId } as RemoteStartOutcome;
+    const processId = `remote-e1-${request.processId}`;
+    start(processId);
+    return { kind: "started", processId } as RemoteStartOutcome;
+  };
+  const remoteStart = vi.fn(opts.remoteStart ?? worker);
   manager.setRemoteExecutorStarts({ start: remoteStart, isRetrying: vi.fn(opts.retrying ?? (() => false)) } as unknown as RemoteExecutorStarts);
 
   const chatId = manager.getOrCreateSession("p1", "dev", "u1");
@@ -167,7 +196,7 @@ describe("commander executor operations", () => {
   it("correlates a process that exits before start() returns", async () => {
     let bus: EventBus | undefined;
     const ctx = setup({
-      onLocalStart: (processId) => bus?.emit({ type: "executor:stopped", projectId: "p1", executorId: "e1", processId, exitCode: 0 }),
+      onSpawn: (processId) => bus?.emit({ type: "executor:stopped", projectId: "p1", executorId: "e1", processId, exitCode: 0 }),
     });
     bus = ctx.bus;
     await ctx.run("call-1");
@@ -459,22 +488,22 @@ describe("agent task completion provenance", () => {
   });
 
   it("drops an agent-window task while listening is off, delivers a dispatched one", async () => {
-    const { bus, send, settle, delivered } = setup({ agent: { id: "agent-1", status: "stopped", entries: 4 } });
-    bus.emit(completed("agent-1", 3));
+    const { bus, send, settle, delivered } = setup({ agent: { id: AGENT, status: "stopped", entries: 4 } });
+    bus.emit(completed(AGENT, 3));
     await send("call-1");
-    bus.emit(completed("agent-1", 7));
+    bus.emit(completed(AGENT, 7));
     await settle();
     expect(delivered).toHaveLength(1);
     expect(delivered[0]).toMatch(/Operation: call-1/);
   });
 
   it("a repeated completion of the previous task does not take the next task's place", async () => {
-    const { bus, send, settle, delivered } = setup({ agent: { id: "agent-1", status: "stopped", entries: 2 } });
+    const { bus, send, settle, delivered } = setup({ agent: { id: AGENT, status: "stopped", entries: 2 } });
     await send("call-1");
-    bus.emit(completed("agent-1", 5));
+    bus.emit(completed(AGENT, 5));
     await send("call-2");
-    bus.emit(completed("agent-1", 5));
-    bus.emit(completed("agent-1", 9));
+    bus.emit(completed(AGENT, 5));
+    bus.emit(completed(AGENT, 9));
     await settle();
     expect(delivered).toHaveLength(2);
     expect(delivered[0]).toMatch(/Operation: call-1/);
@@ -485,8 +514,8 @@ describe("agent task completion provenance", () => {
     let bus: EventBus | undefined;
     const ctx = setup({
       agent: {
-        id: "agent-1", status: "stopped", entries: 2,
-        send: async () => { bus?.emit(completed("agent-1", 4)); return true; },
+        id: AGENT, status: "stopped", entries: 2,
+        send: async () => { bus?.emit(completed(AGENT, 4)); return true; },
       },
     });
     bus = ctx.bus;
@@ -497,10 +526,10 @@ describe("agent task completion provenance", () => {
 
   it("a failed delivery claims nothing", async () => {
     const { bus, send, settle, delivered } = setup({
-      agent: { id: "agent-1", status: "stopped", entries: 2, send: async () => false },
+      agent: { id: AGENT, status: "stopped", entries: 2, send: async () => false },
     });
     expect(await send("call-1")).toMatchObject({ success: false });
-    bus.emit(completed("agent-1", 5));
+    bus.emit(completed(AGENT, 5));
     await settle();
     expect(delivered).toEqual([]);
   });
@@ -668,15 +697,15 @@ describe("pending registry", () => {
 
   it("owes a dispatched task's reply until its turn end; a failed delivery owes nothing", async () => {
     const completed = (turnEndEntryIndex: number) => ({
-      type: "session:taskCompleted" as const, projectId: "p1", branch: "dev", sessionId: "agent-1", summaryText: "done", turnEndEntryIndex,
+      type: "session:taskCompleted" as const, projectId: "p1", branch: "dev", sessionId: AGENT, summaryText: "done", turnEndEntryIndex,
     });
-    const ok = setup({ agent: { id: "agent-1", status: "stopped", entries: 2 } });
+    const ok = setup({ agent: { id: AGENT, status: "stopped", entries: 2 } });
     await ok.send("call-1");
     expect(owed(ok.manager, ok.chatId)).toEqual(["agent_dispatch:call-1"]);
     ok.bus.emit(completed(5));
     expect(owed(ok.manager, ok.chatId)).toEqual([]);
 
-    const failed = setup({ agent: { id: "agent-1", status: "stopped", entries: 2, send: async () => false } });
+    const failed = setup({ agent: { id: AGENT, status: "stopped", entries: 2, send: async () => false } });
     await failed.send("call-1");
     expect(owed(failed.manager, failed.chatId)).toEqual([]);
   });
@@ -706,7 +735,7 @@ describe("pending registry", () => {
 describe("waiting deadlines", () => {
   const hours = (n: number) => n * 60 * 60_000;
   it("gives up on a dispatched task's reply after two hours and tells the open turn", async () => {
-    const { manager, chatId, send, delivered } = setup({ agent: { id: "agent-1", status: "stopped", entries: 2 } });
+    const { manager, chatId, send, delivered } = setup({ agent: { id: AGENT, status: "stopped", entries: 2 } });
     await send("call-1");
     manager.expireOverdue(Date.now() + hours(1));
     expect(delivered).toEqual([]);
@@ -715,15 +744,15 @@ describe("waiting deadlines", () => {
     expect(manager.getSession(chatId)!.pending.hasOpen()).toBe(false);
     expect(delivered).toHaveLength(1);
     expect(delivered[0]).toMatch(/^\[Agent Event: No Reply\]/);
-    expect(delivered[0]).toMatch(/coding agent agent-1/);
+    expect(delivered[0]).toContain(`coding agent ${AGENT}`);
     expect(delivered[0]).toMatch(/outcome is unknown/);
   });
 
   it("a late reply after the deadline still reaches the chat, linked to its dispatch", async () => {
-    const { manager, chatId, bus, send, settle, delivered } = setup({ agent: { id: "agent-1", status: "stopped", entries: 2 } });
+    const { manager, chatId, bus, send, settle, delivered } = setup({ agent: { id: AGENT, status: "stopped", entries: 2 } });
     await send("call-1");
     manager.expireOverdue(Date.now() + hours(3));
-    bus.emit({ type: "session:taskCompleted", projectId: "p1", branch: "dev", sessionId: "agent-1", summaryText: "done", turnEndEntryIndex: 5 });
+    bus.emit({ type: "session:taskCompleted", projectId: "p1", branch: "dev", sessionId: AGENT, summaryText: "done", turnEndEntryIndex: 5 });
     await settle();
     expect(delivered).toHaveLength(2);
     expect(delivered[1]).toMatch(/Operation: call-1/);
@@ -744,7 +773,7 @@ describe("waiting deadlines", () => {
   });
 
   it("with no open turn the wait just ends quietly", async () => {
-    const { manager, chatId, send, delivered } = setup({ agent: { id: "agent-1", status: "stopped", entries: 2 } });
+    const { manager, chatId, send, delivered } = setup({ agent: { id: AGENT, status: "stopped", entries: 2 } });
     await send("call-1");
     manager.getSession(chatId)!.turn = null;
     manager.expireOverdue(Date.now() + hours(3));
@@ -782,6 +811,8 @@ describe("work of a stopped turn", () => {
     const { manager, chatId, bus, spawnAgent, settle, delivered } = setup({ spawn: () => new Promise((resolve) => { activate = resolve; }) });
     const call = spawnAgent("call-1");
     await vi.waitFor(() => expect(manager.getSession(chatId)!.pending.hasOpen()).toBe(true));
+    // The machine's start is under way (the spawn resolves the machine first).
+    await vi.waitFor(() => expect(activate).toBeTypeOf("function"));
     stopTurn(manager, chatId);
 
     activate({ kind: "activated", view: { sessionId: "new-agent", userEntryIndex: 0 } });

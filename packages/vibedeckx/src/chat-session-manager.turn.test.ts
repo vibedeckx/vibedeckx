@@ -13,8 +13,8 @@ import type { Storage } from "./storage/types.js";
 import type { ProcessManager } from "./process-manager.js";
 import type { AgentSessionManager } from "./agent-session-manager.js";
 import type { RemotePatchCache } from "./remote-patch-cache.js";
-import type { AgentSessionLifecycleService } from "./agent-session-lifecycle.js";
-import type { RemoteExecutorStarts, RemoteStartOutcome } from "./remote-executor-starts.js";
+import type { RemoteExecutorStarts, RemoteStartOutcome, RemoteStartRequest } from "./remote-executor-starts.js";
+import type { RemoteExecutorInfo } from "./server-types.js";
 import type { RemoteSessionLifecycleAdapter } from "./remote-session-lifecycle.js";
 
 vi.mock("./utils/chat-model.js", () => ({ resolveChatModel: vi.fn() }));
@@ -65,6 +65,12 @@ const explicitPlan = () => chatPlanSchema.parse({
 
 const executor = { id: "e1", name: "build", command: "pnpm build", workspace_id: "w1", executor_type: "command", prompt_provider: null, cwd: null, pty: true };
 
+/**
+ * The project lives on the machine "srv" (the hub runs nothing itself). Its
+ * worker is emulated: a start spawns under the identity the hub asked for
+ * (`start` records it), the hub's map of remote processes reports it alive
+ * while `running` (default true), and `lastRow` is its process record.
+ */
 function setup(doStream: MockLanguageModelV3["doStream"], opts: { running?: boolean; lastRow?: Record<string, unknown> } = {}) {
   const model = new MockLanguageModelV3({ doStream });
   vi.mocked(resolveChatModel).mockResolvedValue(model);
@@ -80,26 +86,45 @@ function setup(doStream: MockLanguageModelV3["doStream"], opts: { running?: bool
     executors: { getByWorkspaceId: vi.fn(async () => [executor]), getById: vi.fn(async () => executor) },
     executorProcesses: {
       getLastByExecutorId: vi.fn(async () => opts.lastRow ?? processRow),
+    },
+    remoteExecutorProcesses: {
       getById: vi.fn(async (id: string) => ({ ...(opts.lastRow ?? processRow), id })),
     },
     remoteServers: { getById: vi.fn(async () => null), getAll: vi.fn(async () => []) },
-    projectRemotes: { getByProject: vi.fn(async () => []) },
+    projectRemotes: {
+      getByProject: vi.fn(async () => [{ remote_server_id: "srv", remote_path: "/remote/repo" }]),
+      getByProjectAndServer: vi.fn(async () => ({ remote_server_id: "srv", remote_path: "/remote/repo" })),
+    },
     notificationOutbox: { insert: outboxInsert },
   } as unknown as Storage;
-  const start = vi.fn(async (_executor: unknown, _base: string, _skipDb: boolean, processId: string) => processId);
+  // The worker's spawns, by the process id the hub correlates them under.
+  const start = vi.fn((processId: string) => processId);
+  const spawned = new Set<string>();
+  class LiveRemoteProcesses extends Map<string, RemoteExecutorInfo> {
+    override has(processId: string): boolean {
+      return super.has(processId) || (spawned.has(processId) && (opts.running ?? true));
+    }
+  }
+  const remoteExecutorMap = new LiveRemoteProcesses();
   const processManager = {
-    start,
     getProcessesByExecutorId: vi.fn(() => []),
-    isRunning: vi.fn(() => opts.running ?? true),
-    subscribe: vi.fn(() => () => {}),
   } as unknown as ProcessManager;
   const emitBranchActivityIfChanged = vi.fn();
   const manager = new ChatSessionManager(
     storage, processManager,
     { emitBranchActivityIfChanged, getCurrentBranchActivity: vi.fn(() => "main-running") } as unknown as AgentSessionManager,
-    new Map(), new Map(), {} as RemotePatchCache,
+    new Map(), remoteExecutorMap, {} as RemotePatchCache,
   );
   manager.setEventBus(bus);
+  manager.setRemoteExecutorStarts({
+    start: vi.fn(async (request: RemoteStartRequest) => {
+      const processId = `remote-e1-${request.processId}`;
+      spawned.add(processId);
+      start(processId);
+      return { kind: "started", processId };
+    }),
+    isRetrying: vi.fn(() => false),
+  } as unknown as RemoteExecutorStarts);
   managers.push(manager);
   const milestones = vi.fn();
   manager.setMilestoneListener(milestones);
@@ -124,7 +149,6 @@ afterEach(() => {
 
 type Internal = {
   deliver: (id: string, arrival: { source: "user" | "result" | "notice" | "nudge"; content: string }) => void;
-  startTerminalWatcher: (sessionId: string, terminalId: string, turnId: string | null) => void;
   startRemoteTerminalWatcher: (sessionId: string, terminalId: string, info: { remoteServerId: string; remoteProcessId: string }, turnId: string | null) => void;
   reverseConnectManager: unknown;
   createTools: (projectId: string, branch: string | null, sessionId?: string) => Record<string, { needsApproval?: unknown }>;
@@ -149,7 +173,7 @@ describe("commander turns", () => {
     expect(turn).toMatchObject({ status: "waiting", openedBy: "user", streams: 1 });
     expect(turnEnds(manager, id)).toBe(0);
 
-    stop(start.mock.calls[0][3]);
+    stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     expect(phase).toBe(3);
     expect(turn!.streams).toBe(2);
@@ -230,7 +254,7 @@ describe("commander turns", () => {
     expect(manager.getSession(id)!.turn!.userPresent).toBe(true);
     expect(approvalNeeded()).toBe(false);
 
-    stop(start.mock.calls[0][3]);
+    stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(phase).toBe(2));
     await idle();
     expect(manager.getSession(id)!.turn!.userPresent).toBe(false);
@@ -277,7 +301,7 @@ describe("commander turns", () => {
         case 0: return call("run", "runExecutor", { executorName: "build" });
         case 1:
           // The finish lands mid-stream; its executor lookup is still pending when the stream ends.
-          ctx.stop(ctx.start.mock.calls[0][3]);
+          ctx.stop(ctx.start.mock.calls[0][0]);
           return text("Checking.");
         case 2: return call("finish", "complete_task", { summary: "Built" });
         case 3: return text("Built.");
@@ -308,22 +332,6 @@ describe("commander turns", () => {
 
 describe("terminal watch that goes quiet", () => {
   afterEach(() => { vi.useRealTimers(); });
-
-  it("a local watch with no output reports that instead of stopping silently", () => {
-    vi.useFakeTimers();
-    const { manager, id } = setup(async () => text("unused"));
-    const internal = manager as unknown as Internal;
-    const delivered: string[] = [];
-    vi.spyOn(internal, "deliver").mockImplementation((_id, arrival) => { delivered.push(arrival.content); });
-    manager.getSession(id)!.turn = openTurn({ source: "user", content: "watch it" }, "turn-1");
-    internal.startTerminalWatcher(id, "t1", "turn-1");
-    expect(manager.getSession(id)!.pending.isOpen("terminal_watch", "t1")).toBe(true);
-
-    vi.advanceTimersByTime(60_000);
-    expect(manager.getSession(id)!.pending.hasOpen()).toBe(false);
-    expect(delivered).toHaveLength(1);
-    expect(delivered[0]).toMatch(/^\[Terminal Event: No New Output\]\nTerminal: t1/);
-  });
 
   it("a remote watch with no output reports that too", () => {
     vi.useFakeTimers();
@@ -373,7 +381,7 @@ describe("complete_task and wait", () => {
     expect(manager.getSession(id)!.taskCompleted).toBe(false);
     expect(manager.getSession(id)!.turn?.status).toBe("waiting");
 
-    stop(start.mock.calls[0][3]);
+    stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     expect(toolResults(manager, id, "complete_task")[1]).toMatchObject({ completed: true });
     expect(turnEnds(manager, id)).toBe(1);
@@ -423,7 +431,7 @@ describe("complete_task and wait", () => {
     await vi.waitFor(() => expect(phase).toBe(3));
     await idle();
     expect(woken).toContain("[Wait Timeout]");
-    expect(woken).toContain('executor \\"build\\" on local');
+    expect(woken).toContain('executor \\"build\\" on srv');
     expect(manager.getSession(id)!.turn).toMatchObject({ status: "waiting", userPresent: false });
   });
 
@@ -445,7 +453,7 @@ describe("complete_task and wait", () => {
     const timers = (manager as unknown as { waitTimers: Map<string, unknown> }).waitTimers;
     expect(timers.has(id)).toBe(true);
 
-    stop(start.mock.calls[0][3]);
+    stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     expect(timers.has(id)).toBe(false);
     expect(phase).toBe(4);
@@ -479,7 +487,7 @@ describe("complete_task and wait", () => {
     });
     const { manager, id, start, stop, emitBranchActivityIfChanged } = ctx;
     // The run finishes before runExecutor even returns: its result lands in the inbox mid-stream.
-    start.mockImplementationOnce(async (_executor: unknown, _base: string, _skipDb: boolean, processId: string) => {
+    start.mockImplementationOnce((processId: string) => {
       stop(processId);
       return processId;
     });
@@ -518,7 +526,7 @@ describe("complete_task and wait", () => {
       switch (phase++) {
         case 0: return call("run", "runExecutor", { executorName: "build" });
         case 1:
-          ctx.stop(ctx.start.mock.calls[0][3]);
+          ctx.stop(ctx.start.mock.calls[0][0]);
           await vi.waitFor(() => expect(ctx.manager.getSession(ctx.id)!.turn!.inbox).toHaveLength(1));
           return call("t", tool, tool === "wait" ? {} : { summary: "Done" });
         // A refused complete_task leaves the rest of that stream to the model.
@@ -589,7 +597,7 @@ describe("complete_task and wait", () => {
     });
     (manager as unknown as { agentSessionManager: Record<string, unknown> }).agentSessionManager.getSessionByBranch = vi.fn(() => null);
     const never = { start: () => new Promise(() => {}) };
-    manager.setSessionLifecycle(never as unknown as AgentSessionLifecycleService, never as unknown as RemoteSessionLifecycleAdapter);
+    manager.setSessionLifecycle(never as unknown as RemoteSessionLifecycleAdapter);
     manager.spawnDeadlineMs = 30;
 
     await manager.sendMessage(id, "Get an agent on the login page");
@@ -619,7 +627,7 @@ describe("stopping a turn", () => {
     expect(turnEnds(manager, id)).toBe(1);
     expect(emitBranchActivityIfChanged).toHaveBeenLastCalledWith("p1", "dev", expect.objectContaining({ activity: "stopped" }));
 
-    stop(start.mock.calls[0][3]);
+    stop(start.mock.calls[0][0]);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(manager.getSession(id)!.turn).toBeNull();
     expect(phase).toBe(1);
@@ -643,7 +651,7 @@ describe("stopping a turn", () => {
     await idle();
     manager.stopGeneration(id);
 
-    stop(start.mock.calls[0][3]);
+    stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(phase).toBe(3));
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     expect(woken).toContain("[Executor Event: Process Finished]");
@@ -683,14 +691,17 @@ describe("stopping a turn", () => {
   it("Stop stops watching the turn's terminals", async () => {
     const { manager, id } = setup(async () => text("unused"));
     const internal = manager as unknown as Internal & { terminalWatchers: Map<string, unknown> };
+    internal.reverseConnectManager = {
+      isConnected: () => true, setChannelAdapter: vi.fn(), openVirtualChannel: vi.fn(), closeChannel: vi.fn(), sendChannelData: vi.fn(),
+    };
     const session = manager.getSession(id)!;
     session.turn = openTurn({ source: "user", content: "watch it" }, "turn-1");
     session.turn.status = "waiting";
-    internal.startTerminalWatcher(id, "t1", "turn-1");
-    expect(internal.terminalWatchers.has("t1")).toBe(true);
+    internal.startRemoteTerminalWatcher(id, "remote-t1", { remoteServerId: "srv", remoteProcessId: "rp1" }, "turn-1");
+    expect(internal.terminalWatchers.has("remote-t1")).toBe(true);
 
     manager.stopGeneration(id);
-    expect(internal.terminalWatchers.has("t1")).toBe(false);
+    expect(internal.terminalWatchers.has("remote-t1")).toBe(false);
     expect(session.pending.hasOpen()).toBe(false);
   });
 
@@ -736,7 +747,6 @@ describe("stopping a turn", () => {
 
     // turn-1's send finally answers.
     internal.startRemoteTerminalWatcher(id, "remote-t1", { remoteServerId: "srv", remoteProcessId: "rp1" }, "turn-1");
-    internal.startTerminalWatcher(id, "remote-t1", "turn-1");
     expect(internal.terminalWatchers.get("remote-t1")).toBe(watcher);
     expect(setChannelAdapter).toHaveBeenCalledTimes(1);
     expect(session.pending.open().map((item) => item.id)).toEqual(["remote-t1"]);
@@ -800,7 +810,7 @@ describe("long-running services", () => {
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     expect(manager.getEventListening(id)).toBe(false);
 
-    stop(start.mock.calls[0][3], 1);
+    stop(start.mock.calls[0][0], 1);
     await vi.waitFor(() => expect(phase).toBe(5));
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     expect(news).toContain("[Executor Event: Process Finished]");
@@ -824,7 +834,7 @@ describe("long-running services", () => {
     }));
     const { manager, id, start, stop } = ctx;
     // Exits before start() even returns: the start is never confirmed.
-    start.mockImplementationOnce(async (_executor: unknown, _base: string, _skipDb: boolean, processId: string) => {
+    start.mockImplementationOnce((processId: string) => {
       stop(processId, 1);
       return processId;
     });
@@ -860,7 +870,7 @@ describe("long-running services", () => {
     await idle();
     expect(manager.getSession(id)!.turn).toBeNull();
 
-    stop(start.mock.calls[0][3], 1);
+    stop(start.mock.calls[0][0], 1);
     await vi.waitFor(() => expect(phase).toBe(4));
     expect(news).toContain("long-running service you started");
   });
@@ -918,7 +928,7 @@ describe("what the UI sees of a turn", () => {
     await manager.sendMessage(id, "Build it");
     await idle();
     expect(statuses().at(-1)).toBe("waiting");
-    expect(turnStates().at(-1)).toEqual({ status: "waiting", waitingFor: ['executor "build" on local'] });
+    expect(turnStates().at(-1)).toEqual({ status: "waiting", waitingFor: ['executor "build" on srv'] });
     expect(emitBranchActivityIfChanged).toHaveBeenLastCalledWith("p1", "dev", expect.objectContaining({ activity: "main-waiting" }));
 
     manager.stopGeneration(id);
@@ -946,7 +956,7 @@ describe("what the model is shown (design §11)", () => {
     });
     await manager.sendMessage(id, "Build it");
     await idle();
-    stop(start.mock.calls[0][3]);
+    stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     // Woken by the finish, the model still has its own runExecutor call and result.
     expect(prompts[1]).toContain('"toolName":"runExecutor"');
