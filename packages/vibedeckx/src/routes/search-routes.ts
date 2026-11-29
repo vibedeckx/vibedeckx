@@ -7,7 +7,7 @@ import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
 import { bindRemoteSessionMapping } from "../remote-agent-sessions.js";
 
 const searchRoutes: FastifyPluginAsync = async (fastify) => {
-  // Worker-side (also served locally in solo mode): full project catalog for
+  // Worker-side: full project catalog for
   // search-cache refresh. Reached through the remote proxy like the other
   // /api/path/* provider routes.
   fastify.get<{ Querystring: { path?: string } }>(
@@ -39,18 +39,8 @@ const searchRoutes: FastifyPluginAsync = async (fastify) => {
 
   const refresher = createSearchRefresher({
     storage: fastify.storage,
-    buildLocalCatalog: (projectId, projectPath) =>
-      buildSearchCatalog(
-        {
-          storage: fastify.storage,
-          getProcessAlive: (id) => fastify.agentSessionManager.getSessionProcessAlive(id),
-        },
-        projectId,
-        projectPath,
-      ),
     fetchRemoteCatalog: async (target: SearchTarget) => {
       const r = target.remote;
-      if (!r) throw new Error("remote target without remote config");
       const params = new URLSearchParams({ path: r.remotePath });
       const result = await proxyToRemoteAuto(
         r.serverId,

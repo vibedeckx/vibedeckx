@@ -3,21 +3,19 @@ import type { Storage, SearchCatalogSnapshot, SearchSyncState } from "../storage
 const DEFAULT_TTL_MS = 30_000;
 const DEFAULT_DEADLINE_MS = 5_000;
 const PER_WORKER_CONCURRENCY = 3;
-const LOCAL_CONCURRENCY = 4;
 const REMOTE_ACTIVITY_TARGET_LIMIT = 100;
 
+/** One project on one machine. The hub runs no project itself, so every target is a remote. */
 export interface SearchTarget {
   projectId: string;
   targetId: string;
-  projectPath?: string | null;
-  remote?: { serverId: string; remotePath: string };
+  remote: { serverId: string; remotePath: string };
 }
 
 export async function listSearchTargets(storage: Storage, userId?: string): Promise<SearchTarget[]> {
   const projects = await storage.projects.getAll(userId);
   const targets: SearchTarget[] = [];
   for (const p of projects) {
-    if (p.path) targets.push({ projectId: p.id, targetId: "local", projectPath: p.path });
     const remotes = await storage.projectRemotes.getByProject(p.id);
     for (const r of remotes) {
       targets.push({
@@ -52,7 +50,6 @@ export function computeCacheState(
 
 export interface RefreshDeps {
   storage: Storage;
-  buildLocalCatalog: (projectId: string, projectPath: string) => Promise<SearchCatalogSnapshot>;
   fetchRemoteCatalog: (target: SearchTarget) => Promise<SearchCatalogSnapshot>;
   ttlMs?: number;
   deadlineMs?: number;
@@ -88,9 +85,7 @@ export function createSearchRefresher(deps: RefreshDeps) {
         // Collection starts now: anything written through at or after this
         // instant is newer than the snapshot and must survive its apply.
         const collectedAt = now();
-        const snapshot = t.targetId === "local"
-          ? await deps.buildLocalCatalog(t.projectId, t.projectPath ?? "")
-          : await deps.fetchRemoteCatalog(t);
+        const snapshot = await deps.fetchRemoteCatalog(t);
         await deps.storage.searchCache.applyCatalogSnapshot(t.projectId, t.targetId, snapshot, collectedAt);
       } catch (err) {
         // A failed fetch must never delete cache rows — record and move on.
@@ -109,10 +104,10 @@ export function createSearchRefresher(deps: RefreshDeps) {
     for (const target of targets) {
       byWorker.set(target.targetId, [...(byWorker.get(target.targetId) ?? []), target]);
     }
-    const lanes = [...byWorker.entries()].map(([workerId, workerTargets]) =>
+    const lanes = [...byWorker.values()].map((workerTargets) =>
       runWithConcurrency(
         workerTargets.map((target) => () => refreshTarget(target)),
-        workerId === "local" ? LOCAL_CONCURRENCY : PER_WORKER_CONCURRENCY,
+        PER_WORKER_CONCURRENCY,
       ),
     );
     const all = Promise.all(lanes).then(() => undefined);

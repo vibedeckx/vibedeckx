@@ -6,6 +6,7 @@ import { execSync } from "child_process";
 import path from "path";
 
 const proxyMock = vi.hoisted(() => vi.fn());
+import { loopbackProxy } from "../__fixtures__/loopback-worker.js";
 vi.mock("../utils/remote-proxy.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils/remote-proxy.js")>()),
   proxyToRemoteAuto: proxyMock,
@@ -113,12 +114,20 @@ describe("GET /api/search and POST /api/search/refresh", () => {
     expect(["cold", "stale", "fresh"]).toContain(body.cacheState);
   });
 
-  it("refresh populates the local target's workspace cache, then search finds the branch", async () => {
+  it("refresh populates a machine's workspace cache, then search finds the branch", async () => {
+    // A hub project on "This machine" at repoDir; the app doubles as that
+    // machine's worker (p1, by path, is what the worker resolves).
+    await storage.projects.create({ id: "hub-p", name: "hub proj", path: null });
+    const machine = await storage.remoteServers.create({ name: "This machine" });
+    await storage.projectRemotes.add({ project_id: "hub-p", remote_server_id: machine.id, remote_path: repoDir });
+    proxyMock.mockReset();
+    proxyMock.mockImplementation(loopbackProxy({ [machine.id]: app }));
     let res = await app.inject({ method: "POST", url: "/api/search/refresh" });
     expect(res.statusCode).toBe(200);
     res = await app.inject({ method: "GET", url: "/api/search?q=main" });
     // repoDir is a git-init repo → its main workspace ('' sentinel, branch null) is cached
-    expect(res.json().workspaces.some((w: { branch: string | null }) => w.branch === null)).toBe(true);
+    expect(res.json().workspaces.some((w: { branch: string | null; projectId?: string }) => w.branch === null)).toBe(true);
+    expect(proxyMock).toHaveBeenCalledWith(machine.id, "GET", expect.stringContaining("/api/path/search-catalog"), undefined, expect.anything());
   });
 
   it("search caps and clamps limitPerGroup", async () => {

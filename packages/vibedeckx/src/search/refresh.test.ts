@@ -27,21 +27,21 @@ describe("search refresh", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("listSearchTargets: local target only when the project has a path; one target per linked remote", async () => {
+  it("listSearchTargets: one target per linked machine, never the hub itself", async () => {
     let targets = await listSearchTargets(storage);
     expect(targets).toEqual([
       expect.objectContaining({ projectId: "p1", targetId: serverId }),
     ]);
+    // A legacy project path is not a target: the hub runs no project itself.
     await storage.projects.create({ id: "p2", name: "local-proj", path: "/tmp/p2" });
     targets = await listSearchTargets(storage);
-    expect(targets.map((t) => t.targetId).sort()).toEqual(["local", serverId].sort());
+    expect(targets.map((t) => t.targetId)).toEqual([serverId]);
   });
 
   it("fetches due targets and applies snapshots", async () => {
     const fetched: string[] = [];
     const refresher = createSearchRefresher({
       storage,
-      buildLocalCatalog: async () => emptySnap,
       fetchRemoteCatalog: async (t) => { fetched.push(t.targetId); return emptySnap; },
     });
     await refresher.refreshAll();
@@ -56,7 +56,6 @@ describe("search refresh", () => {
     // sweep it — refreshTarget passes the fetch start time as collectedAt.
     const refresher = createSearchRefresher({
       storage,
-      buildLocalCatalog: async () => emptySnap,
       fetchRemoteCatalog: async () => { await wait(50); return emptySnap; },
     });
     const refreshing = refresher.refreshAll();
@@ -73,7 +72,6 @@ describe("search refresh", () => {
     let calls = 0;
     const refresher = createSearchRefresher({
       storage,
-      buildLocalCatalog: async () => emptySnap,
       fetchRemoteCatalog: async () => { calls++; return emptySnap; },
       ttlMs: 60_000,
     });
@@ -86,7 +84,6 @@ describe("search refresh", () => {
     let calls = 0;
     const refresher = createSearchRefresher({
       storage,
-      buildLocalCatalog: async () => emptySnap,
       fetchRemoteCatalog: async () => { calls++; await wait(50); return emptySnap; },
       ttlMs: 0, // always due
     });
@@ -97,7 +94,6 @@ describe("search refresh", () => {
   it("a failing fetch records the failure and does not throw", async () => {
     const refresher = createSearchRefresher({
       storage,
-      buildLocalCatalog: async () => emptySnap,
       fetchRemoteCatalog: async () => { throw new Error("boom"); },
     });
     await expect(refresher.refreshAll()).resolves.toBeUndefined();
@@ -109,7 +105,6 @@ describe("search refresh", () => {
   it("deadline: refreshAll returns even while a slow fetch is still running", async () => {
     const refresher = createSearchRefresher({
       storage,
-      buildLocalCatalog: async () => emptySnap,
       fetchRemoteCatalog: async () => { await wait(1_000); return emptySnap; },
       deadlineMs: 50,
     });
@@ -123,7 +118,6 @@ describe("search refresh", () => {
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     const refresher = createSearchRefresher({
       storage,
-      buildLocalCatalog: async () => emptySnap,
       fetchRemoteCatalog: async () => { await blocked; return emptySnap; },
       deadlineMs: 1,
     });
