@@ -4,10 +4,8 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { useAppConfig } from "@/hooks/use-app-config";
 import { useProjectRemotes } from "@/hooks/use-project-remotes";
 import {
-  FolderOpen,
   Loader2,
   X,
   Plus,
@@ -99,13 +97,8 @@ export function ProjectSettingsForm({
   onCancel,
 }: ProjectSettingsFormProps) {
   const { remotes, refresh: refreshRemotes } = useProjectRemotes(project.id);
-  const { config } = useAppConfig();
-  // Missing field (older server) → default to enabled. A project that already
-  // has a local folder keeps the field so it can still be cleared.
-  const showLocalFolder = config?.localProjectsEnabled !== false || !!project.path;
 
   const [name, setName] = useState(project.name);
-  const [path, setPath] = useState(project.path ?? "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [settingPrimaryRemoteId, setSettingPrimaryRemoteId] = useState<string | null>(null);
@@ -124,23 +117,16 @@ export function ProjectSettingsForm({
 
   useEffect(() => {
     setName(project.name);
-    setPath(project.path ?? "");
     setError("");
     resetAddRemoteFlow();
   }, [project.id]);
-
-  const handleSelectFolder = async () => {
-    const result = await api.selectFolder();
-    if (result.path) {
-      setPath(result.path);
-    }
-  };
 
   const handleOpenAddRemote = async () => {
     setAddRemoteStep("pick-server");
     try {
       const servers = await api.getRemoteServers();
-      setExistingServers(servers);
+      // "This machine" (the hub's built-in worker) first: it is the usual pick.
+      setExistingServers([...servers].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin)));
     } catch {
       setExistingServers([]);
     }
@@ -205,20 +191,14 @@ export function ProjectSettingsForm({
     }
   };
 
-  const hasLocalPath = path.trim().length > 0;
-
   const handleSubmit = async () => {
     if (!name.trim()) {
       setError("Project name is required");
       return;
     }
 
-    if (!hasLocalPath && remotes.length === 0) {
-      setError(
-        showLocalFolder
-          ? "Project must have at least a local folder or remote server"
-          : "Project must have at least one remote server"
-      );
+    if (remotes.length === 0) {
+      setError("Project must have at least one remote server");
       return;
     }
 
@@ -228,17 +208,11 @@ export function ProjectSettingsForm({
     try {
       const opts: {
         name?: string;
-        path?: string | null;
         remotePath?: string | null;
       } = {};
 
       if (name.trim() !== project.name) {
         opts.name = name.trim();
-      }
-
-      const newPath = hasLocalPath ? path.trim() : null;
-      if (newPath !== (project.path ?? null)) {
-        opts.path = newPath;
       }
 
       await onSave(project.id, opts);
@@ -261,30 +235,12 @@ export function ProjectSettingsForm({
           />
         </div>
 
-        {showLocalFolder && (
-        <div className="space-y-2">
-          <label className="text-sm font-medium">Local Folder</label>
-          <div className="flex gap-2">
-            <Input
-              value={path}
-              onChange={(e) => setPath(e.target.value)}
-              placeholder="/path/to/project (optional)"
-              className="flex-1"
-            />
-            <Button variant="outline" onClick={handleSelectFolder}>
-              <FolderOpen className="h-4 w-4" />
-            </Button>
-          </div>
-        </div>
-        )}
-
         <div className="space-y-3">
           <label className="text-sm font-medium">Remote Servers</label>
           <p className="text-xs text-muted-foreground">
             The primary remote is whose Git the sidebar describes: each workspace&apos;s
             merge status and uncommitted changes, plus the Files and Diff views. Where
             sessions run is chosen separately, in the session header.
-            {showLocalFolder && " When a local checkout exists, the sidebar reads it instead."}
           </p>
 
           {remotes.length > 0 && (

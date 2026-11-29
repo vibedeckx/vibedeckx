@@ -23,7 +23,6 @@ import { ProjectSettingsForm } from "./project-settings-form";
 const project: Project = {
   id: "p1",
   name: "Project 1",
-  path: null,
   is_remote: true,
   agent_mode: "local",
   executor_mode: "local",

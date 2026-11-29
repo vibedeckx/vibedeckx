@@ -21,7 +21,7 @@ export function applyDeliveryEvent(
   event: DeliveryEvent,
 ): Map<string, ExecutorDelivery> {
   if (event.type === "executor:started") {
-    const key = deliveryKey(event.executorId, event.target ?? "local");
+    const key = deliveryKey(event.executorId, event.target ?? "");
     if (!prev.has(key)) return prev;
     const next = new Map(prev);
     next.delete(key);

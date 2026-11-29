@@ -18,7 +18,7 @@ describe("getPersistedConfig — stale cache read", () => {
       "vibedeckx:app-config",
       JSON.stringify({
         authEnabled: true,
-        localProjectsEnabled: true,
+        previewLinks: true,
         discordInviteUrl: "https://discord.gg/staleinvite",
       }),
     );
@@ -29,6 +29,6 @@ describe("getPersistedConfig — stale cache read", () => {
     expect(config!.discordInviteUrl).toBeUndefined();
     // The non-ephemeral fields must still come through.
     expect(config!.authEnabled).toBe(true);
-    expect(config!.localProjectsEnabled).toBe(true);
+    expect(config!.previewLinks).toBe(true);
   });
 });

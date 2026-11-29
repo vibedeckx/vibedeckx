@@ -44,7 +44,7 @@ export function buildRunningProcessMaps(processes: ExecutorProcess[]): {
   const lastStartedProcess = new Map<string, RunningProcessEntry>();
 
   for (const proc of processes) {
-    const entry = { processId: proc.id, target: proc.target ?? "local" };
+    const entry = { processId: proc.id, target: proc.target ?? "" };
     const existing = runningProcesses.get(proc.executor_id);
     if (existing) {
       existing.push(entry);
@@ -164,7 +164,7 @@ export function useExecutors(
   const fetchRunningProcesses = useCallback(async () => {
     try {
       const processes = await api.getRunningProcesses();
-      console.log(`[useExecutors] fetchRunningProcesses: ${processes.length} running`, processes.map(p => `${p.executor_id}/${p.id}/${(p as unknown as Record<string, unknown>).target ?? "local"}`));
+      console.log(`[useExecutors] fetchRunningProcesses: ${processes.length} running`, processes.map(p => `${p.executor_id}/${p.id}/${(p as unknown as Record<string, unknown>).target ?? ""}`));
       const { runningProcesses: processMap, lastStartedProcess: lastStartedMap } = buildRunningProcessMaps(processes);
       setRunningProcesses(processMap);
       setLastStartedProcess((prev) => {
@@ -229,7 +229,7 @@ export function useExecutors(
     };
 
     if (data.type === "executor:started" || data.type === "executor:stopped") {
-      console.log(`[useExecutors] SSE received: ${data.type} executor=${data.executorId} process=${data.processId} target=${data.target ?? "local"} project=${data.projectId}`);
+      console.log(`[useExecutors] SSE received: ${data.type} executor=${data.executorId} process=${data.processId} target=${data.target ?? ""} project=${data.projectId}`);
     }
 
     // No projectId (or a mismatch) means this event isn't ours.
@@ -252,12 +252,12 @@ export function useExecutors(
         const entries = prev.get(data.executorId) ?? [];
         if (entries.some(e => e.processId === data.processId)) return prev;
         const newMap = new Map(prev);
-        newMap.set(data.executorId, [...entries, { processId: data.processId, target: data.target ?? "local" }]);
+        newMap.set(data.executorId, [...entries, { processId: data.processId, target: data.target ?? "" }]);
         return newMap;
       });
       setLastStartedProcess((prev) => {
         const newMap = new Map(prev);
-        newMap.set(data.executorId, { processId: data.processId, target: data.target ?? "local" });
+        newMap.set(data.executorId, { processId: data.processId, target: data.target ?? "" });
         return newMap;
       });
       // Optimistically refresh "Last run" for this target so the hover
@@ -266,7 +266,7 @@ export function useExecutors(
       updateEveryList((prev) =>
         prev.map((e) => {
           if (e.id !== data.executorId) return e;
-          const targetKey = data.target ?? "local";
+          const targetKey = data.target ?? "";
           return {
             ...e,
             last_runs: {
@@ -357,7 +357,7 @@ export function useExecutors(
 
   // Start executor
   const startExecutor = useCallback(async (executorId: string, retryProcessId?: string) => {
-    const target = executorMode ?? "local";
+    const target = executorMode ?? "";
     const trackRunning = (processId: string) => {
       setRunningProcesses((prev) => {
         const entries = prev.get(executorId) ?? [];
@@ -417,7 +417,7 @@ export function useExecutors(
   // Stop executor
   const stopExecutor = useCallback(async (executorId: string, processId?: string) => {
     const entries = runningProcesses.get(executorId);
-    const targetEntry = entries?.find(e => e.target === (executorMode ?? "local"));
+    const targetEntry = entries?.find(e => e.target === (executorMode ?? ""));
     const targetProcessId = processId || targetEntry?.processId;
     if (!targetProcessId) return;
 
@@ -521,7 +521,7 @@ export function useExecutors(
   // even if executor:stopped arrives before React renders the started state.
   const executorsWithProcess: ExecutorWithProcess[] = executors.map((executor) => {
     const entries = runningProcesses.get(executor.id);
-    const targetMode = executorMode ?? "local";
+    const targetMode = executorMode ?? "";
     const match = entries?.find(e => e.target === targetMode);
     const lastStarted = lastStartedProcess.get(executor.id);
     const lastStartedMatch = lastStarted?.target === targetMode ? lastStarted : undefined;

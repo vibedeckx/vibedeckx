@@ -10,8 +10,8 @@ export function remoteNameMap(remotes: ProjectRemote[]): Map<string, string> {
 }
 
 /**
- * Where a session or run lives, branch first: the bare branch locally,
- * "<branch> · <remote>" anywhere else. The branch is what the reader scans
+ * Where a session or run lives, branch first: "<branch> · <remote>" (the bare
+ * branch for history from when the hub ran projects itself, target "local"). The branch is what the reader scans
  * for, so it leads and the machine qualifies it. A target with no matching
  * remote left on the project falls back to its id rather than disappearing.
  */

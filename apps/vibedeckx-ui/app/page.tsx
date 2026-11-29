@@ -43,7 +43,7 @@ import { AppSidebar, PageHeader, type ActiveView } from '@/components/layout';
 import { TasksView, type TasksOpenRequest } from '@/components/task';
 import { TaskDetailDialog } from '@/components/task/task-detail-dialog';
 import { requestProposalCardFocus } from '@/lib/proposal-card-focus';
-import { api, type ExecutionMode, type Task, type Worktree, type SearchResultWorkspace, type SearchResultSession } from '@/lib/api';
+import { api, type Task, type Worktree, type SearchResultWorkspace, type SearchResultSession } from '@/lib/api';
 import { QuickSwitcher } from '@/components/search/quick-switcher';
 import { touchRecentSessionOpen, touchSessionStarted, updateCachedSessionTitle } from '@/lib/quick-switcher-cache';
 import { toast } from 'sonner';
@@ -536,7 +536,7 @@ export default function Home() {
       sessionId: startedSession.id,
       projectId: startedSession.projectId,
       projectName: startedProject?.name ?? '',
-      targetId: startedProject?.agent_mode ?? 'local',
+      targetId: startedProject?.agent_mode ?? '',
       branch: startedSession.branch,
     });
     // Sidebar rows mean "holds a process" — the gate and the row shape live in
@@ -645,7 +645,7 @@ export default function Home() {
         pendingWorkspaceRef.current = undefined;
         setSessionNavPending(false);
         setBranchNavPending(false);
-        const placement = workspacePlacement(target, currentProject?.agent_mode ?? 'local');
+        const placement = workspacePlacement(target, currentProject?.agent_mode ?? '');
         if (placement.kind === 'absent') {
           setMissingOnRemote(placement.missing);
           return;
@@ -808,9 +808,11 @@ export default function Home() {
   const resolveProjectForTarget = useCallback(async (projectId: string, targetId: string) => {
     const project = projects.find((p) => p.id === projectId);
     if (!project) return null;
-    const desiredMode = targetId === "local" ? "local" : targetId;
-    if ((project.agent_mode ?? "local") !== desiredMode) {
-      return updateProject(project.id, { agentMode: desiredMode });
+    // No machine named (or a legacy "local"/"remote" alias, which means the
+    // primary): stay where the project already is.
+    if (!targetId || targetId === "local" || targetId === "remote") return project;
+    if (project.agent_mode !== targetId) {
+      return updateProject(project.id, { agentMode: targetId });
     }
     return project;
   }, [projects, updateProject]);
@@ -994,7 +996,7 @@ export default function Home() {
   // only gets a word.
   const handleSidebarBranchChange = useCallback((branch: string | null) => {
     const worktree = branch === null ? undefined : worktrees.find((w) => w.branch === branch);
-    const placement = workspacePlacement(worktree, currentProject?.agent_mode ?? 'local');
+    const placement = workspacePlacement(worktree, currentProject?.agent_mode ?? '');
     if (placement.kind === 'absent') {
       setMissingOnRemote(placement.missing);
       return;
@@ -1037,7 +1039,7 @@ Please proceed step by step and let me know if there are any issues or conflicts
     agentRef.current?.submitMessage(prompt);
   }, []);
 
-  const handleAgentModeChange = useCallback(async (mode: ExecutionMode) => {
+  const handleAgentModeChange = useCallback(async (mode: string) => {
     if (!currentProject) return;
     try {
       await updateProject(currentProject.id, { agentMode: mode });
@@ -1046,7 +1048,7 @@ Please proceed step by step and let me know if there are any issues or conflicts
     }
   }, [currentProject, updateProject]);
 
-  const handleExecutorModeChange = useCallback(async (mode: ExecutionMode) => {
+  const handleExecutorModeChange = useCallback(async (mode: string) => {
     if (!currentProject) return;
     try {
       await updateProject(currentProject.id, { executorMode: mode });
@@ -1427,7 +1429,6 @@ Please proceed step by step and let me know if there are any issues or conflicts
             <div className="flex-1 overflow-hidden">
               <SchedulesView
                 projectId={currentProject?.id ?? ""}
-                hasLocal={!!currentProject?.path}
                 schedules={schedules}
                 loading={schedulesLoading}
                 selectedId={selectedScheduleId}
@@ -1476,7 +1477,6 @@ Please proceed step by step and let me know if there are any issues or conflicts
         {currentProject && (
           <CreateWorktreeDialog
             projectId={currentProject.id}
-            project={currentProject}
             open={createWorktreeDialogOpen}
             onOpenChange={(open) => {
               setCreateWorktreeDialogOpen(open);

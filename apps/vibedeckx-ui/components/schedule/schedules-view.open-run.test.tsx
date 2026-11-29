@@ -22,7 +22,7 @@ const schedule: Schedule = {
   name: "Nightly tests",
   cron_expr: "0 0 * * *",
   timezone: "UTC",
-  target: "local",
+  target: "srv-1",
   enabled: true,
   run_type: "command",
   prompt_provider: null,

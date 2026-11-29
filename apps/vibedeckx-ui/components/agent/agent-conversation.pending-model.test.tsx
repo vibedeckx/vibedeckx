@@ -457,7 +457,7 @@ describe("AgentConversation pendingModel", () => {
         <AgentConversation
           projectId="pA"
           branch="featA"
-          project={{ id: "pA", name: "pA", path: "/tmp/pA" } as never}
+          project={{ id: "pA", name: "pA" } as never}
           setSessionUrlParam={setSessionUrlParam}
           onSessionSelected={onSessionSelected}
         />,
@@ -631,7 +631,7 @@ describe("AgentConversation pendingModel", () => {
             <AgentConversation
               projectId="pA"
               branch="featA"
-              project={{ id: "pA", name: "pA", path: "/tmp/pA", agent_mode: agentMode } as never}
+              project={{ id: "pA", name: "pA", agent_mode: agentMode } as never}
             />,
           );
         });
@@ -779,7 +779,7 @@ describe("AgentConversation pendingModel", () => {
             <AgentConversation
               projectId="pA"
               branch="featA"
-              project={{ id: "pA", name: "pA", path: "/tmp/pA" } as never}
+              project={{ id: "pA", name: "pA" } as never}
               taskSessionRequest={request}
               onTaskSessionRequestHandled={onHandled}
             />,

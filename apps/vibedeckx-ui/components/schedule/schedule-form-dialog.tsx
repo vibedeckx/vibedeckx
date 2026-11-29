@@ -8,7 +8,6 @@ import {
   GitBranch,
   Info,
   Loader2,
-  Monitor,
   Plus,
   Server,
   Trash2,
@@ -97,7 +96,6 @@ export function ScheduleFormDialog({
   initial,
   worktrees,
   projectId,
-  hasLocal = true,
   onOpenRun,
   onDelete,
 }: {
@@ -108,9 +106,6 @@ export function ScheduleFormDialog({
   initial?: Schedule | null;
   worktrees: Worktree[];
   projectId?: string;
-  /** Whether the project has a local path. SaaS projects are remote-only, so
-   *  "Local" is not offered and a new task defaults to the first remote. */
-  hasLocal?: boolean;
   /** Edit mode: "Open run" on the last-run strip. The dialog closes itself first. */
   onOpenRun?: (run: ScheduleRun) => void;
   /** Edit mode: "Delete task" in the footer. The dialog closes itself first. */
@@ -119,7 +114,7 @@ export function ScheduleFormDialog({
   const [name, setName] = useState("");
   const [cronExpr, setCronExpr] = useState("0 9 * * *");
   const [timezone, setTimezone] = useState("");
-  const [target, setTarget] = useState<string>("local");
+  const [target, setTarget] = useState<string>("");
   const [remotes, setRemotes] = useState<ProjectRemote[]>([]);
   const [runType, setRunType] = useState<"command" | "prompt">("command");
   const [promptProvider, setPromptProvider] = useState<PromptProvider>("claude");
@@ -141,8 +136,10 @@ export function ScheduleFormDialog({
     setName(initial?.name ?? "");
     setCronExpr(initial?.cron_expr ?? "0 9 * * *");
     setTimezone(initial?.timezone ?? browserTimezone());
-    // "" = no target yet: a remote-only project waits for its remotes to load.
-    setTarget(initial?.target ?? (hasLocal ? "local" : ""));
+    // "" = no target yet: wait for the project's machines to load and take the
+    // primary. A legacy task still aimed at the hub ("local") is retargeted
+    // the same way — the server no longer runs anything itself.
+    setTarget(initial?.target && initial.target !== "local" ? initial.target : "");
     setRunType(initial?.run_type ?? "command");
     setPromptProvider(initial?.prompt_provider ?? "claude");
     setContent(initial?.content ?? "");
@@ -150,11 +147,7 @@ export function ScheduleFormDialog({
     setBranch(initial?.branch ?? MAIN);
     setDirectory(initial?.directory ?? "");
     setTimeoutMinutes(String(Math.round((initial?.timeout_seconds ?? 1800) / 60)));
-  }, [open, initial, hasLocal]);
-
-  useEffect(() => {
-    if (target === "local") setTargetWorktrees(worktrees);
-  }, [target, worktrees]);
+  }, [open, initial]);
 
   // Load the project's configured remotes while the dialog is open, for the Target selector.
   useEffect(() => {
@@ -171,11 +164,10 @@ export function ScheduleFormDialog({
     if (open && !target && remotes.length > 0) setTarget(remotes[0].remote_server_id);
   }, [open, target, remotes]);
 
-  // Load workspace choices for the selected execution target. Local worktrees
-  // are already supplied by the page; remote targets need a target-scoped fetch.
+  // Load workspace choices for the selected machine.
   useEffect(() => {
     let cancelled = false;
-    if (!open || !projectId || !target || target === "local") return;
+    if (!open || !projectId || !target) return;
     setTargetLoading(true);
     api.getProjectWorktrees(projectId, target)
       .then((items) => { if (!cancelled) setTargetWorktrees(items); })
@@ -235,7 +227,7 @@ export function ScheduleFormDialog({
 
   const editing = Boolean(initial);
   const lastRun = initial?.last_run ?? null;
-  const remoteName = !target || target === "local"
+  const remoteName = !target
     ? null
     : (remotes.find((r) => r.remote_server_id === target)?.server_name ?? target);
   const submitLabel = editing ? "Save" : "Create";
@@ -372,15 +364,6 @@ export function ScheduleFormDialog({
                   <SelectValue placeholder="Select target" />
                 </SelectTrigger>
                 <SelectContent>
-                  {/* Remote-only (SaaS) projects have nowhere local to run. A
-                      legacy task already targeting local keeps the item so the
-                      value still renders and can be moved to a remote. */}
-                  {(hasLocal || target === "local") && (
-                    <SelectItem value="local">
-                      <Monitor className="size-3 text-muted-foreground/70" />
-                      Local
-                    </SelectItem>
-                  )}
                   {remotes.map((r) => (
                     <SelectItem key={r.remote_server_id} value={r.remote_server_id}>
                       <Server className="size-3 text-muted-foreground/70" />

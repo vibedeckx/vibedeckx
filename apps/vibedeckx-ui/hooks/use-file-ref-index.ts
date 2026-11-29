@@ -8,7 +8,6 @@ import { buildFileRefIndex, type FileRefIndex } from "@/lib/file-ref/file-ref-in
 interface Args {
   projectId: string | null;
   branch?: string | null;
-  target?: "local" | "remote";
   // Only load when the workspace view is actually active. The panel is kept
   // mounted (hidden via CSS) on other views like project-info, so without this
   // gate it would fetch the default checkout's file list the moment a project is
@@ -60,7 +59,7 @@ export async function loadFilesWithRetry(
 const REFRESH_DEBOUNCE_MS = 250;
 
 // Loads the project's flat file list (with retry for not-yet-ready remotes) once
-// per project/branch/target and builds a resolution index. Returns null only
+// per project/branch and builds a resolution index. Returns null only
 // while loading (refs stay plain text and upgrade to links when the index
 // arrives). Persistent failure yields an EMPTY index rather than null: no repo
 // ref will resolve either way, but a non-null index is what lets FileRefLink
@@ -78,7 +77,6 @@ const REFRESH_DEBOUNCE_MS = 250;
 export function useFileRefIndex({
   projectId,
   branch,
-  target,
   enabled = true,
 }: Args): FileRefIndex | null {
   const [index, setIndex] = useState<FileRefIndex | null>(null);
@@ -93,7 +91,7 @@ export function useFileRefIndex({
     // so gate on `enabled`, not on branch presence.
     if (!enabled || !projectId) return;
     const key = ++keyRef.current;
-    loadFilesWithRetry(() => api.listProjectFiles(projectId, branch, target), {
+    loadFilesWithRetry(() => api.listProjectFiles(projectId, branch), {
       cancelled: () => key !== keyRef.current,
     }).then((res) => {
       if (key !== keyRef.current) return;
@@ -106,7 +104,7 @@ export function useFileRefIndex({
         refreshTimerRef.current = null;
       }
     };
-  }, [projectId, branch, target, enabled]);
+  }, [projectId, branch, enabled]);
 
   useGlobalEventStream((evt) => {
     if (!enabled || !projectId) return;
@@ -126,7 +124,7 @@ export function useFileRefIndex({
       // Single attempt: the retry ladder exists for a remote whose worktree is
       // not checked out yet; a tree that just changed is by definition there.
       api
-        .listProjectFiles(projectId, branch, target)
+        .listProjectFiles(projectId, branch)
         .then((res) => {
           if (key !== keyRef.current || seq !== refreshSeqRef.current) return;
           setIndex(buildFileRefIndex(res.files, res.root));

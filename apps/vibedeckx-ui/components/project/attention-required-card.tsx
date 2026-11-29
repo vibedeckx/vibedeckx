@@ -108,7 +108,7 @@ export function AttentionRequiredCard({
                 aria-label={`Open agent session: ${item.title}`}
                 onClick={() => onOpenAgentSession(
                   item.entityId,
-                  item.workspace?.target ?? item.target ?? "local",
+                  item.workspace?.target ?? item.target ?? "",
                   item.workspace?.branch ?? null,
                 )}
               >

@@ -1,8 +1,8 @@
 /**
  * Multi-target worktree create/delete results.
  *
- * The server keys per-target results by "local", by "remote" when the project
- * has exactly one remote, and by the *remote server id* when it has several.
+ * The server keys per-target results by "remote" when the project has exactly
+ * one remote, and by the *remote server id* when it has several.
  * Reading only `results.remote` therefore goes blind on multi-remote projects
  * and reports the wrong target with no error text, so everything here works off
  * the whole map and uses the server-supplied `label` to name each key.
@@ -18,7 +18,7 @@ export interface WorktreeTargetOutcome {
   success: boolean;
   /** Display name for this target. Absent on servers older than this field. */
   label?: string;
-  /** The machine itself ("local" or a remote server id), for acting on it. */
+  /** The machine itself (a remote server id), for acting on it. */
   targetId?: string;
   /** The target reused a branch that already existed there, ignoring the base branch. */
   adopted?: boolean;
@@ -31,12 +31,9 @@ export interface WorktreeTargetOutcome {
 
 export type WorktreeTargetResults = Record<string, WorktreeTargetOutcome | undefined>;
 
-/** Name for a result key: server label first, then the two well-known keys, then the raw id. */
+/** Name for a result key: the server's label, else the raw key. */
 export function targetLabel(key: string, outcome?: WorktreeTargetOutcome): string {
-  if (outcome?.label) return outcome.label;
-  if (key === "local") return "local";
-  if (key === "remote") return "remote";
-  return key;
+  return outcome?.label || key;
 }
 
 /** Why one target failed, phrased to read after "<label>: ". */
@@ -128,7 +125,7 @@ export function describeRetainedBranches(
 export interface TargetOutcomeLine {
   key: string;
   label: string;
-  /** The machine, when the server named it: "local" or a remote server id. */
+  /** The machine, when the server named it: a remote server id. */
   targetId?: string;
   ok: boolean;
   /** Why it failed. Absent for a target that succeeded. */
@@ -163,7 +160,7 @@ export interface WorkspaceTargetState {
  * machine's full worktree list, so it cannot say either way.
  */
 export interface WorkspaceMachineState {
-  /** "local" or a remote server id. */
+  /** A remote server id. */
   serverId: string;
   /** The remote's name, shown as-is. */
   name: string;

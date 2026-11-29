@@ -120,8 +120,8 @@ describe("SettingsView proxy visibility", () => {
   });
 
   it("shows Proxy in local/no-auth mode", () => {
-    persistedState.config = { authEnabled: false, localProjectsEnabled: true };
-    appConfigState.config = { authEnabled: false, localProjectsEnabled: true };
+    persistedState.config = { authEnabled: false };
+    appConfigState.config = { authEnabled: false };
     act(() => root.render(<SettingsView />));
     expect(container.querySelector('[data-nav="proxy"]')).not.toBeNull();
     expect(container.querySelector('[data-section="proxy"]')).not.toBeNull();

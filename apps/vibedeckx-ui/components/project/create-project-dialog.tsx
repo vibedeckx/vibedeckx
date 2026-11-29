@@ -10,9 +10,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { FolderOpen, X, Plus, Trash2, Server, Globe } from "lucide-react";
+import { X, Plus, Trash2, Server, Globe } from "lucide-react";
 import { api, type RemoteServer, type Project } from "@/lib/api";
-import { useAppConfig } from "@/hooks/use-app-config";
 import { RemoteDirectoryBrowser } from "./remote-directory-browser";
 
 interface CreateProjectDialogProps {
@@ -34,15 +33,8 @@ export function CreateProjectDialog({
   onOpenChange,
   onProjectCreated,
 }: CreateProjectDialogProps) {
-  const { config } = useAppConfig();
-  // Missing field (older server) → default to enabled.
-  const localProjectsEnabled = config?.localProjectsEnabled !== false;
-
   // Project name
   const [name, setName] = useState("");
-
-  // Local project state
-  const [path, setPath] = useState("");
 
   // Multi-remote state
   const [pendingRemotes, setPendingRemotes] = useState<PendingRemote[]>([]);
@@ -58,7 +50,6 @@ export function CreateProjectDialog({
 
   const resetForm = () => {
     setName("");
-    setPath("");
     setPendingRemotes([]);
     resetAddRemoteFlow();
     setError("");
@@ -77,23 +68,13 @@ export function CreateProjectDialog({
     onOpenChange(newOpen);
   };
 
-  const handleSelectFolder = async () => {
-    const result = await api.selectFolder();
-    if (result.path) {
-      setPath(result.path);
-      if (!name) {
-        const folderName = result.path.split("/").pop() || "";
-        setName(folderName);
-      }
-    }
-  };
-
   // Fetch existing servers when opening the picker
   const handleOpenAddRemote = async () => {
     setAddRemoteStep("pick-server");
     try {
       const servers = await api.getRemoteServers();
-      setExistingServers(servers);
+      // "This machine" (the hub's built-in worker) first: it is the usual pick.
+      setExistingServers([...servers].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin)));
     } catch {
       setExistingServers([]);
     }
@@ -138,7 +119,6 @@ export function CreateProjectDialog({
     setPendingRemotes(prev => prev.filter((_, i) => i !== index));
   };
 
-  const hasLocalPath = path.trim().length > 0;
   const hasRemotes = pendingRemotes.length > 0;
 
   const handleSubmit = async () => {
@@ -147,23 +127,20 @@ export function CreateProjectDialog({
       return;
     }
 
-    if (!hasLocalPath && !hasRemotes) {
-      setError(
-        localProjectsEnabled
-          ? "Please provide a local folder, remote server, or both"
-          : "Please add a remote server"
-      );
+    if (!hasRemotes) {
+      setError("Please add a remote server");
       return;
     }
 
     setLoading(true);
     setError("");
     try {
-      // Step 1: Create project in DB with correct agent_mode upfront
+      // Step 1: Create project in DB with its machine modes set upfront
+      const primary = pendingRemotes[0].serverId;
       const project = await api.createProject({
         name: name.trim(),
-        ...(hasLocalPath ? { path: path.trim() } : {}),
-        ...(hasRemotes && !hasLocalPath ? { agentMode: pendingRemotes[0].serverId } : {}),
+        agentMode: primary,
+        executorMode: primary,
       });
 
       // Step 2: Add all pending remotes to DB
@@ -205,24 +182,6 @@ export function CreateProjectDialog({
               placeholder="My Project"
             />
           </div>
-
-          {/* Local Folder Section */}
-          {localProjectsEnabled && (
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Local Folder</label>
-              <div className="flex gap-2">
-                <Input
-                  value={path}
-                  onChange={(e) => setPath(e.target.value)}
-                  placeholder="/path/to/project (optional)"
-                  className="flex-1"
-                />
-                <Button variant="outline" onClick={handleSelectFolder}>
-                  <FolderOpen className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          )}
 
           {/* Remote Servers Section */}
           <div className="space-y-3">

@@ -511,7 +511,7 @@ export function ProjectChatConversation({
                     actionError={operationError}
                     onOpenSession={operation.kind === "agent_session_create" && onOpenAgentSession
                       ? (selected) => { void runOperationAction(selected.operationId, "open_session", () => (
-                        onOpenAgentSession(selected.sessionId, selected.target ?? "local", selected.branch ?? null)
+                        onOpenAgentSession(selected.sessionId, selected.target ?? "", selected.branch ?? null)
                       )); }
                       : undefined}
                     onViewOutput={operation.kind === "schedule_run" && onOpenScheduleRun

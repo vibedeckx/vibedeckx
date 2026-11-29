@@ -287,7 +287,6 @@ interface FilePreviewProps {
   downloadUrl: string | null;
   projectId: string;
   branch?: string | null;
-  target?: "local" | "remote";
   sessionId?: string | null;
   scrollToLine?: number | null;
   scrollKey?: number;
@@ -311,7 +310,6 @@ export function FilePreview({
   downloadUrl,
   projectId,
   branch,
-  target,
   sessionId,
   scrollToLine,
   scrollKey,
@@ -702,7 +700,7 @@ export function FilePreview({
 
   const handleDownload = () => {
     if (!filePath) return;
-    void api.downloadFile(projectId, filePath, branch, target, sessionId).catch((err) => {
+    void api.downloadFile(projectId, filePath, branch, sessionId).catch((err) => {
       console.error("Failed to download file", err);
     });
   };
@@ -832,7 +830,6 @@ export function FilePreview({
             projectId={projectId}
             filePath={filePath}
             branch={branch}
-            target={target}
             sessionId={sessionId}
             onDownload={handleDownload}
           />
@@ -898,7 +895,6 @@ export function FilePreview({
           projectId={projectId}
           symbol={symbolNav.symbol}
           branch={branch}
-          target={target}
           currentFile={filePath}
           anchor={{ x: symbolNav.x, y: symbolNav.y }}
           onJump={onJump}

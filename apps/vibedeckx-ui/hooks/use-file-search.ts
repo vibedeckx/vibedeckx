@@ -8,14 +8,13 @@ import { searchFiles, type FuzzyResult } from "@/lib/fuzzy";
 interface UseFileSearchOptions {
   projectId: string | null;
   branch?: string | null;
-  target?: "local" | "remote";
 }
 
 // Owns the flat file list for the file finder, decoupled from the lazy file
 // tree so the tree's expand state is untouched. The list is fetched lazily on
-// the first search interaction and cached until project / branch / target
+// the first search interaction and cached until project / branch
 // change (or an explicit refresh).
-export function useFileSearch({ projectId, branch, target }: UseFileSearchOptions) {
+export function useFileSearch({ projectId, branch }: UseFileSearchOptions) {
   const [allFiles, setAllFiles] = useState<string[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -33,14 +32,14 @@ export function useFileSearch({ projectId, branch, target }: UseFileSearchOption
     setLoading(false);
     setQuery("");
     fetchKeyRef.current++;
-  }, [projectId, branch, target]);
+  }, [projectId, branch]);
 
   const load = useCallback(async () => {
     if (!projectId) return;
     setLoading(true);
     const key = ++fetchKeyRef.current;
     try {
-      const result = await api.listProjectFiles(projectId, branch, target);
+      const result = await api.listProjectFiles(projectId, branch);
       if (key !== fetchKeyRef.current) return;
       setAllFiles(result.files);
       setTruncated(result.truncated);
@@ -55,7 +54,7 @@ export function useFileSearch({ projectId, branch, target }: UseFileSearchOption
     } finally {
       if (key === fetchKeyRef.current) setLoading(false);
     }
-  }, [projectId, branch, target]);
+  }, [projectId, branch]);
 
   // Lazy fetch on first search interaction; no-op once loaded or in flight.
   const ensureLoaded = useCallback(() => {

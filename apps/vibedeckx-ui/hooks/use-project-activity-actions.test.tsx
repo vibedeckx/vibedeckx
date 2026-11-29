@@ -8,7 +8,7 @@ import type { Project, Schedule, ScheduleRun } from "@/lib/api";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const project = (id: string): Project => ({
-  id, name: id, path: `/tmp/${id}`, is_remote: false, agent_mode: "local", executor_mode: "local",
+  id, name: id, is_remote: false, agent_mode: "local", executor_mode: "local",
   created_at: "2026-07-31T00:00:00.000Z",
 });
 const run = (projectId = "project-1"): ScheduleRun => ({

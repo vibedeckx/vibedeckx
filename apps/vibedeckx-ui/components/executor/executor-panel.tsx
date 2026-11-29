@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Button } from "@/components/ui/button";
-import { Plus, Terminal, Monitor } from "lucide-react";
+import { Plus, Terminal } from "lucide-react";
 import { ExecutorItem } from "./executor-item";
 import { ExecutorForm } from "./executor-form";
 import { ExecutorLogsProvider } from "@/hooks/executor-logs-context";
@@ -16,7 +16,7 @@ import { useFocusRegion } from "@/components/locate/focus-region";
 import { useLocateScope, useLocateEngagement, isInOverlay } from "@/components/locate/locate-context";
 import { isEditableTarget } from "@/lib/editable-target";
 import { clickWithPressFeedback } from "@/lib/press-feedback";
-import type { Project, ExecutionMode } from "@/lib/api";
+import type { Project } from "@/lib/api";
 import {
   DndContext,
   KeyboardSensor,
@@ -38,7 +38,7 @@ interface ExecutorPanelProps {
   projectId: string | null;
   selectedBranch?: string | null;
   project?: Project | null;
-  onExecutorModeChange?: (mode: ExecutionMode) => void;
+  onExecutorModeChange?: (mode: string) => void;
   /** True while this panel is the visible right-panel tab (gates type-to-locate). */
   locateActive?: boolean;
 }
@@ -116,12 +116,13 @@ export function ExecutorPanel({ projectId, selectedBranch, project, onExecutorMo
   const { remotes } = useProjectRemotesContext();
   const { region } = useFocusRegion();
 
-  // Build execution mode targets from local path + project remotes
-  const executorTargets: ExecutionModeTarget[] = [];
-  if (project?.path) executorTargets.push({ id: "local", label: "Local", icon: Monitor });
-  for (const r of remotes) {
-    executorTargets.push({ id: r.remote_server_id, label: r.server_name, icon: remoteConnectionIcon(r) });
-  }
+  // One toggle entry per machine the project is linked to (primary first).
+  const executorTargets: ExecutionModeTarget[] = remotes.map((r) => ({
+    id: r.remote_server_id,
+    label: r.server_name,
+    icon: remoteConnectionIcon(r),
+  }));
+  const executorMode = project?.executor_mode ?? "";
 
   const {
     executors,
@@ -280,16 +281,16 @@ export function ExecutorPanel({ projectId, selectedBranch, project, onExecutorMo
   const markedExecutorId = executorLocate ? executorLocate.selectedId : listVisible ? currentExecutorId : null;
 
   const targetIds = useMemo(
-    () => [...(project?.path ? ["local"] : []), ...remotes.map((r) => r.remote_server_id)],
-    [project?.path, remotes],
+    () => remotes.map((r) => r.remote_server_id),
+    [remotes],
   );
-  const activeTargetId = project?.executor_mode ?? "local";
+  const activeTargetId = executorMode;
   const locateEngaged = executorLocate !== null;
 
   // Idle keyboard commands — same layering guards as type-to-locate, and off
   // while a query is engaged so the locate controller keeps its own ↑↓/Enter.
   // ↑↓ move the cursor, Enter fires the current executor's Start/Stop, Space
-  // toggles its output area, ←/→ cycle the executor target (Local / remotes).
+  // toggles its output area, ←/→ cycle the executor machine.
   useEffect(() => {
     if (!keyboardActive || locateEngaged) return;
     const handler = (event: KeyboardEvent) => {
@@ -300,7 +301,7 @@ export function ExecutorPanel({ projectId, selectedBranch, project, onExecutorMo
         event.preventDefault();
         const index = targetIds.indexOf(activeTargetId);
         const step = event.key === "ArrowRight" ? 1 : -1;
-        onExecutorModeChange(targetIds[(index + step + targetIds.length) % targetIds.length] as ExecutionMode);
+        onExecutorModeChange(targetIds[(index + step + targetIds.length) % targetIds.length]);
         return;
       }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -406,7 +407,7 @@ export function ExecutorPanel({ projectId, selectedBranch, project, onExecutorMo
 
   return (
     <ExecutorLogsProvider
-      key={`${projectId ?? "none"}-${project?.executor_mode ?? "local"}`}
+      key={`${projectId ?? "none"}-${executorMode}`}
       projectId={projectId}
     >
     <div className="h-full flex flex-col">
@@ -419,7 +420,7 @@ export function ExecutorPanel({ projectId, selectedBranch, project, onExecutorMo
           {executorTargets.length > 1 && onExecutorModeChange && (
             <ExecutionModeToggle
               targets={executorTargets}
-              activeTarget={project?.executor_mode ?? "local"}
+              activeTarget={executorMode}
               onTargetChange={onExecutorModeChange}
             />
           )}
@@ -455,9 +456,9 @@ export function ExecutorPanel({ projectId, selectedBranch, project, onExecutorMo
               >
                 {executors.map((executor) => (
                   <ExecutorItem
-                    key={`${executor.id}-${project?.executor_mode ?? "local"}`}
+                    key={`${executor.id}-${executorMode}`}
                     executor={executor}
-                    executorMode={project?.executor_mode ?? "local"}
+                    executorMode={executorMode}
                     locateQuery={executorLocate?.query ?? null}
                     locateMatch={executorLocate?.matchSet.has(executor.id) ?? false}
                     keyboardSelected={markedExecutorId === executor.id}
@@ -473,7 +474,7 @@ export function ExecutorPanel({ projectId, selectedBranch, project, onExecutorMo
                     onDelete={() => deleteExecutor(executor.id)}
                     onProcessFinished={(processId) => markProcessFinished(executor.id, processId)}
                     deliveryNotice={(() => {
-                      const delivery = deliveries.get(deliveryKey(executor.id, project?.executor_mode ?? "local"));
+                      const delivery = deliveries.get(deliveryKey(executor.id, executorMode));
                       return delivery
                         ? <ExecutorDeliveryNotice
                             delivery={delivery}

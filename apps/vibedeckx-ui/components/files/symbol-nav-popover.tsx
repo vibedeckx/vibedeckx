@@ -9,7 +9,6 @@ interface SymbolNavPopoverProps {
   projectId: string;
   symbol: string;
   branch?: string | null;
-  target?: "local" | "remote";
   /** The file currently in the preview, used to sort same-file hits first. */
   currentFile: string | null;
   anchor: { x: number; y: number };
@@ -24,7 +23,6 @@ export function SymbolNavPopover({
   projectId,
   symbol,
   branch,
-  target,
   currentFile,
   anchor,
   onJump,
@@ -39,7 +37,7 @@ export function SymbolNavPopover({
     let alive = true;
     setLoading(true);
     api
-      .searchSymbol(projectId, symbol, branch, target)
+      .searchSymbol(projectId, symbol, branch)
       .then((r) => {
         if (!alive) return;
         setHits(r.hits);
@@ -54,7 +52,7 @@ export function SymbolNavPopover({
     return () => {
       alive = false;
     };
-  }, [projectId, symbol, branch, target]);
+  }, [projectId, symbol, branch]);
 
   // Dismiss on outside click or Escape.
   useEffect(() => {

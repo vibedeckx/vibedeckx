@@ -306,7 +306,7 @@ export function ExecutorItem({
                       <Pencil className="h-4 w-4 mr-2" />
                       Edit
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => onUpdate({ target: executorMode ?? "local", disabled: !isDisabled })}>
+                    <DropdownMenuItem onClick={() => onUpdate({ target: executorMode ?? "", disabled: !isDisabled })}>
                       {isDisabled ? (
                         <>
                           <CircleCheck className="h-4 w-4 mr-2" />
@@ -347,7 +347,7 @@ export function ExecutorItem({
                 muteInput={replayingHistory}
                 processId={localProcessId}
                 executorId={executor.id}
-                target={executorMode ?? "local"}
+                target={executorMode ?? ""}
                 status={status}
                 exitCode={exitCode}
               />

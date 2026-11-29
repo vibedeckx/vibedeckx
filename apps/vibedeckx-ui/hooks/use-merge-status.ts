@@ -172,8 +172,7 @@ export function useMergeStatus(projectId: string | null, worktrees: Worktree[]) 
   const [defaultTarget, setDefaultTarget] = useState<string | null>(null);
   const [repositoryLabel, setRepositoryLabel] = useState<string | null>(null);
   /**
-   * Whose Git the statuses describe: "local" or the primary remote's server
-   * id. Consumers that also know a workspace's per-machine coverage can tell
+   * Whose Git the statuses describe: the primary remote's server id. Consumers that also know a workspace's per-machine coverage can tell
    * when this machine has no checkout of it, and the numbers describe a
    * branch ref frozen at whatever it last held.
    */
@@ -250,7 +249,7 @@ export function useMergeStatus(projectId: string | null, worktrees: Worktree[]) 
       );
       setDefaultTarget(deriveDefaultTarget(result.entries));
       setRepositoryLabel(result.repository.label);
-      setRepositoryServerId(result.repository.kind === "local" ? "local" : result.repository.remoteServerId);
+      setRepositoryServerId(result.repository.remoteServerId);
     })();
 
     return () => {

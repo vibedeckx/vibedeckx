@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Cloud, ExternalLink, Globe, Monitor, Trash2 } from "lucide-react";
+import { Cloud, ExternalLink, Globe, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,15 +15,13 @@ import {
 } from "@/components/ui/select";
 import { useAppConfig } from "@/hooks/use-app-config";
 import { useProjectRemotesContext } from "@/hooks/project-remotes-context";
-import { api, PreviewLinkError, type PreviewLink, type Project } from "@/lib/api";
+import { api, PreviewLinkError, type PreviewLink } from "@/lib/api";
 
 interface PreviewPanelProps {
   projectId: string | null;
   selectedBranch?: string | null;
-  project?: Project | null;
 }
 
-const LOCAL_TARGET = "local";
 // Up to this many links, a usage hint fills the space below the list.
 const FEW_LINKS = 3;
 
@@ -79,12 +77,11 @@ function openPreviewTab(mint: () => Promise<string>): Promise<void> {
  * embedded here — the preview origin and the app origin are deliberately
  * foreign to each other.
  */
-export function PreviewPanel({ projectId, project }: PreviewPanelProps) {
+export function PreviewPanel({ projectId }: PreviewPanelProps) {
   const { config } = useAppConfig();
   const remotesCtx = useProjectRemotesContext();
   const remotes = remotesCtx?.remotes;
   const enabledOnServer = config?.previewLinks === true;
-  const hasLocal = !!project?.path && config?.localProjectsEnabled !== false;
 
   const [links, setLinks] = useState<PreviewLink[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -92,14 +89,14 @@ export function PreviewPanel({ projectId, project }: PreviewPanelProps) {
   const [port, setPort] = useState("3000");
   const [busy, setBusy] = useState(false);
 
-  const targets = useMemo(() => {
-    const list: Array<{ id: string; name: string; online: boolean | null; local: boolean }> = [];
-    if (hasLocal) list.push({ id: LOCAL_TARGET, name: "This machine", online: null, local: true });
-    for (const r of remotes ?? []) {
-      list.push({ id: r.remote_server_id, name: r.server_name, online: r.status ? r.status === "online" : null, local: false });
-    }
-    return list;
-  }, [hasLocal, remotes]);
+  const targets = useMemo(
+    () => (remotes ?? []).map((r) => ({
+      id: r.remote_server_id,
+      name: r.server_name,
+      online: r.status ? r.status === "online" : null,
+    })),
+    [remotes],
+  );
 
   // Default to the first machine; follow the list when the chosen one goes away.
   useEffect(() => {
@@ -215,7 +212,7 @@ export function PreviewPanel({ projectId, project }: PreviewPanelProps) {
             {targets.map((t) => (
               <SelectItem key={t.id} value={t.id} className="text-xs">
                 <span className="flex items-center gap-1.5">
-                  {t.local ? <Monitor className="h-3 w-3" /> : <Cloud className="h-3 w-3" />}
+                  <Cloud className="h-3 w-3" />
                   {t.name}
                   {t.online === false && <span className="text-muted-foreground">(offline)</span>}
                 </span>
@@ -252,9 +249,7 @@ export function PreviewPanel({ projectId, project }: PreviewPanelProps) {
                 const offline = target?.online === false;
                 return (
                   <li key={link.slug} className="flex items-center gap-2 px-3 py-2 text-sm">
-                    {link.targetId === LOCAL_TARGET
-                      ? <Monitor className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      : <Cloud className="h-3.5 w-3.5 text-muted-foreground shrink-0" />}
+                    <Cloud className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     <div className="min-w-0 flex-1">
                       <div className="truncate">
                         <span className="font-medium">{link.targetName}</span>

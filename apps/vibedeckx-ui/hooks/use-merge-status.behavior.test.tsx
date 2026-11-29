@@ -59,7 +59,7 @@ beforeEach(() => {
   setMergeTarget.mockReset();
   getMergeStatus.mockResolvedValue({
     ok: true,
-    repository: { kind: "local", label: "Local" },
+    repository: { kind: "remote", remoteServerId: "srv-1", label: "worker" },
     entries: [],
   });
   setMergeTarget.mockResolvedValue(true);
@@ -81,7 +81,7 @@ describe("useMergeStatus (root workspace dirty)", () => {
   it("asks about the root's live branch and reports its dirty flag", async () => {
     getMergeStatus.mockResolvedValueOnce({
       ok: true,
-      repository: { kind: "local", label: "Local" },
+      repository: { kind: "remote", remoteServerId: "srv-1", label: "worker" },
       entries: [
         { branch: "dev1", target: "main", targetSource: "default", requestedTarget: "main", status: "unmerged", unmergedCount: 2, dirty: false },
         { branch: "main", target: "main", targetSource: "default", requestedTarget: "main", status: "no-unique-commits", unmergedCount: 0, dirty: true },
@@ -101,7 +101,7 @@ describe("useMergeStatus (root workspace dirty)", () => {
   it("fetches for a project whose only workspace is the root", async () => {
     getMergeStatus.mockResolvedValueOnce({
       ok: true,
-      repository: { kind: "local", label: "Local" },
+      repository: { kind: "remote", remoteServerId: "srv-1", label: "worker" },
       entries: [
         { branch: "main", target: "main", targetSource: "default", requestedTarget: "main", status: "no-unique-commits", unmergedCount: 0, dirty: true },
       ],
@@ -127,7 +127,7 @@ describe("useMergeStatus (root workspace dirty)", () => {
     // workspace badge must not repeat it as its own.
     getMergeStatus.mockResolvedValueOnce({
       ok: true,
-      repository: { kind: "local", label: "Local" },
+      repository: { kind: "remote", remoteServerId: "srv-1", label: "worker" },
       entries: [
         { branch: "dev1", target: "main", targetSource: "default", requestedTarget: "main", status: "merged", unmergedCount: 0, dirty: true },
       ],
@@ -143,7 +143,7 @@ describe("useMergeStatus (root workspace dirty)", () => {
   it("clears the root dirty flag on a project switch", async () => {
     getMergeStatus.mockResolvedValueOnce({
       ok: true,
-      repository: { kind: "local", label: "Local" },
+      repository: { kind: "remote", remoteServerId: "srv-1", label: "worker" },
       entries: [
         { branch: "main", target: "main", targetSource: "default", requestedTarget: "main", status: "no-unique-commits", unmergedCount: 0, dirty: true },
       ],
@@ -191,7 +191,7 @@ describe("useMergeStatus (project switch reset)", () => {
     const worktrees: Worktree[] = [{ branch: "dev1" }];
     getMergeStatus.mockResolvedValueOnce({
       ok: true,
-      repository: { kind: "local", label: "Local" },
+      repository: { kind: "remote", remoteServerId: "srv-1", label: "worker" },
       entries: [
         { branch: "dev1", target: "main", targetSource: "default", requestedTarget: "main", status: "merged", unmergedCount: 0, dirty: false },
       ],
@@ -239,7 +239,7 @@ describe("useMergeStatus (server-persisted targets)", () => {
   it("keeps a missing stored target as a warning without automatically clearing it", async () => {
     getMergeStatus.mockResolvedValueOnce({
       ok: true,
-      repository: { kind: "local", label: "Local" },
+      repository: { kind: "remote", remoteServerId: "srv-1", label: "worker" },
       entries: [
         { branch: "dev1", target: null, targetSource: "stored", requestedTarget: "ghost", error: "target-not-found" },
       ],
@@ -261,7 +261,7 @@ describe("useMergeStatus (server-persisted targets)", () => {
     localStorage.setItem("vibedeckx:mergeTarget:p1:dev1", "release");
     getMergeStatus.mockResolvedValueOnce({
       ok: true,
-      repository: { kind: "local", label: "Local" },
+      repository: { kind: "remote", remoteServerId: "srv-1", label: "worker" },
       entries: [],
     });
 
@@ -273,7 +273,7 @@ describe("useMergeStatus (server-persisted targets)", () => {
   it("persists a target through the API and refetches after success", async () => {
     getMergeStatus.mockResolvedValue({
       ok: true,
-      repository: { kind: "local", label: "Local" },
+      repository: { kind: "remote", remoteServerId: "srv-1", label: "worker" },
       entries: [],
     });
     await render("p1", [{ branch: "dev1" }]);
@@ -291,7 +291,7 @@ describe("useMergeStatus (server-persisted targets)", () => {
     setMergeTarget.mockResolvedValueOnce(false);
     getMergeStatus.mockResolvedValue({
       ok: true,
-      repository: { kind: "local", label: "Local" },
+      repository: { kind: "remote", remoteServerId: "srv-1", label: "worker" },
       entries: [],
     });
     await render("p1", [{ branch: "dev1" }]);

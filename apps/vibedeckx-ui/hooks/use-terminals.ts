@@ -6,7 +6,8 @@ import { api, type TerminalSession } from "@/lib/api";
 export interface UseTerminalsResult {
   terminals: TerminalSession[];
   activeTerminalId: string | null;
-  createTerminal: (location?: "local" | "remote", remoteServerId?: string) => Promise<void>;
+  /** Opens a shell on `remoteServerId`, or on the project's primary machine. */
+  createTerminal: (remoteServerId?: string) => Promise<void>;
   closeTerminal: (id: string) => Promise<void>;
   setActiveTerminal: (id: string) => void;
   removeTerminal: (id: string) => void;
@@ -64,11 +65,11 @@ export function useTerminals(
     });
   }, [projectId, branch, scope]);
 
-  const createTerminal = useCallback(async (location?: "local" | "remote", remoteServerId?: string) => {
+  const createTerminal = useCallback(async (remoteServerId?: string) => {
     if (!projectId) return;
     const requestedFor = scopeRef.current;
     try {
-      const terminal = await api.createTerminal(projectId, branch, location, remoteServerId);
+      const terminal = await api.createTerminal(projectId, branch, remoteServerId);
       // The user moved on while it was starting: it belongs to a workspace that
       // is no longer on screen, and must not be shown under this one.
       if (scopeRef.current !== requestedFor) return;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { api, type Project, type ExecutionMode } from "@/lib/api";
+import { api, type Project } from "@/lib/api";
 
 export function useProjects(initialProjectId?: string | null) {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -71,10 +71,9 @@ export function useProjects(initialProjectId?: string | null) {
 
   const updateProject = async (id: string, opts: {
     name?: string;
-    path?: string | null;
     remotePath?: string | null;
-    agentMode?: ExecutionMode;
-    executorMode?: ExecutionMode;
+    agentMode?: string;
+    executorMode?: string;
   }) => {
     // Only the mode toggles are applied optimistically: they are pure
     // preferences the UI reads directly (executor target, agent target), so

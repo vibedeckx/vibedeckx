@@ -12,7 +12,6 @@ import { AppSidebar } from "./app-sidebar";
 const project: Project = {
   id: "p1",
   name: "echo-read-app",
-  path: null,
   is_remote: true,
   agent_mode: "server-1",
   executor_mode: "server-1",

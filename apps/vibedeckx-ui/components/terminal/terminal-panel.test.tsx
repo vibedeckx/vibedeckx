@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
   terminalIds: ["term-1", "term-2"],
   connected: [] as string[],
   disconnected: [] as string[],
+  remotes: [] as Array<{ remote_server_id: string; server_name: string }>,
+  createTerminal: vi.fn(),
 }));
 
 // Terminal ids that were asked for keyboard focus, in order.
@@ -16,9 +18,9 @@ const focused = vi.hoisted(() => [] as string[]);
 
 vi.mock("@/hooks/use-terminals", () => ({
   useTerminals: () => ({
-    terminals: state.terminalIds.map((id) => ({ id, name: id, location: "local" })),
+    terminals: state.terminalIds.map((id) => ({ id, name: id })),
     activeTerminalId: state.activeTerminalId,
-    createTerminal: vi.fn(),
+    createTerminal: state.createTerminal,
     closeTerminal: vi.fn(),
     setActiveTerminal: vi.fn(),
     removeTerminal: vi.fn(),
@@ -45,7 +47,7 @@ vi.mock("@/hooks/use-executor-logs", async () => {
 });
 
 vi.mock("@/hooks/project-remotes-context", () => ({
-  useProjectRemotesContext: () => ({ remotes: [] }),
+  useProjectRemotesContext: () => ({ remotes: state.remotes }),
 }));
 
 vi.mock("@/components/executor/executor-output", async () => {
@@ -74,6 +76,8 @@ afterEach(() => {
   state.terminalIds = ["term-1", "term-2"];
   state.connected.length = 0;
   state.disconnected.length = 0;
+  state.remotes = [];
+  state.createTerminal.mockReset();
 });
 
 function render(active: boolean) {
@@ -153,5 +157,30 @@ describe("TerminalPanel instance lifetime", () => {
     act(() => root!.unmount());
     root = null;
     expect(state.disconnected).toEqual(["term-2", "term-1"]);
+  });
+});
+
+describe("TerminalPanel new-shell machines", () => {
+  const plus = () => container!.querySelector<HTMLButtonElement>(".relative.shrink-0 > button")!;
+  const click = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+
+  it("opens on the primary machine straight away when the project has one", () => {
+    state.remotes = [{ remote_server_id: "srv-1", server_name: "This machine" }];
+    mount(true);
+    click(plus());
+    expect(state.createTerminal).toHaveBeenCalledWith();
+  });
+
+  it("lists only the project's machines, never a Local entry", () => {
+    state.remotes = [
+      { remote_server_id: "srv-1", server_name: "This machine" },
+      { remote_server_id: "srv-2", server_name: "gpu-01" },
+    ];
+    mount(true);
+    click(plus());
+    const items = Array.from(container!.querySelectorAll(".absolute button")).map((b) => b.textContent);
+    expect(items).toEqual(["This machine Terminal", "gpu-01 Terminal"]);
+    click(container!.querySelectorAll(".absolute button")[1]);
+    expect(state.createTerminal).toHaveBeenCalledWith("srv-2");
   });
 });

@@ -111,7 +111,7 @@ beforeEach(() => {
       <FocusRegionProvider>
         <LocateProvider>
           <div data-focus-region="right-panel">
-            <ExecutorPanel projectId="p1" project={{ path: "/tmp/p" } as never} locateActive />
+            <ExecutorPanel projectId="p1" project={{ executor_mode: "srv-1" } as never} locateActive />
           </div>
         </LocateProvider>
       </FocusRegionProvider>,

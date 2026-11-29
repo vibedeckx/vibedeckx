@@ -9,7 +9,6 @@ interface ImagePreviewProps {
   projectId: string;
   filePath: string;
   branch?: string | null;
-  target?: "local" | "remote";
   sessionId?: string | null;
   onDownload: () => void;
 }
@@ -22,7 +21,6 @@ export function ImagePreview({
   projectId,
   filePath,
   branch,
-  target,
   sessionId,
   onDownload,
 }: ImagePreviewProps) {
@@ -36,7 +34,7 @@ export function ImagePreview({
     let cancelled = false;
 
     api
-      .getFileBlob(projectId, filePath, branch, target, sessionId)
+      .getFileBlob(projectId, filePath, branch, sessionId)
       .then(({ blob }) => {
         if (cancelled) return;
         url = URL.createObjectURL(blob);
@@ -50,7 +48,7 @@ export function ImagePreview({
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [projectId, filePath, branch, target, sessionId]);
+  }, [projectId, filePath, branch, sessionId]);
 
   if (error) {
     return (

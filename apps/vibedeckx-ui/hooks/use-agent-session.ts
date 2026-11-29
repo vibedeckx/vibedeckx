@@ -96,8 +96,8 @@ export function createAgentWorkspaceIdentity(
   return {
     projectId,
     branch,
-    // The API and project model use both an omitted value and the literal
-    // "local" for the built-in target. They are the same workspace identity.
+    // An omitted mode (project record not loaded yet) and the legacy literal
+    // "local" are the same workspace identity — keyed by one sentinel.
     agentMode: agentMode || "local",
     explicitSessionId: explicitSessionId ?? null,
   };

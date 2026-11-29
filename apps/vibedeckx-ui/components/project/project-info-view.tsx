@@ -26,7 +26,6 @@ interface ProjectInfoViewProps {
   onOpenTaskInTasks?: (task: Task) => void;
   onProjectUpdated: (id: string, opts: {
     name?: string;
-    path?: string | null;
     remotePath?: string | null;
   }) => Promise<void> | Promise<unknown>;
 }

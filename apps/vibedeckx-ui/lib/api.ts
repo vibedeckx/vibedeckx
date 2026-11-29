@@ -218,8 +218,6 @@ export async function getAuthHeaders(
 export interface AppConfig {
   authEnabled: boolean;
   clerkPublishableKey?: string;
-  // Absent on older servers / persisted configs — treat missing as enabled.
-  localProjectsEnabled?: boolean;
   // Ephemeral / network-only — NEVER persisted (see persistConfig). Drives the
   // header Discord button; unsetting the server env var must reliably hide it.
   discordInviteUrl?: string;
@@ -242,7 +240,7 @@ export interface AppConfig {
 /** One `<slug>.<preview-host>` origin serving `localhost:<port>` of a machine. */
 export interface PreviewLink {
   slug: string;
-  /** "local" for this server's machine, else a remote server id. */
+  /** The machine's remote server id. */
   targetId: string;
   targetName: string;
   port: number;
@@ -383,16 +381,15 @@ export function getWebSocketUrl(path: string, token?: string | null): string {
   return withToken(`${protocol}//${host}${path}`);
 }
 
-export type ExecutionMode = 'local' | string;
-
 export interface Project {
   id: string;
   name: string;
-  path?: string | null;
   remote_path?: string;
   is_remote: boolean;
-  agent_mode: ExecutionMode;
-  executor_mode: ExecutionMode;
+  /** The machine (remote server id) agent sessions run on. */
+  agent_mode: string;
+  /** The machine (remote server id) executors run on. */
+  executor_mode: string;
   created_at: string;
 }
 
@@ -616,17 +613,15 @@ export interface ProjectMergeStatusPairEntry {
   error?: MergePairError;
 }
 
-export type MergeStatusRepository =
-  | { kind: "local"; label: "Local" }
-  | { kind: "remote"; remoteServerId: string; label: string };
+export type MergeStatusRepository = { kind: "remote"; remoteServerId: string; label: string };
 
 export type MergeStatusBatchResult =
   | { ok: true; repository: MergeStatusRepository; entries: ProjectMergeStatusPairEntry[] }
   | { ok: false; status: number }; // status 0 = thrown fetch/network error
 
 /**
- * A machine to create a workspace on: "local", a remote server id, or the
- * legacy "remote" (every linked remote at once).
+ * A machine to create a workspace on: a remote server id, or the legacy
+ * "remote" (every linked remote at once).
  */
 export type WorktreeTarget = string;
 
@@ -634,8 +629,8 @@ export interface WorktreeTargetResult extends WorktreeTargetOutcome {
   worktree?: { branch: string };
 }
 
-// Keys are "local", "remote" (single-remote projects), or a remote server id
-// (multi-remote projects) — never assume a fixed local/remote pair.
+// Keys are "remote" (single-remote projects) or a remote server id
+// (multi-remote projects).
 export interface WorktreeCreateResult {
   /** `adopted`: the branch already existed on that target and was reused. */
   worktree: Worktree & { adopted?: boolean };
@@ -682,15 +677,15 @@ export interface Executor {
   pty: boolean;
   lifecycle: ExecutorLifecycle;
   position: number;
-  // Target ids ("local" or a remote_server_id) on which this executor is
+  // Machine ids (remote_server_id) on which this executor is
   // disabled. The UI checks membership for the currently-selected target.
   disabled_targets: string[];
   created_at: string;
-  // Per-target "Last run" data, keyed by target identifier ("local" or a
-  // remote_server_id). The UI looks up the entry for the currently selected
-  // target to (1) show the "Last run: <datetime>" label and (2) reconnect to
-  // the buffered log of a finished process after a workspace switch. Targets
-  // the executor has never run on are simply absent from the map.
+  // Per-target "Last run" data, keyed by machine id (remote_server_id). The
+  // UI looks up the entry for the currently selected target to (1) show the
+  // "Last run: <datetime>" label and (2) reconnect to the buffered log of a
+  // finished process after a workspace switch. Targets the executor has never
+  // run on are simply absent from the map.
   last_runs?: Record<string, { started_at: string; process_id: string }>;
 }
 
@@ -711,7 +706,6 @@ export interface TerminalSession {
   projectId: string;
   name: string;
   cwd: string;
-  location?: "local" | "remote";
   branch: string | null;
 }
 
@@ -2251,18 +2245,11 @@ export const api = {
     return data.project;
   },
 
-  async selectFolder(): Promise<{ path: string | null; cancelled: boolean }> {
-    const res = await authFetch(`${getApiBase()}/api/dialog/select-folder`, {
-      method: "POST",
-    });
-    return res.json();
-  },
-
   async createProject(opts: {
     name: string;
-    path?: string;
     remotePath?: string;
-    agentMode?: ExecutionMode;
+    agentMode?: string;
+    executorMode?: string;
   }): Promise<Project> {
     const res = await authFetch(`${getApiBase()}/api/projects`, {
       method: "POST",
@@ -2281,10 +2268,9 @@ export const api = {
     id: string,
     opts: {
       name?: string;
-      path?: string | null;
       remotePath?: string | null;
-      agentMode?: ExecutionMode;
-      executorMode?: ExecutionMode;
+      agentMode?: string;
+      executorMode?: string;
     }
   ): Promise<Project> {
     const res = await authFetch(`${getApiBase()}/api/projects/${id}`, {
@@ -2316,7 +2302,7 @@ export const api = {
     return data.files;
   },
 
-  // `target` names one machine: "local", a remote server id, or legacy "remote".
+  // `target` names one machine: a remote server id, or legacy "remote".
   async getProjectBranches(id: string, target?: string): Promise<string[]> {
     try {
       const params = new URLSearchParams();
@@ -2343,7 +2329,7 @@ export const api = {
    */
   async getProjectWorktreeList(id: string, target?: string, signal?: AbortSignal): Promise<WorktreeList> {
     const params = new URLSearchParams();
-    if (target && target !== "local") params.set("target", target);
+    if (target) params.set("target", target);
     const query = params.toString() ? `?${params.toString()}` : "";
     const res = await authFetch(`${getApiBase()}/api/projects/${id}/worktrees${query}`, { signal });
     if (!res.ok) {
@@ -2385,7 +2371,7 @@ export const api = {
     const res = await authFetch(`${getApiBase()}/api/projects/${id}/worktrees/anchor`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ branch, ...(target && target !== "local" ? { target } : {}) }),
+      body: JSON.stringify({ branch, ...(target ? { target } : {}) }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error ?? "Failed to anchor workspace");
@@ -2401,7 +2387,7 @@ export const api = {
     const res = await authFetch(`${getApiBase()}/api/projects/${id}/worktrees/anchor-branch`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ branch, ...(target && target !== "local" ? { target } : {}) }),
+      body: JSON.stringify({ branch, ...(target ? { target } : {}) }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error ?? "Failed to change workspace branch");
@@ -2612,7 +2598,8 @@ export const api = {
     return data.processes;
   },
 
-  async getDiff(projectId: string, branch?: string | null, commit?: string | null, target?: 'local' | 'remote', compareTo?: string | null): Promise<DiffResponse> {
+  /** `machineId` picks one of the project's machines; omitted = the primary one. */
+  async getDiff(projectId: string, branch?: string | null, commit?: string | null, compareTo?: string | null, machineId?: string | null): Promise<DiffResponse> {
     const params = new URLSearchParams();
     if (branch) {
       params.set('branch', branch);
@@ -2620,11 +2607,11 @@ export const api = {
     if (commit) {
       params.set('commit', commit);
     }
-    if (target) {
-      params.set('target', target);
-    }
     if (compareTo) {
       params.set('compareTo', compareTo);
+    }
+    if (machineId) {
+      params.set('target', machineId);
     }
     const query = params.toString() ? `?${params.toString()}` : '';
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/diff${query}`);
@@ -2635,7 +2622,7 @@ export const api = {
     return res.json();
   },
 
-  async getCommits(projectId: string, branch?: string | null, limit?: number, target?: 'local' | 'remote'): Promise<CommitEntry[]> {
+  async getCommits(projectId: string, branch?: string | null, limit?: number, machineId?: string | null): Promise<CommitEntry[]> {
     const params = new URLSearchParams();
     if (branch) {
       params.set('branch', branch);
@@ -2643,8 +2630,8 @@ export const api = {
     if (limit) {
       params.set('limit', String(limit));
     }
-    if (target) {
-      params.set('target', target);
+    if (machineId) {
+      params.set('target', machineId);
     }
     const query = params.toString() ? `?${params.toString()}` : '';
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/commits${query}`);
@@ -2688,7 +2675,7 @@ export const api = {
   async updateProjectMode(
     id: string,
     field: 'agentMode' | 'executorMode',
-    mode: ExecutionMode
+    mode: string
   ): Promise<Project> {
     return this.updateProject(id, { [field]: mode });
   },
@@ -3239,13 +3226,11 @@ export const api = {
     projectId: string,
     relativePath?: string,
     branch?: string | null,
-    target?: "local" | "remote",
     showHidden?: boolean
   ): Promise<BrowseResponse> {
     const params = new URLSearchParams();
     if (relativePath) params.set("path", relativePath);
     if (branch) params.set("branch", branch);
-    if (target) params.set("target", target);
     if (showHidden) params.set("hidden", "1");
     const query = params.toString() ? `?${params.toString()}` : "";
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/browse${query}`);
@@ -3259,11 +3244,9 @@ export const api = {
   async listProjectFiles(
     projectId: string,
     branch?: string | null,
-    target?: "local" | "remote"
   ): Promise<{ files: string[]; truncated: boolean; root?: string }> {
     const params = new URLSearchParams();
     if (branch) params.set("branch", branch);
-    if (target) params.set("target", target);
     const query = params.toString() ? `?${params.toString()}` : "";
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/list-files${query}`);
     if (!res.ok) {
@@ -3277,12 +3260,10 @@ export const api = {
     projectId: string,
     filePath: string,
     branch?: string | null,
-    target?: "local" | "remote",
     sessionId?: string | null
   ): Promise<FileContentResponse> {
     const params = new URLSearchParams({ path: filePath });
     if (branch) params.set("branch", branch);
-    if (target) params.set("target", target);
     if (sessionId) params.set("sessionId", sessionId);
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/file-content?${params.toString()}`);
     if (!res.ok) {
@@ -3296,11 +3277,9 @@ export const api = {
     projectId: string,
     symbol: string,
     branch?: string | null,
-    target?: "local" | "remote"
   ): Promise<SymbolSearchResponse> {
     const params = new URLSearchParams({ symbol });
     if (branch) params.set("branch", branch);
-    if (target) params.set("target", target);
     const res = await authFetch(
       `${getApiBase()}/api/projects/${projectId}/symbol-search?${params.toString()}`
     );
@@ -3319,12 +3298,10 @@ export const api = {
     projectId: string,
     filePath: string,
     branch?: string | null,
-    target?: "local" | "remote",
     sessionId?: string | null
   ): string {
     const params = new URLSearchParams({ path: filePath });
     if (branch) params.set("branch", branch);
-    if (target) params.set("target", target);
     if (sessionId) params.set("sessionId", sessionId);
     return `${getApiBase()}/api/projects/${projectId}/file-download?${params.toString()}`;
   },
@@ -3339,10 +3316,9 @@ export const api = {
     projectId: string,
     filePath: string,
     branch?: string | null,
-    target?: "local" | "remote",
     sessionId?: string | null
   ): Promise<{ blob: Blob; serverId: string | null }> {
-    const url = this.getFileDownloadUrl(projectId, filePath, branch, target, sessionId);
+    const url = this.getFileDownloadUrl(projectId, filePath, branch, sessionId);
     const res = await authFetch(url);
     if (!res.ok) {
       const error = await res.json().catch(() => ({ error: res.statusText }));
@@ -3360,10 +3336,9 @@ export const api = {
     projectId: string,
     filePath: string,
     branch?: string | null,
-    target?: "local" | "remote",
     sessionId?: string | null
   ): Promise<void> {
-    const url = this.getFileDownloadUrl(projectId, filePath, branch, target, sessionId);
+    const url = this.getFileDownloadUrl(projectId, filePath, branch, sessionId);
     const res = await authFetch(url);
     if (!res.ok) {
       const error = await res.json().catch(() => ({ error: res.statusText }));
@@ -3385,12 +3360,10 @@ export const api = {
     files: File[],
     targetPath: string,
     branch?: string | null,
-    target?: "local" | "remote"
   ): Promise<UploadResponse> {
     const params = new URLSearchParams();
     if (targetPath) params.set("path", targetPath);
     if (branch) params.set("branch", branch);
-    if (target) params.set("target", target);
     const query = params.toString() ? `?${params.toString()}` : "";
 
     const form = new FormData();
@@ -3414,11 +3387,9 @@ export const api = {
     projectId: string,
     filePath: string,
     branch?: string | null,
-    target?: "local" | "remote"
   ): Promise<{ deleted: string }> {
     const params = new URLSearchParams({ path: filePath });
     if (branch) params.set("branch", branch);
-    if (target) params.set("target", target);
 
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/file?${params.toString()}`, {
       method: "DELETE",
@@ -3441,11 +3412,12 @@ export const api = {
     return data.terminals;
   },
 
-  async createTerminal(projectId: string, branch?: string | null, location?: "local" | "remote", remoteServerId?: string): Promise<TerminalSession> {
+  /** Opens a shell on `remoteServerId`, or on the project's primary machine when omitted. */
+  async createTerminal(projectId: string, branch?: string | null, remoteServerId?: string): Promise<TerminalSession> {
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/terminals`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ branch, location, remote_server_id: remoteServerId }),
+      body: JSON.stringify({ branch, remote_server_id: remoteServerId }),
     });
     if (!res.ok) {
       const error = await res.json();

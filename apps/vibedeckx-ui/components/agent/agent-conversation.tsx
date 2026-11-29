@@ -44,7 +44,7 @@ import {
 import type { AttachmentItem, PromptInputMessage } from "@/components/ai-elements/prompt-input";
 import { Loader } from "@/components/ai-elements/loader";
 import { fetchActiveWorkflowRuns } from "@/lib/workflow-runs-fetch";
-import { Bot, Square, AlertCircle, Wifi, WifiOff, SquarePen, Monitor, Languages, X, Loader2, ChevronDown, CalendarClock, ListPlus, Check } from "lucide-react";
+import { Bot, Square, AlertCircle, Wifi, WifiOff, SquarePen, Languages, X, Loader2, ChevronDown, CalendarClock, ListPlus, Check } from "lucide-react";
 import { appendScheduleIntent } from "@/lib/schedule-intent";
 import { appendTaskIntent } from "@/lib/task-intent";
 import { appendSelectedTasks, type SelectedTask } from "@/lib/selected-tasks";
@@ -80,7 +80,7 @@ import { remoteConnectionIcon } from "@/hooks/use-project-remotes";
 import { useProjectRemotesContext } from "@/hooks/project-remotes-context";
 import { useAgentTabFocus } from "@/hooks/agent-tab-focus-context";
 import { useConversationSettings } from "@/hooks/use-conversation-settings";
-import type { Project, ExecutionMode, AgentType, AgentProviderInfo, WorkflowRun, Task } from "@/lib/api";
+import type { Project, AgentType, AgentProviderInfo, WorkflowRun, Task } from "@/lib/api";
 import { getAgentProviders, translateText, branchAgentSession, api } from "@/lib/api";
 import { useMachineModels } from "@/hooks/use-machine-models";
 import { toast } from "sonner";
@@ -177,7 +177,7 @@ interface AgentConversationContextValue {
    */
   projectId: string | null;
   branch: string | null;
-  /** Execution target: "local" or a remote_server_id. */
+  /** Execution target: a remote_server_id. */
   target: string;
   /** Human-readable name of that target, for display only. */
   targetLabel: string;
@@ -212,7 +212,7 @@ interface AgentConversationProps {
   navPending?: boolean;
   setSessionUrlParam?: (id: string | null) => void;
   project?: Project | null;
-  onAgentModeChange?: (mode: ExecutionMode) => void;
+  onAgentModeChange?: (mode: string) => void;
   onTaskCompleted?: () => void;
   onSessionStarted?: (session: AgentSession) => void;
   /**
@@ -362,19 +362,17 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
   const inputHistory = useInputHistory(setInput, projectId, branch);
   const { remotes } = useProjectRemotesContext();
 
-  // Build execution mode targets from local path + project remotes
-  const agentTargets: ExecutionModeTarget[] = [];
-  if (project?.path) agentTargets.push({ id: "local", label: "Local", icon: Monitor });
-  for (const r of remotes) {
-    agentTargets.push({ id: r.remote_server_id, label: r.server_name, icon: remoteConnectionIcon(r) });
-  }
+  // One toggle entry per machine the project is linked to (primary first).
+  const agentTargets: ExecutionModeTarget[] = remotes.map((r) => ({
+    id: r.remote_server_id,
+    label: r.server_name,
+    icon: remoteConnectionIcon(r),
+  }));
 
   // Where this window's sessions run: the same value that keys useAgentSession
   // below, so it describes the displayed session rather than some other mode.
-  const sessionTarget = project?.agent_mode ?? "local";
-  const sessionTargetLabel =
-    agentTargets.find((t) => t.id === sessionTarget)?.label
-    ?? (sessionTarget === "local" ? "Local" : sessionTarget);
+  const sessionTarget = project?.agent_mode ?? "";
+  const sessionTargetLabel = agentTargets.find((t) => t.id === sessionTarget)?.label ?? sessionTarget;
   const displayedWorkspaceRef = useRef<AgentWorkspaceIdentity | null>(null);
   displayedWorkspaceRef.current = createAgentWorkspaceIdentity(
     projectId,
@@ -526,7 +524,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
   );
   // A remote project's sessions run ON that machine, and a session can never
   // be granted its own machine.
-  const sourceRemoteId = project?.agent_mode && project.agent_mode !== "local" ? project.agent_mode : undefined;
+  const sourceRemoteId = project?.agent_mode || undefined;
 
   // On unmount (tab/workspace switch) nothing is on screen any more. Reported
   // through a ref so this fires ONLY on unmount, not on every id change.
@@ -1595,7 +1593,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
           {agentTargets.length >= 1 && onAgentModeChange && (
             <ExecutionModeToggle
               targets={agentTargets}
-              activeTarget={project?.agent_mode ?? "local"}
+              activeTarget={sessionTarget}
               onTargetChange={onAgentModeChange}
             />
           )}

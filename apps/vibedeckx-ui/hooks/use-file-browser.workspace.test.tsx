@@ -64,7 +64,7 @@ describe("useFileBrowser workspace scoping", () => {
   });
 
   async function openWorkspaceA() {
-    saveView(makeKey("p1", "a", undefined), {
+    saveView(makeKey("p1", "a"), {
       selectedFile: "a.txt",
       history: { entries: [{ path: "a.txt", line: null }], index: 0 },
       scrollTop: 0,
@@ -153,7 +153,7 @@ describe("useFileBrowser workspace scoping", () => {
   });
 
   it("reopens the previous workspace's file, history and scroll on switching back", async () => {
-    saveView(makeKey("p1", "a", undefined), {
+    saveView(makeKey("p1", "a"), {
       selectedFile: "two.txt",
       history: { entries: [{ path: "one.txt", line: null }, { path: "two.txt", line: 4 }], index: 1 },
       scrollTop: 120,
@@ -218,7 +218,7 @@ describe("useFileBrowser workspace scoping", () => {
       useEffect(() => { latest = value; });
       return null;
     }
-    saveView(makeKey("p1", "a", undefined), {
+    saveView(makeKey("p1", "a"), {
       selectedFile: "old.txt",
       history: { entries: [{ path: "old.txt", line: null }], index: 0 },
       scrollTop: 0,

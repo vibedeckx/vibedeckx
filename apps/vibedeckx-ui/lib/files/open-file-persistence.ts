@@ -1,5 +1,5 @@
 // Persists the Files panel's open state (selected file + back/forward history +
-// scroll position) per project/branch/target, so switching projects or
+// scroll position) per project/branch, so switching projects or
 // refreshing the page restores where the user left off. The whole feature's
 // localStorage access lives here; everything is wrapped so a disabled/full/
 // corrupt store degrades to "no restore" rather than throwing.
@@ -34,9 +34,8 @@ interface StoredBlob {
 export function makeKey(
   projectId: string,
   branch: string | null | undefined,
-  target: "local" | "remote" | undefined
 ): string {
-  return [projectId, branch ?? "", target ?? ""].join(KEY_SEP);
+  return [projectId, branch ?? ""].join(KEY_SEP);
 }
 
 function emptyBlob(): StoredBlob {
@@ -65,8 +64,14 @@ function writeBlob(blob: StoredBlob): void {
   }
 }
 
+// Keys written before the Files tab stopped carrying a target ("" or "remote")
+// had a third segment. Read them when the current key has nothing yet, so an
+// upgrade keeps the user's open file, history and scroll position.
+const LEGACY_KEY_SUFFIXES = [`${KEY_SEP}remote`, KEY_SEP];
+
 export function loadView(key: string): PersistedFileView | null {
-  const rec = readBlob().views[key];
+  const views = readBlob().views;
+  const rec = views[key] ?? LEGACY_KEY_SUFFIXES.map((suffix) => views[key + suffix]).find(Boolean);
   if (
     !rec ||
     typeof rec !== "object" ||

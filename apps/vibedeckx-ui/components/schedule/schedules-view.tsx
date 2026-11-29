@@ -59,7 +59,6 @@ function fmtDuration(run: ScheduleRun): string {
 
 export function SchedulesView({
   projectId,
-  hasLocal = true,
   schedules,
   loading,
   selectedId,
@@ -76,8 +75,6 @@ export function SchedulesView({
   onOpenSourceSession,
 }: {
   projectId: string;
-  /** Whether the project has a local path; SaaS projects are remote-only. */
-  hasLocal?: boolean;
   schedules: Schedule[];
   loading: boolean;
   selectedId: string | null;
@@ -234,7 +231,7 @@ export function SchedulesView({
         <Button size="sm" onClick={() => onCreateOpenChange(true)}>
           New Scheduled Task
         </Button>
-        <ScheduleFormDialog open={createOpen} onOpenChange={onCreateOpenChange} onSubmit={async (input) => { await onCreate(input); }} worktrees={worktrees} projectId={projectId} hasLocal={hasLocal} />
+        <ScheduleFormDialog open={createOpen} onOpenChange={onCreateOpenChange} onSubmit={async (input) => { await onCreate(input); }} worktrees={worktrees} projectId={projectId} />
       </div>
     );
   }
@@ -279,11 +276,6 @@ export function SchedulesView({
             <div className="flex items-center gap-1.5">
               <span className="text-muted-foreground">Runs in: </span>
               {selected.cwd_mode === "branch" ? `workspace ${selected.branch ?? "main"}` : selected.directory}
-              {selected.target !== "local" && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600">
-                  remote
-                </span>
-              )}
             </div>
             <div className="col-span-2 font-mono text-xs text-muted-foreground truncate" title={selected.content}>
               {selected.content}
@@ -412,7 +404,6 @@ export function SchedulesView({
             }}
             worktrees={worktrees}
             projectId={projectId}
-            hasLocal={hasLocal}
             onOpenRun={openRun}
             onDelete={setPendingDelete}
           />

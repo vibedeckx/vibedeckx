@@ -15,7 +15,6 @@ interface EditProjectDialogProps {
   onOpenChange: (open: boolean) => void;
   onProjectUpdated: (id: string, opts: {
     name?: string;
-    path?: string | null;
     remotePath?: string | null;
   }) => Promise<void> | Promise<unknown>;
 }

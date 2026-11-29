@@ -2,7 +2,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Project } from "@/lib/api";
 
 const getProjectBranches = vi.hoisted(() => vi.fn());
 const createWorktree = vi.hoisted(() => vi.fn());
@@ -18,16 +17,6 @@ import { CreateWorktreeDialog } from "./create-worktree-dialog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const project: Project = {
-  id: "p1",
-  name: "echo-read-app",
-  path: null,
-  is_remote: true,
-  agent_mode: "server-1",
-  executor_mode: "server-1",
-  created_at: "2026-09-08T00:00:00Z",
-};
-
 describe("CreateWorktreeDialog opened to repair a workspace", () => {
   let container: HTMLElement;
   let root: Root;
@@ -37,7 +26,6 @@ describe("CreateWorktreeDialog opened to repair a workspace", () => {
       root.render(
         <CreateWorktreeDialog
           projectId="p1"
-          project={project}
           open
           onOpenChange={() => {}}
           onWorktreeCreated={() => {}}

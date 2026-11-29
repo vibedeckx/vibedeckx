@@ -17,7 +17,7 @@ import { useTerminals, type UseTerminalsResult } from "./use-terminals";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const shell = (id: string): TerminalSession =>
-  ({ id, name: id, projectId: "p1", branch: "dev2", location: "remote" }) as TerminalSession;
+  ({ id, name: id, projectId: "p1", branch: "dev2", cwd: "/w" }) as TerminalSession;
 
 /** A promise plus the handle to settle it, so response order is the test's to choose. */
 function deferred<T>() {
@@ -61,7 +61,7 @@ describe("useTerminals response ordering", () => {
 
     await act(async () => { root.render(<Probe branch="dev2" />); });
     let creating: Promise<void>;
-    await act(async () => { creating = latest.createTerminal("remote", "server-2"); });
+    await act(async () => { creating = latest.createTerminal("server-2"); });
 
     // The create answers first...
     await act(async () => { created.resolve(shell("new-shell")); await creating; });
@@ -89,7 +89,7 @@ describe("useTerminals response ordering", () => {
     // create runs against dev2 while dev2's own list is still in flight.
     await act(async () => { root.render(<Probe branch="dev2" />); });
     let creating: Promise<void>;
-    await act(async () => { creating = latest.createTerminal("remote", "server-2"); });
+    await act(async () => { creating = latest.createTerminal("server-2"); });
     await act(async () => { created.resolve(shell("new-dev2-shell")); await creating; });
     await act(async () => { dev2List.resolve([shell("existing-dev2-shell")]); await dev2List.promise; });
 
@@ -105,7 +105,7 @@ describe("useTerminals response ordering", () => {
 
     await act(async () => { root.render(<Probe branch="main" />); });
     let creating: Promise<void>;
-    await act(async () => { creating = latest.createTerminal("local"); });
+    await act(async () => { creating = latest.createTerminal(); });
     await act(async () => { root.render(<Probe branch="dev2" />); });
     await act(async () => { created.resolve(shell("main-shell")); await creating; });
 
@@ -122,7 +122,7 @@ describe("useTerminals response ordering", () => {
 
     await act(async () => { root.render(<Probe branch="dev2" />); });
     let creating: Promise<void>;
-    await act(async () => { creating = latest.createTerminal("remote", "server-2"); });
+    await act(async () => { creating = latest.createTerminal("server-2"); });
     await act(async () => { created.resolve(shell("new-shell")); await creating; });
 
     let closing: Promise<void>;
@@ -142,7 +142,7 @@ describe("useTerminals response ordering", () => {
 
     await act(async () => { root.render(<Probe branch="dev2" />); });
     let creating: Promise<void>;
-    await act(async () => { creating = latest.createTerminal("remote", "server-2"); });
+    await act(async () => { creating = latest.createTerminal("server-2"); });
     await act(async () => { created.resolve(shell("new-shell")); await creating; });
 
     // What TerminalInstance calls when the shell process exits.

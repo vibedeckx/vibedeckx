@@ -4,12 +4,11 @@ import { createContext, useContext } from "react";
 import type { FileRefIndex } from "@/lib/file-ref/file-ref-index";
 
 // Where a file mentioned in the conversation is read from — the same
-// (project, branch, target) triple the Files tab uses, so a hover preview
+// (project, branch) pair the Files tab uses, so a hover preview
 // fetches through the identical API and lands on the identical machine.
 export interface FileReadScope {
   projectId: string;
   branch: string | null;
-  target?: "local" | "remote";
   /**
    * The conversation asking. A repo file needs only the triple above, but an
    * artifact the agent names by absolute path (`/tmp/shot.png`) belongs to

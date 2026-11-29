@@ -18,7 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { api, type Project, type ProjectRemote } from "@/lib/api";
+import { api, type ProjectRemote } from "@/lib/api";
 import { useOptionalProjectRemotesContext } from "@/hooks/project-remotes-context";
 import {
   adoptedTargets,
@@ -34,7 +34,6 @@ import { toast } from "sonner";
 
 interface CreateWorktreeDialogProps {
   projectId: string;
-  project: Project;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onWorktreeCreated: (branch: string) => void;
@@ -90,7 +89,7 @@ const EMPTY_REMOTES: ProjectRemote[] = [];
 
 /** One machine the workspace can be created on. */
 interface Machine {
-  /** What the server takes as a target: "local", a remote server id, or legacy "remote". */
+  /** What the server takes as a target: a remote server id. */
   id: string;
   label: string;
   path?: string | null;
@@ -146,7 +145,6 @@ function branchNameError(name: string): string | null {
 
 export function CreateWorktreeDialog({
   projectId,
-  project,
   open,
   onOpenChange,
   onWorktreeCreated,
@@ -218,23 +216,16 @@ export function CreateWorktreeDialog({
     };
   }, [open, projectId, reloadNonce]);
 
-  const machines = useMemo<Machine[]>(() => {
-    const list: Machine[] = [];
-    if (project.path) list.push({ id: "local", label: "Local", path: project.path });
-    for (const remote of remotes) {
-      list.push({
-        id: remote.remote_server_id,
-        label: remote.server_name,
-        path: remote.remote_path,
-      });
-    }
-    // Legacy single-remote projects carry their remote on the project row and
-    // have no `project_remotes` link to list.
-    if (remotes.length === 0 && project.remote_path) {
-      list.push({ id: "remote", label: "Remote", path: project.remote_path });
-    }
-    return list;
-  }, [project.path, project.remote_path, remotes]);
+  // Only linked machines: the hub creates workspaces on nothing else (a
+  // legacy project-row `remote_path` with no link is refused server-side).
+  const machines = useMemo<Machine[]>(
+    () => remotes.map((remote) => ({
+      id: remote.remote_server_id,
+      label: remote.server_name,
+      path: remote.remote_path,
+    })),
+    [remotes],
+  );
 
   // The badges read as a column, so they have to start at the same x. Each row
   // is its own flex box and nothing aligns them for free, so the name gets one

@@ -13,11 +13,10 @@ import { PageHeader } from "@/components/layout";
 import { useFileBrowser } from "@/hooks/use-file-browser";
 import { useFileSearch } from "@/hooks/use-file-search";
 import { useConversationSettings } from "@/hooks/use-conversation-settings";
-import { api, type Project } from "@/lib/api";
+import { api } from "@/lib/api";
 
 interface FilesViewProps {
   projectId: string | null;
-  project?: Project | null;
   selectedBranch?: string | null;
   navRequest?: { path: string; line: number | null; nonce: number } | null;
   // The conversation this tab was opened from. Only reads of paths outside the
@@ -30,10 +29,7 @@ interface FilesViewProps {
   active?: boolean;
 }
 
-export function FilesView({ projectId, project, selectedBranch, navRequest, sessionId, active = true }: FilesViewProps) {
-  // Determine target based on project config — if no local path, try remote
-  const target = project && !project.path ? "remote" as const : undefined;
-
+export function FilesView({ projectId, selectedBranch, navRequest, sessionId, active = true }: FilesViewProps) {
   const [showHidden, setShowHidden] = useState(false);
   const { settings } = useConversationSettings();
 
@@ -78,12 +74,11 @@ export function FilesView({ projectId, project, selectedBranch, navRequest, sess
   } = useFileBrowser({
     projectId,
     branch: selectedBranch,
-    target,
     sessionId,
     showHidden,
   });
 
-  const search = useFileSearch({ projectId, branch: selectedBranch, target });
+  const search = useFileSearch({ projectId, branch: selectedBranch });
 
   useEffect(() => {
     fetchRoot();
@@ -131,7 +126,7 @@ export function FilesView({ projectId, project, selectedBranch, navRequest, sess
   }
 
   const downloadUrl = selectedFile && projectId
-    ? api.getFileDownloadUrl(projectId, selectedFile, selectedBranch, target, sessionId)
+    ? api.getFileDownloadUrl(projectId, selectedFile, selectedBranch, sessionId)
     : null;
 
   return (
@@ -323,7 +318,6 @@ export function FilesView({ projectId, project, selectedBranch, navRequest, sess
               downloadUrl={downloadUrl}
               projectId={projectId}
               branch={selectedBranch}
-              target={target}
               sessionId={sessionId}
               scrollToLine={jumpTarget?.line ?? null}
               scrollKey={jumpTarget?.nonce}

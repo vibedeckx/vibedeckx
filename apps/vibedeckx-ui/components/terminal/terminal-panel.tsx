@@ -1,24 +1,22 @@
 "use client";
 
 import { useCallback, useEffect, useState, useRef } from "react";
-import { Plus, X, Terminal, Monitor, Cloud } from "lucide-react";
+import { Plus, X, Terminal, Cloud } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ExecutorOutput, type TerminalFocusHandle } from "@/components/executor/executor-output";
 import { useTerminals } from "@/hooks/use-terminals";
 import { useExecutorLogs } from "@/hooks/use-executor-logs";
 import { useProjectRemotesContext } from "@/hooks/project-remotes-context";
-import type { Project } from "@/lib/api";
 
 interface TerminalPanelProps {
   projectId: string | null;
   selectedBranch?: string | null;
-  project?: Project | null;
   // Whether the Terminal tab is the one on screen. The panel stays mounted
   // (hidden via CSS) behind other tabs, so this is what tells it when to hand
   // keyboard focus to the active shell.
   active?: boolean;
-  /** Open a shell on this machine ("local" or a remote server id); bump `nonce` to ask again. */
+  /** Open a shell on this machine (a remote server id); bump `nonce` to ask again. */
   createRequest?: { targetId: string; nonce: number } | null;
 }
 
@@ -59,7 +57,7 @@ function TerminalInstance({
   );
 }
 
-export function TerminalPanel({ projectId, selectedBranch, project, active = true, createRequest }: TerminalPanelProps) {
+export function TerminalPanel({ projectId, selectedBranch, active = true, createRequest }: TerminalPanelProps) {
   const {
     terminals,
     activeTerminalId,
@@ -74,21 +72,18 @@ export function TerminalPanel({ projectId, selectedBranch, project, active = tru
   const [showLocationMenu, setShowLocationMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const hasLocal = !!project?.path;
-  const hasRemotes = remotes.length > 0;
-  const hasMultipleTargets = (hasLocal && hasRemotes) || remotes.length > 1;
-  // Only reached with a single target (the multi-target + button opens the
-  // explicit location menu instead), so the choice is just local vs remote.
-  const defaultLocation: "local" | "remote" = hasLocal ? "local" : "remote";
+  const hasMultipleTargets = remotes.length > 1;
 
+  // Only reached with a single machine (the multi-machine + button opens the
+  // explicit location menu instead): the server opens it on the primary one.
   const handleCreateDefault = useCallback(() => {
-    createTerminal(defaultLocation);
-  }, [createTerminal, defaultLocation]);
+    createTerminal();
+  }, [createTerminal]);
 
   const handleCreateAt = useCallback(
-    (location: "local" | "remote", remoteServerId?: string) => {
+    (remoteServerId: string) => {
       setShowLocationMenu(false);
-      createTerminal(location, remoteServerId);
+      createTerminal(remoteServerId);
     },
     [createTerminal]
   );
@@ -100,8 +95,7 @@ export function TerminalPanel({ projectId, selectedBranch, project, active = tru
   useEffect(() => {
     if (!createRequest || servedRequestRef.current === createRequest.nonce) return;
     servedRequestRef.current = createRequest.nonce;
-    if (createRequest.targetId === "local") createTerminal("local");
-    else createTerminal("remote", createRequest.targetId);
+    createTerminal(createRequest.targetId);
   }, [createRequest, createTerminal]);
 
   // Click-outside to close the dropdown menu
@@ -142,12 +136,7 @@ export function TerminalPanel({ projectId, selectedBranch, project, active = tru
       <div className="flex items-center h-10 border-b border-border/60 px-2 gap-1 shrink-0 bg-muted/20">
         <div className="flex-1 min-w-0 flex items-center gap-1 overflow-hidden">
           {terminals.map((t) => {
-            const isRemote = t.location === "remote" || t.id.startsWith("remote-");
-            const TabIcon = hasMultipleTargets
-              ? isRemote
-                ? Cloud
-                : Monitor
-              : Terminal;
+            const TabIcon = hasMultipleTargets ? Cloud : Terminal;
             const isActive = activeTerminalId === t.id;
 
             return (
@@ -195,20 +184,11 @@ export function TerminalPanel({ projectId, selectedBranch, project, active = tru
           </Button>
           {hasMultipleTargets && showLocationMenu && (
             <div className="absolute right-0 top-full mt-1 z-50 min-w-[160px] rounded-md border bg-popover p-1 shadow-md">
-              {hasLocal && (
-                <button
-                  className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-xs hover:bg-accent hover:text-accent-foreground transition-colors"
-                  onClick={() => handleCreateAt("local")}
-                >
-                  <Monitor className="h-3.5 w-3.5" />
-                  Local Terminal
-                </button>
-              )}
               {remotes.map((r) => (
                 <button
                   key={r.remote_server_id}
                   className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-xs hover:bg-accent hover:text-accent-foreground transition-colors"
-                  onClick={() => handleCreateAt("remote", r.remote_server_id)}
+                  onClick={() => handleCreateAt(r.remote_server_id)}
                 >
                   <Cloud className="h-3.5 w-3.5" />
                   {r.server_name} Terminal

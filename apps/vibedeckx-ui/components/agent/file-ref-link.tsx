@@ -204,7 +204,7 @@ function ExternalImagePreview({ scope, filePath }: { scope: FileReadScope; fileP
     let url: string | null = null;
     let cancelled = false;
     api
-      .getFileBlob(scope.projectId, filePath, scope.branch, scope.target, scope.sessionId)
+      .getFileBlob(scope.projectId, filePath, scope.branch, scope.sessionId)
       .then(({ blob, serverId }) => {
         if (cancelled) return;
         if (blob.size > HOVER_PREVIEW_MAX_BYTES) {
@@ -224,7 +224,7 @@ function ExternalImagePreview({ scope, filePath }: { scope: FileReadScope; fileP
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [scope.projectId, scope.branch, scope.target, scope.sessionId, filePath]);
+  }, [scope.projectId, scope.branch, scope.sessionId, filePath]);
 
   if (error) {
     return (

@@ -52,7 +52,7 @@ interface AppSidebarProps {
   mergeRootDirty?: boolean;
   mergeDefaultTarget?: string | null;
   mergeRepositoryLabel?: string | null;
-  /** Whose Git the merge statuses describe: "local" or the primary remote's id. */
+  /** Whose Git the merge statuses describe: the primary remote's id. */
   mergeRepositoryServerId?: string | null;
   onMergeTargetChange?: (branch: string, target: string | null) => void;
   onMergeBadgeClick?: (branch: string | null) => void;
@@ -670,7 +670,7 @@ export function AppSidebar({
                           if (!coverage.missing) return null;
                           const lead = coverageTooltipLead(machines, {
                             branch: wt.branch!,
-                            currentId: currentProject?.agent_mode ?? "local",
+                            currentId: currentProject?.agent_mode ?? "",
                             primaryId: mergeRepositoryServerId,
                             unfinishedDelete: wt.unfinishedDelete,
                           });

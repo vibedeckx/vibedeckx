@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Project, ProjectRemote } from "@/lib/api";
+import type { ProjectRemote } from "@/lib/api";
 import type { WorkspaceMachineCheck, WorkspaceMachineState, WorkspaceTargetState } from "@/lib/worktree-target-results";
 
 const getProjectBranches = vi.hoisted(() => vi.fn());
@@ -26,17 +26,6 @@ vi.mock("sonner", () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.f
 import { CreateWorktreeDialog } from "./create-worktree-dialog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-const project: Project = {
-  id: "p1",
-  name: "vibedeckx",
-  path: "/home/me/code/vibedeckx",
-  remote_path: undefined,
-  is_remote: false,
-  agent_mode: "local",
-  executor_mode: "local",
-  created_at: "2026-09-08T00:00:00Z",
-};
 
 const remote = (id: string, name: string, path: string): ProjectRemote => ({
   id: `link-${id}`,
@@ -63,7 +52,6 @@ describe("CreateWorktreeDialog machine list", () => {
       root.render(
         <CreateWorktreeDialog
           projectId="p1"
-          project={project}
           open={props?.open ?? true}
           onOpenChange={onOpenChange}
           onWorktreeCreated={() => {}}
@@ -111,7 +99,7 @@ describe("CreateWorktreeDialog machine list", () => {
     // A server without the live-check route; the list's view stands.
     getWorktreeMachines.mockResolvedValue(null);
     getProjectRemotes.mockResolvedValue([
-      remote("srv-1", "gpu-01", "/srv/work/vibedeckx"),
+      remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/srv/work/vibedeckx"),
       remote("srv-2", "gpu-02", "/srv/work/vibedeckx"),
     ]);
     container = document.createElement("div");
@@ -124,7 +112,7 @@ describe("CreateWorktreeDialog machine list", () => {
     container.remove();
   });
 
-  it("lists every remote as its own machine, ticked, alongside local", async () => {
+  it("lists every machine as its own row, ticked", async () => {
     await render();
 
     expect(machineRows()).toHaveLength(3);
@@ -135,7 +123,7 @@ describe("CreateWorktreeDialog machine list", () => {
 
   it("opens already showing the machines the project screen knows", async () => {
     sharedRemotes.value = {
-      remotes: [remote("srv-1", "gpu-01", "/srv/work/vibedeckx"), remote("srv-2", "gpu-02", "/srv/work/vibedeckx")],
+      remotes: [remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/srv/work/vibedeckx"), remote("srv-2", "gpu-02", "/srv/work/vibedeckx")],
       loading: false,
       loaded: true,
       refresh: async () => {},
@@ -176,7 +164,7 @@ describe("CreateWorktreeDialog machine list", () => {
 
   it("will not create on a shared list it has not confirmed", async () => {
     sharedRemotes.value = {
-      remotes: [remote("srv-1", "gpu-01", "/srv/work/vibedeckx")],
+      remotes: [remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/srv/work/vibedeckx")],
       loading: false,
       loaded: true,
       refresh: async () => {},
@@ -197,7 +185,7 @@ describe("CreateWorktreeDialog machine list", () => {
     // The project screen knows one remote; a second was linked since, and only
     // this dialog's own fetch turns it up.
     sharedRemotes.value = {
-      remotes: [remote("srv-1", "gpu-01", "/srv/work/vibedeckx")],
+      remotes: [remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/srv/work/vibedeckx")],
       loading: false,
       loaded: true,
       refresh: async () => {},
@@ -205,7 +193,7 @@ describe("CreateWorktreeDialog machine list", () => {
     let confirm: (list: ProjectRemote[]) => void;
     getProjectRemotes.mockReturnValue(new Promise<ProjectRemote[]>((resolve) => { confirm = resolve; }));
     getProjectBranches.mockImplementation(async (_id: string, target?: string) => {
-      if (target === "local") return ["dev", "release"];
+      if (target === "builtin") return ["dev", "release"];
       if (target === "srv-1") return ["dev"];
       return ["main", "dev"];
     });
@@ -219,7 +207,7 @@ describe("CreateWorktreeDialog machine list", () => {
 
     await act(async () => {
       confirm([
-        remote("srv-1", "gpu-01", "/srv/work/vibedeckx"),
+        remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/srv/work/vibedeckx"),
         remote("srv-2", "gpu-02", "/srv/work/vibedeckx"),
       ]);
     });
@@ -232,7 +220,7 @@ describe("CreateWorktreeDialog machine list", () => {
 
   it("does not re-query branches when the confirmed list matches the shared one", async () => {
     sharedRemotes.value = {
-      remotes: [remote("srv-1", "gpu-01", "/srv/work/vibedeckx"), remote("srv-2", "gpu-02", "/srv/work/vibedeckx")],
+      remotes: [remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/srv/work/vibedeckx"), remote("srv-2", "gpu-02", "/srv/work/vibedeckx")],
       loading: false,
       loaded: true,
       refresh: async () => {},
@@ -246,7 +234,7 @@ describe("CreateWorktreeDialog machine list", () => {
 
   it("picks the base branch once, from every machine's own branches", async () => {
     getProjectBranches.mockImplementation(async (_id: string, target?: string) => {
-      if (target === "local") return ["main"];
+      if (target === "builtin") return ["main"];
       if (target === "srv-1") return ["main", "release"];
       return ["main", "only-on-gpu-02"];
     });
@@ -258,7 +246,7 @@ describe("CreateWorktreeDialog machine list", () => {
     // Asked machine by machine: "the remote" would only ever be the first one,
     // hiding a start point that lives on the second.
     expect(getProjectBranches.mock.calls.map((call: unknown[]) => call[1]))
-      .toEqual(["local", "srv-1", "srv-2"]);
+      .toEqual(["builtin", "srv-1", "srv-2"]);
     // main + release + only-on-gpu-02
     expect(document.body.textContent).toContain("3 branches");
   });
@@ -267,7 +255,7 @@ describe("CreateWorktreeDialog machine list", () => {
     await render({
       initialBranchName: "dev",
       initialTargets: [
-        { targetId: "local", label: "local", state: "present", status: "ready" },
+        { targetId: "builtin", label: "This machine", state: "present", status: "ready" },
         { targetId: "srv-1", label: "gpu-01", state: "present", status: "ready" },
         // The registry keeps the row that failed. It is the machine without a
         // usable workspace, so it is the one the repair is for.
@@ -281,7 +269,7 @@ describe("CreateWorktreeDialog machine list", () => {
       ],
     });
 
-    expect(rowFor("Local").checked).toBe(false);
+    expect(rowFor("This machine").checked).toBe(false);
     expect(rowFor("gpu-01").checked).toBe(false);
     expect(rowFor("gpu-02").checked).toBe(true);
     expect(document.body.textContent).toContain("Failed");
@@ -313,7 +301,7 @@ describe("CreateWorktreeDialog machine list", () => {
     });
     await clickCreate();
 
-    expect(createWorktree).toHaveBeenCalledWith("p1", "feature/x", ["local", "srv-1"], "main");
+    expect(createWorktree).toHaveBeenCalledWith("p1", "feature/x", ["builtin", "srv-1"], "main");
   });
 
   it("refuses to create with no machine ticked", async () => {
@@ -334,13 +322,13 @@ describe("CreateWorktreeDialog machine list", () => {
     await render({
       initialBranchName: "dev",
       initialTargets: [
-        { targetId: "local", label: "local", state: "present" },
+        { targetId: "builtin", label: "This machine", state: "present" },
         { targetId: "srv-1", label: "gpu-01", state: "present" },
         { targetId: "srv-2", label: "gpu-02", state: "deleted" },
       ],
     });
 
-    expect(rowFor("Local").checked).toBe(false);
+    expect(rowFor("This machine").checked).toBe(false);
     expect(rowFor("gpu-01").checked).toBe(false);
     expect(rowFor("gpu-02").checked).toBe(true);
 
@@ -353,21 +341,21 @@ describe("CreateWorktreeDialog machine list", () => {
 
   it("gives every row the same name width, so the badges start on one line", async () => {
     getProjectRemotes.mockResolvedValue([
-      remote("srv-1", "gpu-01", "/srv/work/vibedeckx"),
+      remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/srv/work/vibedeckx"),
       remote("srv-2", "build-runner-eu", "/srv/work/vibedeckx"),
     ]);
 
     await render();
 
     // Sized by the longest name in the list, not by each row's own.
-    const widths = ["Local", "gpu-01", "build-runner-eu"].map((l) => nameCell(l).style.width);
+    const widths = ["This machine", "gpu-01", "build-runner-eu"].map((l) => nameCell(l).style.width);
     expect(new Set(widths).size).toBe(1);
     expect(widths[0]).toBe("16ch");
   });
 
   it("caps the name column so one long name cannot eat the row", async () => {
     getProjectRemotes.mockResolvedValue([
-      remote("srv-1", "gpu-01", "/srv/work/vibedeckx"),
+      remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/srv/work/vibedeckx"),
       remote("srv-2", "build-runner-eu-west-1-spot-fleet", "/srv/work/vibedeckx"),
     ]);
 
@@ -383,7 +371,7 @@ describe("CreateWorktreeDialog machine list", () => {
 
   it("keeps a path's last segment while the head ellipsizes", async () => {
     getProjectRemotes.mockResolvedValue([
-      remote("srv-1", "gpu-01", "/srv/work/checkouts/vibedeckx-a"),
+      remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/srv/work/checkouts/vibedeckx-a"),
       remote("srv-2", "gpu-02", "/srv/work/checkouts/vibedeckx-b"),
     ]);
 
@@ -405,7 +393,7 @@ describe("CreateWorktreeDialog machine list", () => {
     // — neither has a tail worth holding a row open for.
     const long = `/${"vibedeckx-checkout-with-a-very-long-name".repeat(1)}`;
     getProjectRemotes.mockResolvedValue([
-      remote("srv-1", "gpu-01", "/vibedeckx"),
+      remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/vibedeckx"),
       remote("srv-2", "gpu-02", `/srv/work${long}`),
     ]);
 
@@ -440,7 +428,6 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
       root.render(
         <CreateWorktreeDialog
           projectId="p1"
-          project={project}
           open
           onOpenChange={onOpenChange}
           onWorktreeCreated={() => {}}
@@ -470,7 +457,7 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
     sharedRemotes.value = null;
     getProjectBranches.mockResolvedValue(["main", "dev"]);
     getProjectRemotes.mockResolvedValue([
-      remote("srv-1", "gpu-01", "/srv/work/vibedeckx"),
+      remote("builtin", "This machine", "/home/me/code/vibedeckx"), remote("srv-1", "gpu-01", "/srv/work/vibedeckx"),
       remote("srv-2", "gpu-02", "/srv/work/vibedeckx"),
     ]);
     getWorktreeMachines.mockResolvedValue(null);
@@ -487,7 +474,7 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
   it("ticks the machines that lack it, and will not pick one that has it", async () => {
     await render({
       initialMachines: [
-        machine("local", "local", "present"),
+        machine("builtin", "This machine", "present"),
         machine("srv-1", "gpu-01", "absent"),
         machine("srv-2", "gpu-02", "error", { error: "disk full" }),
       ],
@@ -495,23 +482,23 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
 
     expect(document.body.textContent).toContain("Manage remotes for dev");
     expect(document.body.textContent).toContain("dev exists on 1 of 3 remotes");
-    expect(rowFor("Local").disabled).toBe(true);
-    expect(rowFor("Local").checked).toBe(false);
-    expect(rowText("Local")).toContain("Has it");
+    expect(rowFor("This machine").disabled).toBe(true);
+    expect(rowFor("This machine").checked).toBe(false);
+    expect(rowText("This machine")).toContain("Has it");
     expect(rowFor("gpu-01").checked).toBe(true);
     expect(rowText("gpu-01")).toContain("Missing");
     expect(rowFor("gpu-02").checked).toBe(true);
     expect(rowText("gpu-02")).toContain("Failed");
 
     // Clicking a present row is a no-op: it never joins the submission.
-    await click(rowFor("Local"));
+    await click(rowFor("This machine"));
     expect(submitButton().textContent).toContain("Create on 2 remotes");
     await click(submitButton());
     expect(createWorktree).toHaveBeenCalledWith("p1", "dev", ["srv-1", "srv-2"], "main");
   });
 
   it("keeps the name read-only: a different name is a different workspace", async () => {
-    await render({ initialMachines: [machine("local", "local", "present"), machine("srv-1", "gpu-01", "absent")] });
+    await render({ initialMachines: [machine("builtin", "This machine", "present"), machine("srv-1", "gpu-01", "absent")] });
 
     const input = document.body.querySelector<HTMLInputElement>("#branch-name")!;
     expect(input.value).toBe("dev");
@@ -522,14 +509,14 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
   it("will not pick a machine still creating, deleting, or one the hub cannot place", async () => {
     await render({
       initialMachines: [
-        machine("local", "local", "creating"),
+        machine("builtin", "This machine", "creating"),
         machine("srv-1", "gpu-01", "deleting"),
         machine("srv-2", "gpu-02", "unknown"),
       ],
     });
 
-    expect(rowFor("Local").disabled).toBe(true);
-    expect(rowText("Local")).toContain("Creating…");
+    expect(rowFor("This machine").disabled).toBe(true);
+    expect(rowText("This machine")).toContain("Creating…");
     expect(rowFor("gpu-01").disabled).toBe(true);
     expect(rowText("gpu-01")).toContain("Deleting…");
     // The live check is unavailable, so the unknown stays unknown.
@@ -541,17 +528,17 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
   it("ticks only the machines the caller named", async () => {
     await render({
       initialMachines: [
-        machine("local", "local", "present"),
+        machine("builtin", "This machine", "present"),
         machine("srv-1", "gpu-01", "absent"),
         machine("srv-2", "gpu-02", "absent"),
       ],
-      initialSelectedTargets: ["srv-2", "local"],
+      initialSelectedTargets: ["srv-2", "builtin"],
     });
 
     expect(rowFor("gpu-01").checked).toBe(false);
     expect(rowFor("gpu-02").checked).toBe(true);
     // Named but not pickable: ignored.
-    expect(rowFor("Local").checked).toBe(false);
+    expect(rowFor("This machine").checked).toBe(false);
   });
 
   it("asks every machine once on opening, and places the ones the hub could not", async () => {
@@ -559,7 +546,7 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
     getWorktreeMachines.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
     await render({
       initialMachines: [
-        machine("local", "local", "present"),
+        machine("builtin", "This machine", "present"),
         machine("srv-1", "gpu-01", "unknown"),
         machine("srv-2", "gpu-02", "unknown"),
       ],
@@ -574,7 +561,7 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
       answer({
         branch: "dev",
         machines: [
-          { serverId: "local", name: "local", state: "present", checked: true },
+          { serverId: "builtin", name: "This machine", state: "present", checked: true },
           { serverId: "srv-1", name: "gpu-01", state: "absent", checked: true },
           { serverId: "srv-2", name: "gpu-02", state: "unknown", checked: false, checkError: "not connected" },
         ],
@@ -597,14 +584,14 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
     getWorktreeMachines.mockResolvedValue({
       branch: "dev",
       machines: [
-        { serverId: "local", name: "local", state: "present", checked: true },
+        { serverId: "builtin", name: "This machine", state: "present", checked: true },
         { serverId: "srv-1", name: "gpu-01", state: "absent", checked: true },
         { serverId: "srv-2", name: "gpu-02", state: "absent", checked: true },
       ],
     });
     await render({
       initialMachines: [
-        machine("local", "local", "present"),
+        machine("builtin", "This machine", "present"),
         machine("srv-1", "gpu-01", "absent"),
         machine("srv-2", "gpu-02", "unknown"),
       ],
@@ -622,7 +609,7 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
   it("does not create while the live check is still out", async () => {
     let answer!: (value: { branch: string; machines: WorkspaceMachineCheck[] }) => void;
     getWorktreeMachines.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
-    await render({ initialMachines: [machine("local", "local", "present"), machine("srv-1", "gpu-01", "absent")] });
+    await render({ initialMachines: [machine("builtin", "This machine", "present"), machine("srv-1", "gpu-01", "absent")] });
 
     // An answer landing after a create would describe the machines as they
     // were before it.
@@ -634,7 +621,7 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
       answer({
         branch: "dev",
         machines: [
-          { serverId: "local", name: "local", state: "present", checked: true },
+          { serverId: "builtin", name: "This machine", state: "present", checked: true },
           { serverId: "srv-1", name: "gpu-01", state: "absent", checked: true },
         ],
       });
@@ -646,12 +633,12 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
     getWorktreeMachines.mockResolvedValue({
       branch: "dev",
       machines: [
-        { serverId: "local", name: "local", state: "present", checked: true },
+        { serverId: "builtin", name: "This machine", state: "present", checked: true },
         { serverId: "srv-1", name: "gpu-01", state: "present", checked: true },
         { serverId: "srv-2", name: "gpu-02", state: "absent", checked: true },
       ],
     });
-    await render({ initialMachines: [machine("local", "local", "present"), machine("srv-1", "gpu-01", "absent"), machine("srv-2", "gpu-02", "absent")] });
+    await render({ initialMachines: [machine("builtin", "This machine", "present"), machine("srv-1", "gpu-01", "absent"), machine("srv-2", "gpu-02", "absent")] });
     await flush();
 
     // The live answer outranks the list: gpu-01 turned out to have it.
@@ -667,7 +654,7 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
 
   it("falls back to the list's view when the server has no live check", async () => {
     getWorktreeMachines.mockResolvedValue(null);
-    await render({ initialMachines: [machine("local", "local", "present"), machine("srv-1", "gpu-01", "absent"), machine("srv-2", "gpu-02", "unknown")] });
+    await render({ initialMachines: [machine("builtin", "This machine", "present"), machine("srv-1", "gpu-01", "absent"), machine("srv-2", "gpu-02", "unknown")] });
     await flush();
 
     expect(rowFor("gpu-01").checked).toBe(true);
@@ -685,7 +672,7 @@ describe("CreateWorktreeDialog managing an existing workspace", () => {
     });
     await render({
       initialMachines: [
-        machine("local", "local", "present"),
+        machine("builtin", "This machine", "present"),
         machine("srv-1", "gpu-01", "absent"),
         machine("srv-2", "gpu-02", "absent"),
       ],

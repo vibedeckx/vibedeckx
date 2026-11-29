@@ -3,25 +3,25 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { RefreshCw, GitBranch, GitMerge, ChevronsUpDown, Monitor, Cloud } from 'lucide-react';
+import { RefreshCw, GitBranch, GitMerge, ChevronsUpDown, Cloud } from 'lucide-react';
 import { FileDiff } from './file-diff';
 import { CommitSelector } from './commit-selector';
 import { ExecutionModeToggle, type ExecutionModeTarget } from '@/components/ui/execution-mode-toggle';
 import { useProjectRemotesContext } from '@/hooks/project-remotes-context';
 import { useDiff } from '@/hooks/use-diff';
 import { useCommits } from '@/hooks/use-commits';
-import type { Project } from '@/lib/api';
 
 interface DiffPanelProps {
   projectId: string | null;
   selectedBranch?: string | null;
   onMergeRequest?: () => void;
-  project?: Project | null;
+  /** The machine the agent (which performs Merge) runs on. */
+  agentMachineId?: string | null;
   mergeTarget?: string | null;
   compareRequestNonce?: number;
 }
 
-export function DiffPanel({ projectId, selectedBranch, onMergeRequest, project, mergeTarget, compareRequestNonce }: DiffPanelProps) {
+export function DiffPanel({ projectId, selectedBranch, onMergeRequest, agentMachineId, mergeTarget, compareRequestNonce }: DiffPanelProps) {
   const [selectedCommit, setSinceCommit] = useState<string | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [seenCompareNonce, setSeenCompareNonce] = useState(compareRequestNonce);
@@ -48,37 +48,49 @@ export function DiffPanel({ projectId, selectedBranch, onMergeRequest, project, 
 
   const { remotes, loaded: remotesLoaded } = useProjectRemotesContext();
 
-  // Build execution mode targets from local path + project remotes
-  const diffTargets: ExecutionModeTarget[] = [];
-  if (project?.path) diffTargets.push({ id: 'local', label: 'Local', icon: Monitor });
-  for (const r of remotes) {
-    diffTargets.push({ id: r.remote_server_id, label: r.server_name, icon: Cloud });
-  }
+  // One toggle entry per machine the project is linked to (primary first).
+  const diffTargets: ExecutionModeTarget[] = remotes.map((r) => ({
+    id: r.remote_server_id,
+    label: r.server_name,
+    icon: Cloud,
+  }));
 
-  // State holds only the user's explicit pick; the effective target is derived
+  // State holds only the user's explicit pick; the effective machine is derived
   // during render. A pick that no longer exists (project switch, remote removed)
-  // falls back to the default by itself — no reset effect, no stale-value render.
-  const defaultTarget = project?.path ? 'local' : (remotes.length > 0 ? remotes[0].remote_server_id : 'local');
+  // falls back to the primary by itself — no reset effect, no stale-value render.
   const [pickedTarget, setPickedTarget] = useState<string | null>(null);
   const diffTarget =
-    pickedTarget !== null && diffTargets.some((t) => t.id === pickedTarget) ? pickedTarget : defaultTarget;
+    pickedTarget !== null && diffTargets.some((t) => t.id === pickedTarget) ? pickedTarget : null;
+  // The machine the diff is actually read from (null = not known yet).
+  const shownMachine = diffTarget ?? diffTargets[0]?.id ?? null;
+
+  // A commit hash belongs to one machine's history: switching machines drops
+  // the pick rather than asking the new machine for a commit it may not have.
+  // Render-time adjustment, like the branch reset above.
+  const [seenMachine, setSeenMachine] = useState(shownMachine);
+  if (shownMachine !== seenMachine) {
+    setSeenMachine(shownMachine);
+    setSinceCommit(null);
+  }
+
+  // Merge is carried out by the agent, on the agent's machine. Offering it for
+  // another machine's changes would merge something other than what is shown.
+  const mergeOnOtherMachine =
+    !!agentMachineId && !!shownMachine && diffTargets.length > 1 && shownMachine !== agentMachineId;
   const [allExpanded, setAllExpanded] = useState(true);
   const [expandKey, setExpandKey] = useState(0);
 
-  // The target is only known once the project's remotes are loaded (a project
-  // without a local path defaults to its first remote). Fetching before that
-  // sent a target-less request the backend auto-resolved over the tunnel, then
-  // the real one once remotes arrived — two slow round-trips, first discarded.
-  // A local-path project defaults to 'local' regardless, so it needn't wait.
-  const targetReady = !!project?.path || remotesLoaded;
+  // Wait for the project's machines before the first fetch: a pick only
+  // counts once they are known, and fetching earlier would ask the primary
+  // and then ask again — two slow tunnel round-trips, the first discarded.
+  const targetReady = remotesLoaded;
 
-  // Map diffTarget to 'local' | 'remote' for hooks that still use old API.
-  // When the project has no local path, omit target so the backend auto-detects remote.
-  const hookTarget: 'local' | 'remote' | undefined =
-    diffTarget === 'local' ? (project?.path ? 'local' : undefined) : 'remote';
   const compareTo = compareMode && mergeTarget ? mergeTarget : null;
-  const { diff, loading, error, refresh } = useDiff(projectId, selectedBranch, selectedCommit, hookTarget, compareTo);
-  const { commits, loading: commitsLoading, refetch: refetchCommits } = useCommits(projectId, selectedBranch, undefined, hookTarget);
+  // Always ask for the machine on screen by id. Leaving it out would let the
+  // server pick its *current* primary, which another tab may have changed
+  // since this tab's machine list loaded — showing B's changes labelled A.
+  const { diff, loading, error, refresh } = useDiff(projectId, selectedBranch, selectedCommit, compareTo, shownMachine);
+  const { commits, loading: commitsLoading, refetch: refetchCommits } = useCommits(projectId, selectedBranch, undefined, shownMachine);
 
   useEffect(() => {
     if (!targetReady) return;
@@ -133,7 +145,7 @@ export function DiffPanel({ projectId, selectedBranch, onMergeRequest, project, 
           {diffTargets.length > 1 && (
             <ExecutionModeToggle
               targets={diffTargets}
-              activeTarget={diffTarget}
+              activeTarget={shownMachine ?? diffTargets[0].id}
               onTargetChange={setPickedTarget}
               disabled={loading}
             />
@@ -155,7 +167,13 @@ export function DiffPanel({ projectId, selectedBranch, onMergeRequest, project, 
             loading={commitsLoading}
             disabled={loading}
           />
-          <Button size="sm" variant="outline" onClick={onMergeRequest} disabled={loading || fileCount === 0}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={onMergeRequest}
+            disabled={loading || fileCount === 0 || mergeOnOtherMachine}
+            title={mergeOnOtherMachine ? "The agent runs on another machine. Switch the Diff to that machine to merge." : undefined}
+          >
             <GitMerge className="h-4 w-4 mr-1" />
             Merge
           </Button>

@@ -13,7 +13,7 @@ vi.mock("@/lib/api", () => ({
   PreviewLinkError: class extends Error {},
 }));
 vi.mock("@/hooks/use-app-config", () => ({
-  useAppConfig: () => ({ config: { authEnabled: false, previewLinks: true, localProjectsEnabled: true }, loading: false }),
+  useAppConfig: () => ({ config: { authEnabled: false, previewLinks: true }, loading: false }),
 }));
 vi.mock("@/hooks/project-remotes-context", () => ({
   useProjectRemotesContext: () => ({ remotes: [], loading: false, loaded: true, refresh: async () => {} }),
@@ -50,7 +50,7 @@ function render(projectId: string) {
     document.body.appendChild(container);
     root = createRoot(container);
   }
-  act(() => root!.render(<PreviewPanel projectId={projectId} project={{ id: projectId, name: projectId, path: "/x", is_remote: false, agent_mode: "local", executor_mode: "local", created_at: "" }} />));
+  act(() => root!.render(<PreviewPanel projectId={projectId} />));
 }
 
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });

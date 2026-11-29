@@ -8,7 +8,7 @@ import { DiffPanel } from '@/components/diff';
 import { TerminalPanel } from '@/components/terminal';
 import { PreviewPanel } from '@/components/preview';
 import { FilesView } from '@/components/files';
-import type { Project, ExecutionMode } from '@/lib/api';
+import type { Project } from '@/lib/api';
 import { FileNavigationProvider } from '@/components/agent/file-navigation-context';
 import { matchTabShortcut, isMacPlatform, comboShortcutHint, TAB_SHORTCUTS, type TabShortcutTarget } from '@/lib/tab-shortcuts';
 import { useFileRefIndex } from '@/hooks/use-file-ref-index';
@@ -28,7 +28,7 @@ interface RightPanelProps {
   selectedBranch?: string | null;
   onMergeRequest?: () => void;
   project?: Project | null;
-  onExecutorModeChange?: (mode: ExecutionMode) => void;
+  onExecutorModeChange?: (mode: string) => void;
   agentSlot?: ReactNode;
   activateAgentTabNonce?: number;
   diffCompareNonce?: number;
@@ -214,8 +214,7 @@ export function RightPanel({
   // useSyncExternalStore re-reads on the client so hydration stays clean.
   const isMac = useSyncExternalStore(noopSubscribe, isMacPlatform, () => false);
 
-  const target = project && !project.path ? ("remote" as const) : undefined;
-  const index = useFileRefIndex({ projectId, branch: selectedBranch, target, enabled: active });
+  const index = useFileRefIndex({ projectId, branch: selectedBranch, enabled: active });
 
   const navNonce = useRef(0);
   const [navRequest, setNavRequest] = useState<
@@ -233,9 +232,9 @@ export function RightPanel({
   const scope = useMemo(
     () =>
       projectId
-        ? { projectId, branch: selectedBranch ?? null, target, sessionId: agentSessionId }
+        ? { projectId, branch: selectedBranch ?? null, sessionId: agentSessionId }
         : null,
-    [projectId, selectedBranch, target, agentSessionId],
+    [projectId, selectedBranch, agentSessionId],
   );
   const navValue = useMemo(() => ({ openFile, index, scope }), [openFile, index, scope]);
 
@@ -345,7 +344,7 @@ export function RightPanel({
             projectId={projectId}
             selectedBranch={selectedBranch}
             onMergeRequest={onMergeRequest}
-            project={project}
+            agentMachineId={project?.agent_mode ?? null}
             mergeTarget={mergeTarget}
             compareRequestNonce={diffCompareNonce}
           />
@@ -354,7 +353,6 @@ export function RightPanel({
           <TerminalPanel
             projectId={projectId}
             selectedBranch={selectedBranch}
-            project={project}
             active={active && displayTab === 'terminal'}
             createRequest={terminalRequest}
           />
@@ -363,13 +361,11 @@ export function RightPanel({
           <PreviewPanel
             projectId={projectId}
             selectedBranch={selectedBranch}
-            project={project}
           />
         </div>
         <div className={cn("absolute inset-0 overflow-hidden", displayTab !== 'files' && 'hidden')}>
           <FilesView
             projectId={projectId}
-            project={project}
             selectedBranch={selectedBranch}
             navRequest={navRequest}
             sessionId={agentSessionId}

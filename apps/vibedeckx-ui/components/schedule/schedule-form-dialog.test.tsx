@@ -21,7 +21,7 @@ const schedule: Schedule = {
   name: "Long prompt",
   cron_expr: "0 9 * * *",
   timezone: "UTC",
-  target: "local",
+  target: "srv-1",
   enabled: true,
   run_type: "prompt",
   prompt_provider: "claude",
@@ -139,7 +139,7 @@ describe("ScheduleFormDialog timing", () => {
 });
 
 describe("ScheduleFormDialog target", () => {
-  it("defaults a remote-only project to its first remote with no Local option", async () => {
+  it("defaults a new task to the project's primary machine with no Local option", async () => {
     api.getProjectRemotes.mockResolvedValueOnce([
       { remote_server_id: "srv-1", server_name: "worker-1" },
       { remote_server_id: "srv-2", server_name: "worker-2" },
@@ -152,7 +152,6 @@ describe("ScheduleFormDialog target", () => {
           onSubmit={vi.fn()}
           worktrees={[]}
           projectId="project-1"
-          hasLocal={false}
         />,
       );
     });
@@ -161,5 +160,27 @@ describe("ScheduleFormDialog target", () => {
     expect(trigger?.textContent).toContain("worker-1");
     expect(trigger?.textContent).not.toContain("Local");
     expect(api.getProjectWorktrees).toHaveBeenCalledWith("project-1", "srv-1");
+  });
+
+  it("moves a legacy task aimed at the hub onto the primary machine", async () => {
+    api.getProjectRemotes.mockResolvedValueOnce([
+      { remote_server_id: "srv-1", server_name: "worker-1" },
+    ] as never);
+    await act(async () => {
+      root.render(
+        <ScheduleFormDialog
+          open
+          onOpenChange={vi.fn()}
+          onSubmit={vi.fn()}
+          initial={{ ...schedule, target: "local" }}
+          worktrees={[]}
+          projectId="project-1"
+        />,
+      );
+    });
+
+    const trigger = document.body.querySelector<HTMLElement>("[aria-label='Target']");
+    expect(trigger?.textContent).toContain("worker-1");
+    expect(trigger?.textContent).not.toContain("Local");
   });
 });

@@ -41,7 +41,6 @@ import type { Project, ProjectChatThread } from "@/lib/api";
 const project: Project = {
   id: "project-1",
   name: "Project One",
-  path: "/repo/project-one",
   is_remote: false,
   agent_mode: "local",
   executor_mode: "local",
