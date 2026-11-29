@@ -50,6 +50,17 @@ const text = (value: string) => response([
   { type: "text-delta", id: "text", delta: value },
   { type: "text-end", id: "text" },
 ]);
+/**
+ * The closing words and an accepted complete_task in one step, as a model
+ * writes them: an accepted complete_task ends the response, so nothing after
+ * it is asked of the model.
+ */
+const finish = (id: string, summary: string, words: string) => response([
+  { type: "text-start", id: "text" },
+  { type: "text-delta", id: "text", delta: words },
+  { type: "text-end", id: "text" },
+  { type: "tool-call", toolCallId: id, toolName: "complete_task", input: JSON.stringify({ summary }) },
+], true);
 /** An explicit, user-specified plan: no confirmation card. */
 const explicitPlan = () => chatPlanSchema.parse({
   goal: "Build and verify", completionCriteria: ["Build exits 0"], requireConfirmation: false,
@@ -227,8 +238,7 @@ describe("plan continuation watchdog", () => {
           const plan = currentPlan(options)!;
           return call("done", "setPlan", { ...plan, steps: [{ ...plan.steps[0], status: "completed", result: "Exit code 0" }] });
         }
-        case 3: return call("finish", "complete_task", { summary: "Built" });
-        case 4: return text("Built.");
+        case 3: return finish("finish", "Built", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -267,8 +277,7 @@ describe("plan continuation watchdog", () => {
           const plan = currentPlan(options)!;
           return call("now", "setPlan", { ...plan, steps: [{ ...plan.steps[0], status: "completed", result: "Exit code 0" }] });
         }
-        case 5: return call("finish", "complete_task", { summary: "Built" });
-        case 6: return text("Built.");
+        case 5: return finish("finish", "Built", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -283,7 +292,7 @@ describe("plan continuation watchdog", () => {
     stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(manager.getSession(id)!.taskCompleted).toBe(true));
     await idle();
-    expect(phase).toBe(7);
+    expect(phase).toBe(6);
   });
 
   it("continues after the step limit cut off a lookup result, and the model still sees that result", async () => {
@@ -343,15 +352,14 @@ describe("plan continuation watchdog", () => {
     const { manager, id, idle, continuations } = setup(async () => {
       switch (phase++) {
         case 0: return call("status", "getExecutorStatus", { tailLines: 5 });
-        case 1: return call("finish", "complete_task", { summary: "The build is idle." });
-        case 2: return text("The build is idle.");
+        case 1: return finish("finish", "The build is idle.", "The build is idle.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
     await manager.sendMessage(id, "What is running?");
     await idle();
     expect(continuations()).toEqual([]);
-    expect(phase).toBe(3);
+    expect(phase).toBe(2);
   });
 });
 
@@ -381,13 +389,12 @@ describe("no-tool rule (no unfinished plan)", () => {
       switch (phase++) {
         case 0: case 1: return text("Done.");
         case 2: return call("status", "getExecutorStatus", { tailLines: 5 });
-        case 3: return call("finish", "complete_task", { summary: "Checked" });
-        case 4: return text("Checked.");
+        case 3: return finish("finish", "Checked", "Checked.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
     await manager.sendMessage(id, "Check the build");
-    await vi.waitFor(() => expect(phase).toBe(5));
+    await vi.waitFor(() => expect(phase).toBe(4));
     await idle();
     expect(corrections(userMessages())).toHaveLength(2);
     expect(manager.getSession(id)!.planState.nudges).toBe(0);
@@ -399,13 +406,12 @@ describe("no-tool rule (no unfinished plan)", () => {
       switch (phase++) {
         case 0: return call("status", "getExecutorStatus", { tailLines: 5 });
         case 1: return text("Now running the build.");
-        case 2: return call("finish", "complete_task", { summary: "Checked" });
-        case 3: return text("Checked.");
+        case 2: return finish("finish", "Checked", "Checked.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
     await manager.sendMessage(id, "Run the build");
-    await vi.waitFor(() => expect(phase).toBe(4));
+    await vi.waitFor(() => expect(phase).toBe(3));
     await idle();
     expect(corrections(userMessages())).toHaveLength(1);
   });
@@ -490,8 +496,7 @@ describe("in-flight reconciliation", () => {
           const plan = currentPlan(options)!;
           return call("done", "setPlan", { ...plan, steps: [{ ...plan.steps[0], status: "completed", result: "Exit code 0" }] });
         }
-        case 3: return call("finish", "complete_task", { summary: "Built" });
-        case 4: return text("Built.");
+        case 3: return finish("finish", "Built", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     }, { running: false, lastRow: { status: "completed", exit_code: 0, started_at: "2026-01-01 00:00:00", finished_at: "2026-01-01 00:00:05" } });
@@ -578,8 +583,7 @@ describe("in-flight reconciliation", () => {
           const plan = currentPlan(options)!;
           return call("done", "setPlan", { ...plan, steps: [{ ...plan.steps[0], status: "completed", result: "Exit code 0" }] });
         }
-        case 4: return call("finish", "complete_task", { summary: "Built" });
-        case 5: return text("Built.");
+        case 4: return finish("finish", "Built", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     }, liveness);

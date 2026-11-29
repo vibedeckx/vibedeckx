@@ -191,8 +191,11 @@ still in flight — except a service that is up.
 **`complete_task`** declares the turn finished, once. It is refused while work
 the turn started is still owed or a result has arrived the model has not read
 yet; a second call in the same turn changes nothing. New work registered after
-it withdraws the completion. It does not paint the dot: the dot follows the
-turn (`main-completed` when it ends).
+it (only possible in the same step) withdraws the completion. Once accepted it
+ends the response: the model is not asked for another step, so it cannot invent
+new work after declaring the task done. If the response has no reply text yet,
+the call's `summary` is added as the assistant's reply. It does not paint the
+dot: the dot follows the turn (`main-completed` when it ends).
 
 **`wait({ timeoutSeconds? })`** is the model's "nothing to tell the user,
 waiting on results". It ends the response; any result, the user speaking, or

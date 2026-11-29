@@ -57,6 +57,22 @@ const text = (value: string) => response([
   { type: "text-delta", id: "text", delta: value },
   { type: "text-end", id: "text" },
 ]);
+/**
+ * The closing words and an accepted complete_task in one step, as a model
+ * writes them: an accepted complete_task ends the response, so nothing after
+ * it is asked of the model.
+ */
+const finish = (id: string, summary: string, words: string) => response([
+  { type: "text-start", id: "text" },
+  { type: "text-delta", id: "text", delta: words },
+  { type: "text-end", id: "text" },
+  { type: "tool-call", toolCallId: id, toolName: "complete_task", input: JSON.stringify({ summary }) },
+], true);
+/** Several tool calls in one step. */
+const calls = (...list: [id: string, toolName: string, input: unknown][]) => response(
+  list.map(([id, toolName, input]) => ({ type: "tool-call" as const, toolCallId: id, toolName, input: JSON.stringify(input) })),
+  true,
+);
 /** An explicit, user-specified plan: no confirmation card. */
 const explicitPlan = () => chatPlanSchema.parse({
   goal: "Build and verify", completionCriteria: ["Build exits 0"], requireConfirmation: false,
@@ -166,8 +182,7 @@ describe("commander turns", () => {
     const { manager, id, idle, userMessages, stop, start } = setup(async () => {
       switch (phase++) {
         case 0: return call("run", "runExecutor", { executorName: "build" });
-        case 1: return call("finish", "complete_task", { summary: "Built" });
-        case 2: return text("Built.");
+        case 1: return finish("finish", "Built", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -179,7 +194,7 @@ describe("commander turns", () => {
 
     stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
-    expect(phase).toBe(3);
+    expect(phase).toBe(2);
     expect(turn!.streams).toBe(2);
     expect(turnEnds(manager, id)).toBe(1);
     expect(userMessages()).toHaveLength(2);
@@ -201,8 +216,7 @@ describe("commander turns", () => {
           case 1:
             expect(JSON.stringify(options.prompt)).toContain("also check the tests");
             return call("status", "getExecutorStatus", { tailLines: 5 });
-          case 2: return call("finish", "complete_task", { summary: "Both checked." });
-          case 3: return text("Both checked.");
+          case 2: return finish("finish", "Both checked.", "Both checked.");
           default: throw new Error(`Unexpected model call ${phase}`);
         }
       } finally {
@@ -307,8 +321,7 @@ describe("commander turns", () => {
           // The finish lands mid-stream; its executor lookup is still pending when the stream ends.
           ctx.stop(ctx.start.mock.calls[0][0]);
           return text("Checking.");
-        case 2: return call("finish", "complete_task", { summary: "Built" });
-        case 3: return text("Built.");
+        case 2: return finish("finish", "Built", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -327,7 +340,7 @@ describe("commander turns", () => {
 
     releaseLookup();
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
-    expect(phase).toBe(4);
+    expect(phase).toBe(3);
     expect(turnEnds(manager, id)).toBe(1);
     expect(userMessages().filter((content) => content.startsWith("[System Invariant Violation]"))).toEqual([]);
     expect(userMessages().at(-1)).toMatch(/^\[Executor Event: Process Finished\]/);
@@ -371,8 +384,7 @@ describe("complete_task and wait", () => {
         case 0: return call("run", "runExecutor", { executorName: "build" });
         case 1: return call("early", "complete_task", { summary: "Done" });
         case 2: return text("The build is still running.");
-        case 3: return call("finish", "complete_task", { summary: "Built" });
-        case 4: return text("Built.");
+        case 3: return finish("finish", "Built", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -391,13 +403,58 @@ describe("complete_task and wait", () => {
     expect(turnEnds(manager, id)).toBe(1);
   });
 
-  it("a second complete_task in the same turn changes nothing", async () => {
+  it("an accepted complete_task ends the response: the model is not asked for another step", async () => {
     let phase = 0;
     const { manager, id, idle } = setup(async () => {
       switch (phase++) {
-        case 0: return call("one", "complete_task", { summary: "Done" });
-        case 1: return call("two", "complete_task", { summary: "Done again" });
-        case 2: return text("Done.");
+        // Had the response gone on, the model would have been asked again
+        // with nothing left to do, and could invent work of its own.
+        case 0: return call("done", "complete_task", { summary: "Done" });
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Wrap up");
+    await idle();
+    expect(phase).toBe(1);
+    expect(toolResults(manager, id, "complete_task")).toEqual([expect.objectContaining({ completed: true })]);
+    expect(manager.getSession(id)!.taskCompleted).toBe(true);
+    expect(manager.getSession(id)!.turn).toBeNull();
+  });
+
+  it("a bare complete_task's summary stands in for the reply the model never got to write", async () => {
+    let phase = 0;
+    const { manager, id, idle } = setup(async () => {
+      switch (phase++) {
+        case 0: return call("done", "complete_task", { summary: "Pushed and pulled." });
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Push and pull");
+    await idle();
+    const entries = manager.getMessages(id);
+    const result = entries.findIndex((m) => m.type === "tool_result" && m.tool === "complete_task");
+    expect(entries[result + 1]).toMatchObject({ type: "assistant", content: "Pushed and pulled.", partial: false });
+  });
+
+  it("a reply written with complete_task is not repeated from its summary", async () => {
+    let phase = 0;
+    const { manager, id, idle } = setup(async () => {
+      switch (phase++) {
+        case 0: return finish("done", "Pushed and pulled.", "All three steps succeeded.");
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Push and pull");
+    await idle();
+    const replies = manager.getMessages(id).filter((m) => m.type === "assistant").map((m) => (m as { content: string }).content);
+    expect(replies).toEqual(["All three steps succeeded."]);
+  });
+
+  it("a second complete_task in the same step changes nothing", async () => {
+    let phase = 0;
+    const { manager, id, idle } = setup(async () => {
+      switch (phase++) {
+        case 0: return calls(["one", "complete_task", { summary: "Done" }], ["two", "complete_task", { summary: "Done again" }]);
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -445,8 +502,7 @@ describe("complete_task and wait", () => {
       switch (phase++) {
         case 0: return call("run", "runExecutor", { executorName: "build" });
         case 1: return call("wait", "wait", {});
-        case 2: return call("finish", "complete_task", { summary: "Built" });
-        case 3: return text("Built.");
+        case 2: return finish("finish", "Built", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -460,7 +516,7 @@ describe("complete_task and wait", () => {
     stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     expect(timers.has(id)).toBe(false);
-    expect(phase).toBe(4);
+    expect(phase).toBe(3);
   });
 
   it("wait is refused when nothing is running", async () => {
@@ -482,10 +538,9 @@ describe("complete_task and wait", () => {
     let phase = 0;
     const ctx = setup(async () => {
       switch (phase++) {
-        case 0: return call("done", "complete_task", { summary: "Done" });
-        case 1: return call("run", "runExecutor", { executorName: "build" });
-        case 2: return call("again", "complete_task", { summary: "Built after all" });
-        case 3: return text("Built.");
+        // Both in one step: the completion is accepted before the run is on record.
+        case 0: return calls(["done", "complete_task", { summary: "Done" }], ["run", "runExecutor", { executorName: "build" }]);
+        case 1: return finish("again", "Built after all", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -497,7 +552,8 @@ describe("complete_task and wait", () => {
     });
     await manager.sendMessage(id, "Wrap up, then build");
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
-    expect(phase).toBe(4);
+    expect(phase).toBe(2);
+    expect(toolResults(manager, id, "complete_task")[0]).toMatchObject({ completed: true, message: "Task marked complete: Done" });
     expect(toolResults(manager, id, "complete_task")[1]).toMatchObject({ completed: true, message: "Task marked complete: Built after all" });
     // Cyan only once the turn is over, not when the first complete_task ran.
     const dots = emitBranchActivityIfChanged.mock.calls.map((args) => (args[2] as { activity: string }).activity);
@@ -508,8 +564,8 @@ describe("complete_task and wait", () => {
     let phase = 0;
     const { manager, id, idle, emitBranchActivityIfChanged } = setup(async () => {
       switch (phase++) {
-        case 0: return call("done", "complete_task", { summary: "Done" });
-        case 1: return call("run", "runExecutor", { executorName: "build" });
+        // Both in one step: the completion is accepted before the run is on record.
+        case 0: return calls(["done", "complete_task", { summary: "Done" }], ["run", "runExecutor", { executorName: "build" }]);
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -537,14 +593,11 @@ describe("complete_task and wait", () => {
         case 2:
           if (tool === "complete_task") return text("Let me read that first.");
           after = JSON.stringify(options.prompt);
-          return call("done", "complete_task", { summary: "Built" });
+          return finish("done", "Built", "Built.");
         case 3:
-          if (tool === "wait") return text("Built.");
+          if (tool === "wait") throw new Error(`Unexpected model call ${phase}`);
           after = JSON.stringify(options.prompt);
-          return call("done", "complete_task", { summary: "Built" });
-        case 4:
-          if (tool === "complete_task") return text("Built.");
-          throw new Error(`Unexpected model call ${phase}`);
+          return finish("done", "Built", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -558,7 +611,7 @@ describe("complete_task and wait", () => {
     if (tool === "wait") expect(result).toMatchObject({ success: true, arrived: 1 });
     else expect(result).toMatchObject({ completed: false });
     expect(after).toContain("[Executor Event: Process Finished]");
-    expect(phase).toBe(tool === "wait" ? 4 : 5);
+    expect(phase).toBe(tool === "wait" ? 3 : 4);
     expect(turnEnds(manager, id)).toBe(1);
   });
 
@@ -570,8 +623,7 @@ describe("complete_task and wait", () => {
         case 0: return call("run", "runExecutor", { executorName: "build" });
         case 1:
           woken = JSON.stringify(options.prompt);
-          return call("done", "complete_task", { summary: "Reported" });
-        case 2: return text("I could not tell whether the build succeeded.");
+          return finish("done", "Reported", "I could not tell whether the build succeeded.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     }, { running: false, lastRow: { status: "failed", exit_code: null, started_at: "2026-01-01 00:00:00", finished_at: "2026-01-01 00:00:05" } });
@@ -594,8 +646,7 @@ describe("complete_task and wait", () => {
         case 0: return call("spawn", "spawnAgentSession", { prompt: "Refactor the login page" });
         case 1:
           spawnResult = JSON.stringify(options.prompt);
-          return call("done", "complete_task", { summary: "Could not confirm the agent" });
-        case 2: return text("The coding agent did not come up; check it before retrying.");
+          return finish("done", "Could not confirm the agent", "The coding agent did not come up; check it before retrying.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -606,7 +657,7 @@ describe("complete_task and wait", () => {
 
     await manager.sendMessage(id, "Get an agent on the login page");
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
-    expect(phase).toBe(3);
+    expect(phase).toBe(2);
     expect(spawnResult).toContain("startUnconfirmed");
     expect(turnEnds(manager, id)).toBe(1);
   });
@@ -645,8 +696,7 @@ describe("stopping a turn", () => {
         case 0: return call("run", "runExecutor", { executorName: "build" });
         case 1:
           woken = JSON.stringify(options.prompt);
-          return call("noted", "complete_task", { summary: "Noted" });
-        case 2: return text("The stopped build finished.");
+          return finish("noted", "Noted", "The stopped build finished.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -656,7 +706,7 @@ describe("stopping a turn", () => {
     manager.stopGeneration(id);
 
     stop(start.mock.calls[0][0]);
-    await vi.waitFor(() => expect(phase).toBe(3));
+    await vi.waitFor(() => expect(phase).toBe(2));
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     expect(woken).toContain("[Executor Event: Process Finished]");
     expect(turnEnds(manager, id)).toBe(2);
@@ -672,8 +722,7 @@ describe("stopping a turn", () => {
         case 0: await gate; return text("late");
         case 1:
           next = JSON.stringify(options.prompt);
-          return call("done", "complete_task", { summary: "Answered" });
-        case 2: return text("Done.");
+          return finish("done", "Answered", "Done.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -684,7 +733,7 @@ describe("stopping a turn", () => {
     manager.stopGeneration(id);
     release();
     await first;
-    await vi.waitFor(() => expect(phase).toBe(3));
+    await vi.waitFor(() => expect(phase).toBe(2));
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     await idle();
     expect(next).toContain("actually, do this instead");
@@ -778,15 +827,14 @@ describe("long-running services", () => {
           const plan = manager.getSession(id)!.planState.current!;
           return call("done", "setPlan", { ...plan, steps: [{ ...plan.steps[0], status: "completed", result: "Dev server up" }] });
         }
-        case 3: return call("finish", "complete_task", { summary: "Dev server running" });
-        case 4: return text("The dev server is running.");
+        case 3: return finish("finish", "Dev server running", "The dev server is running.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     }));
     const { manager, id } = ctx;
     await manager.sendMessage(id, "Start the dev server");
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
-    expect(phase).toBe(5);
+    expect(phase).toBe(4);
     // The start result is read in the same response: a service start is not a handoff.
     expect(started).toContain("long-running service");
     expect(manager.getMessages(id).filter((m) => m.type === "turn_end")).toHaveLength(1);
@@ -800,12 +848,10 @@ describe("long-running services", () => {
     const ctx = withService(setup(async (options) => {
       switch (phase++) {
         case 0: return call("run", "runExecutor", { executorName: "dev" });
-        case 1: return call("finish", "complete_task", { summary: "Started" });
-        case 2: return text("Started.");
-        case 3:
+        case 1: return finish("finish", "Started", "Started.");
+        case 2:
           news = JSON.stringify(options.prompt);
-          return call("noted", "complete_task", { summary: "Noted" });
-        case 4: return text("The dev server stopped.");
+          return finish("noted", "Noted", "The dev server stopped.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     }));
@@ -815,7 +861,7 @@ describe("long-running services", () => {
     expect(manager.getEventListening(id)).toBe(false);
 
     stop(start.mock.calls[0][0], 1);
-    await vi.waitFor(() => expect(phase).toBe(5));
+    await vi.waitFor(() => expect(phase).toBe(3));
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
     expect(news).toContain("[Executor Event: Process Finished]");
     expect(news).toContain("long-running service you started");
@@ -831,8 +877,7 @@ describe("long-running services", () => {
         case 1: return text("The dev server is starting.");
         case 2:
           woken = JSON.stringify(options.prompt);
-          return call("finish", "complete_task", { summary: "It crashed" });
-        case 3: return text("The dev server crashed on start.");
+          return finish("finish", "It crashed", "The dev server crashed on start.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     }));
@@ -860,8 +905,7 @@ describe("long-running services", () => {
         case 1: await gate; return text("late");
         case 2:
           news = JSON.stringify(options.prompt);
-          return call("noted", "complete_task", { summary: "Noted" });
-        case 3: return text("The dev server stopped.");
+          return finish("noted", "Noted", "The dev server stopped.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     }));
@@ -875,7 +919,7 @@ describe("long-running services", () => {
     expect(manager.getSession(id)!.turn).toBeNull();
 
     stop(start.mock.calls[0][0], 1);
-    await vi.waitFor(() => expect(phase).toBe(4));
+    await vi.waitFor(() => expect(phase).toBe(3));
     expect(news).toContain("long-running service you started");
   });
 
@@ -887,8 +931,7 @@ describe("long-running services", () => {
         case 0: return call("run", "runExecutor", { executorName: "dev" });
         case 1:
           woken = JSON.stringify(options.prompt);
-          return call("finish", "complete_task", { summary: "Dev server up" });
-        case 2: return text("The dev server is up.");
+          return finish("finish", "Dev server up", "The dev server is up.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     }));
@@ -908,7 +951,7 @@ describe("long-running services", () => {
     const processId = `remote-e1-${(remoteStart.mock.calls[0] as unknown as [{ processId: string }])[0].processId}`;
     bus.emit({ type: "executor:started", projectId: "p1", executorId: "e1", processId, target: "srv" });
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
-    expect(phase).toBe(3);
+    expect(phase).toBe(2);
     expect(woken).toContain("[Executor Event: Service Started]");
     expect(turnEnds(manager, id)).toBe(1);
   });
@@ -951,10 +994,9 @@ describe("what the model is shown (design §11)", () => {
       prompts.push(JSON.stringify(options.prompt));
       switch (phase++) {
         case 0: return call("run", "runExecutor", { executorName: "build" });
-        case 1: return call("finish", "complete_task", { summary: "Built" });
-        case 2: return text("Built.");
-        case 3: return call("status", "getExecutorStatus", { tailLines: 5 });
-        case 4: return text("All quiet.");
+        case 1: return finish("finish", "Built", "Built.");
+        case 2: return call("status", "getExecutorStatus", { tailLines: 5 });
+        case 3: return text("All quiet.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -969,9 +1011,9 @@ describe("what the model is shown (design §11)", () => {
     await manager.sendMessage(id, "Anything running?");
     await idle();
     // The previous turn is its words only: no tool calls or results from it.
-    expect(prompts[3]).toContain("Build it");
-    expect(prompts[3]).toContain("Built.");
-    expect(prompts[3]).not.toContain('"toolName":"runExecutor"');
+    expect(prompts[2]).toContain("Build it");
+    expect(prompts[2]).toContain("Built.");
+    expect(prompts[2]).not.toContain('"toolName":"runExecutor"');
   });
 
   it("past three ended turns the oldest are folded into a rolling summary", async () => {
@@ -1016,11 +1058,11 @@ describe("what the model is shown (design §11)", () => {
   });
 
   it("a turn longer than one summarizer call is folded in batch by batch, its first words included", async () => {
-    let calls = 0;
+    let turns = 0;
     const { manager, id, idle } = setup(async () => {
-      // Every turn: complete_task, then the reply text. The first reply is very long.
-      const n = calls++;
-      return n % 2 === 0 ? call(`done-${n}`, "complete_task", { summary: "ok" }) : text(n === 1 ? "z".repeat(70_000) : "ok");
+      // Every turn: the reply text with complete_task. The first reply is very long.
+      const n = turns++;
+      return finish(`done-${n}`, "ok", n === 0 ? "z".repeat(70_000) : "ok");
     });
     const inputs: string[] = [];
     vi.spyOn(manager as unknown as Summarizer, "summarize").mockImplementation(async (_session, previous, transcript) => {

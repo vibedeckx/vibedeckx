@@ -41,6 +41,17 @@ const text = (value: string) => response([
   { type: "text-delta", id: "text", delta: value },
   { type: "text-end", id: "text" },
 ]);
+/**
+ * The closing words and an accepted complete_task in one step, as a model
+ * writes them: an accepted complete_task ends the response, so nothing after
+ * it is asked of the model.
+ */
+const finish = (id: string, summary: string, words: string) => response([
+  { type: "text-start", id: "text" },
+  { type: "text-delta", id: "text", delta: words },
+  { type: "text-end", id: "text" },
+  { type: "tool-call", toolCallId: id, toolName: "complete_task", input: JSON.stringify({ summary }) },
+], true);
 const draft = () => chatPlanSchema.parse({
   goal: "Verify the change", completionCriteria: ["Tests pass"],
   steps: [{ id: "test", title: "Run tests" }],
@@ -99,12 +110,10 @@ describe("Commander plans across real SDK turns", () => {
             ...plan, steps: [{ ...plan.steps[0], status: "completed", result: "Test process exited with code 0" }],
           });
         }
-        case 6: return call("finish-task", "complete_task", { summary: "Tests passed" });
-        case 7: return text("Tests passed.");
-        case 8:
+        case 6: return finish("finish-task", "Tests passed", "Tests passed.");
+        case 7:
           expect(currentPlan(options)).toBeNull();
-          return call("unrelated", "complete_task", { summary: "Answered the question" });
-        case 9: return text("Here is the answer.");
+          return finish("unrelated", "Answered the question", "Here is the answer.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -162,8 +171,7 @@ describe("Commander plans across real SDK turns", () => {
           expect(plan.waitingOn).toBeUndefined();
           return call("done", "setPlan", { ...plan, steps: [{ ...plan.steps[0], status: "skipped", result: "User chose not to run tests" }] });
         }
-        case 6: return call("finish", "complete_task", { summary: "Nothing to run" });
-        case 7: return text("Nothing to run.");
+        case 6: return finish("finish", "Nothing to run", "Nothing to run.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -179,7 +187,7 @@ describe("Commander plans across real SDK turns", () => {
 
     await manager.sendMessage(id, "Skip the tests");
     await vi.waitFor(() => expect(manager.getSession(id)!.abortController).toBeNull());
-    expect(phase).toBe(8);
+    expect(phase).toBe(7);
     expect(manager.getSession(id)!.taskCompleted).toBe(true);
     expect(manager.getSession(id)!.planState.current).toBeNull();
   });

@@ -250,6 +250,25 @@ function startedAsyncWork(toolName: string, output: unknown): boolean {
   }
 }
 
+/**
+ * An accepted complete_task closes the task, so it closes the response too.
+ * Left open, the model gets another step with nothing left to do and may
+ * invent a task from whatever stands out in its context (e.g. a diff in an
+ * executor's output) and start acting on it.
+ */
+function completedTask(toolName: string, output: unknown): boolean {
+  return toolName === "complete_task"
+    && !!output && typeof output === "object"
+    && (output as Record<string, unknown>).completed === true;
+}
+
+/** The summary of an accepted complete_task, if it gave one. */
+function completionSummary(toolName: string, input: unknown, output: unknown): string | null {
+  if (!completedTask(toolName, output)) return null;
+  const summary = input && typeof input === "object" ? (input as Record<string, unknown>).summary : undefined;
+  return typeof summary === "string" && summary.trim() ? summary.trim() : null;
+}
+
 /** Added to a service's start result: the model is not to wait for it. */
 function serviceNote(executor: Pick<Executor, "lifecycle">): string {
   return executor.lifecycle === "service"
@@ -1975,8 +1994,10 @@ export class ChatSessionManager {
    * Called by the `complete_task` tool: the model declares the user's task
    * done, which lets a stream that ends in text end the turn (see
    * enforceTurnContract). The dot is not touched here — it turns cyan when
-   * the turn ends. Does NOT abort the in-flight stream, so the tool's
-   * `tool-result` and any trailing assistant text are still rendered.
+   * the turn ends. Does NOT abort the in-flight stream: the tool's
+   * `tool-result` is still rendered, and the response then ends at that step
+   * (see completedTask in stopWhen); a summary stands in for a reply the
+   * model had not written yet.
    * Cleared when a new turn or the user's next message starts a stream, and
    * by resetSession.
    */
@@ -2100,7 +2121,7 @@ export class ChatSessionManager {
       "  5. The user explicitly aborts.",
       "Pure text turns are invalid when nothing you started is still running — the system will detect the violation and inject a correction asking you to invoke a tool. Do not chat conversationally between turns; carry any explanation inside the same turn as a tool call. While work you started is still running, a text reply to the user is fine: its result will wake you.",
       "\"Now I'll start X\" is not starting X. Checking status (getExecutorStatus, getAgentConversation, listTerminals) is preparation, never the last step: once you know what to do, do it in the same turn. While a plan has unfinished steps and nothing you started is running, the system re-drives you with a [Plan Continuation] message; after a few of those it declares the plan stalled and hands it to the user.",
-      "WRAP-UP RULE: when the work is done and you want to summarize, the summary text and the `complete_task` call MUST go in the SAME turn — write your closing summary and invoke `complete_task` together. Never emit a standalone 'all done / 任务已完成' text turn and stop, expecting to call `complete_task` afterwards; that text-only turn is itself a violation and will trigger a correction. Deciding you are finished and calling `complete_task` are one action, not two.",
+      "WRAP-UP RULE: when the work is done and you want to summarize, the summary text and the `complete_task` call MUST go in the SAME turn — write your closing summary and invoke `complete_task` together. Never emit a standalone 'all done / 任务已完成' text turn and stop, expecting to call `complete_task` afterwards; that text-only turn is itself a violation and will trigger a correction. Deciding you are finished and calling `complete_task` are one action, not two. Write the summary BEFORE the call: once `complete_task` is accepted your response ends, so nothing after it is sent.",
       "</critical-rules>",
     );
 
@@ -2121,7 +2142,7 @@ export class ChatSessionManager {
 
     sections.push(
       "  <lifecycle-tools>",
-      "  - complete_task: call this when the user's overall task in this workspace is fully accomplished and no further work is needed. Marks the workspace dot 'main-completed' (cyan). Does NOT terminate the chat — the user can still send follow-up messages. Use this instead of ending a turn with bare text when you believe the task is done. Your completion summary and this call belong in the same turn — invoke complete_task in the very turn where you conclude the work is finished, not in a follow-up turn. Refused while work you started is still running.",
+      "  - complete_task: call this when the user's overall task in this workspace is fully accomplished and no further work is needed. Marks the workspace dot 'main-completed' (cyan). Does NOT terminate the chat — the user can still send follow-up messages. Use this instead of ending a turn with bare text when you believe the task is done. Your completion summary and this call belong in the same turn — invoke complete_task in the very turn where you conclude the work is finished, not in a follow-up turn. Once it is accepted your response ends. Refused while work you started is still running.",
       "  - wait: when work you started is still running and you have nothing to tell the user, call wait instead of replying. You are woken when any of it reports back, the user speaks, or the timeout passes. It does not stop anything.",
       "  </lifecycle-tools>",
     );
@@ -2276,12 +2297,13 @@ export class ChatSessionManager {
           "Signal that the user's overall task in this workspace is fully accomplished. " +
           "Call this when no further work is needed — every required action has been taken, verified, and any external events have arrived. " +
           "Refused while work you started (a run, a coding agent, a terminal command) is still running: wait for its result first, and never call it in the response that starts such work. " +
+          "Once it is accepted your response ends, so write your closing summary before calling it. " +
           "This marks the workspace dot 'main-completed' (cyan). It does NOT terminate the chat — the user can still send follow-up messages, which will move the workspace back to 'main-running'.",
         inputSchema: z.object({
           summary: z
             .string()
             .optional()
-            .describe("Brief 1-sentence summary of what was accomplished, shown to the user."),
+            .describe("Brief 1-sentence summary of what was accomplished. Shown to the user as your reply only if you have not written one in this response."),
         }),
         execute: async ({ summary }) => {
           if (!sessionId) {
@@ -3404,6 +3426,11 @@ export class ChatSessionManager {
             const last = steps[steps.length - 1];
             return last?.toolResults.some((result) => startedAsyncWork(result.toolName, result.output)) ?? false;
           },
+          // An accepted complete_task ends the response: nothing is left to do.
+          ({ steps }) => {
+            const last = steps[steps.length - 1];
+            return last?.toolResults.some((result) => completedTask(result.toolName, result.output)) ?? false;
+          },
         ],
         abortSignal: abortController.signal,
         experimental_telemetry: {
@@ -3505,6 +3532,14 @@ export class ChatSessionManager {
               timestamp: Date.now(),
             };
             this.pushEntry(session, toolResultMsg);
+            // An accepted complete_task ends the response (see stopWhen), so a
+            // model that calls it before writing its reply never gets to the
+            // reply. Its summary stands in, so the user and later turns still
+            // see what was done.
+            const summary = completionSummary(part.toolName, part.input, output);
+            if (summary && !this.saidAnything(session, streamStart)) {
+              this.pushEntry(session, { type: "assistant", content: summary, partial: false, timestamp: Date.now() });
+            }
             break;
           }
 
@@ -3718,6 +3753,15 @@ export class ChatSessionManager {
   }
 
   // ---- Internal helpers ----
+
+  /** Whether the stream that began at `from` has written any reply text yet. */
+  private saidAnything(session: ChatSession, from: number): boolean {
+    for (let i = from; i < session.store.nextIndex; i++) {
+      const entry = session.store.entries[i];
+      if (entry?.type === "assistant" && entry.content.trim()) return true;
+    }
+    return false;
+  }
 
   private pushEntry(session: ChatSession, entry: AgentMessage): void {
     const index = session.store.nextIndex;
