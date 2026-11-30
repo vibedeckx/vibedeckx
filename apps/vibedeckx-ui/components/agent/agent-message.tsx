@@ -40,6 +40,7 @@ import { PROPOSE_TASK_TOOL, TaskProposalUI } from "./task-proposal";
 import { PROPOSE_TASK_UPDATE_TOOL, TaskUpdateProposalUI } from "./task-update-proposal";
 import { CrossRemoteToolUse, CrossRemoteToolResult, isCrossRemoteTool } from "./cross-remote-tools";
 import { ZoomableImage } from "./zoomable-image";
+import { AgentLocalImage, agentLocalImagePath } from "./agent-local-image";
 import { SpeakButton, speakOwnerKey } from "./speak-button";
 import { useTtsOwnedBy } from "@/lib/tts/tts-player";
 import { MessageRow } from "./message-row";
@@ -487,6 +488,9 @@ function ToolUseMessage({ tool, input, messageIndex, toolUseId }: { tool: string
         >
           {path}
         </p>
+        {/* Codex reports only the path it looked at, never the pixels — read
+            them from the agent's machine so the user sees what the agent saw. */}
+        {agentLocalImagePath(path) && <AgentLocalImage path={agentLocalImagePath(path)!} />}
       </MessageRow>
     );
   }

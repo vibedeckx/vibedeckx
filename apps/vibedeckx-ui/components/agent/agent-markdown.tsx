@@ -5,6 +5,7 @@ import type React from "react";
 import { Streamdown, defaultRehypePlugins } from "streamdown";
 import { rehypeFileRefs } from "@/lib/file-ref/rehype-file-refs";
 import { FileRefLink } from "./file-ref-link";
+import { MarkdownImage, MarkdownStreamingContext } from "./agent-local-image";
 
 // Assistant markdown renderer. Mirrors MessageResponse's wrapper class, but
 // injects the file-ref rehype plugin and overrides the <a> renderer.
@@ -27,7 +28,10 @@ const REHYPE_PLUGINS = [
   ...(harden ? [harden] : []),
 ] as unknown as React.ComponentProps<typeof Streamdown>["rehypePlugins"];
 
-const COMPONENTS = { a: FileRefLink };
+// `img` is ours so an agent-machine path (`![shot](/tmp/shot.png)`) is read
+// through the file API instead of being requested from the hub's origin —
+// see agent-local-image.tsx.
+const COMPONENTS = { a: FileRefLink, img: MarkdownImage };
 
 // `mode` is the difference between "the markdown is on screen in the first
 // painted frame" and "the message paints as an empty 46px stub and fills in
@@ -48,13 +52,15 @@ export const AgentMarkdown = memo(function AgentMarkdown({
   streaming?: boolean;
 }) {
   return (
-    <Streamdown
-      className="size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
-      mode={streaming ? "streaming" : "static"}
-      rehypePlugins={REHYPE_PLUGINS}
-      components={COMPONENTS}
-    >
-      {children}
-    </Streamdown>
+    <MarkdownStreamingContext.Provider value={streaming}>
+      <Streamdown
+        className="size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+        mode={streaming ? "streaming" : "static"}
+        rehypePlugins={REHYPE_PLUGINS}
+        components={COMPONENTS}
+      >
+        {children}
+      </Streamdown>
+    </MarkdownStreamingContext.Provider>
   );
 });
