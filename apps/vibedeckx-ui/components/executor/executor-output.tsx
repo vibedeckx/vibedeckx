@@ -734,10 +734,17 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
     "text-zinc-400 hover:text-zinc-100 hover:border-zinc-500 transition-colors"
   );
 
+  // Keyboard-focus mark for the terminal itself, separate from the executor
+  // row's selection border: while xterm's hidden input holds focus, keys go
+  // to the shell rather than the panel, so the user needs to see that.
+  const terminalFocusedClass =
+    "has-[.xterm-helper-textarea:focus]:border-primary has-[.xterm-helper-textarea:focus]:ring-1 has-[.xterm-helper-textarea:focus]:ring-primary/50";
+
   return (
     <div
       className={cn(
-        "relative h-[300px] rounded-md border bg-zinc-950 overflow-hidden",
+        "relative h-[300px] rounded-md border bg-zinc-950 overflow-hidden transition-colors",
+        terminalFocusedClass,
         className
       )}
     >
@@ -780,7 +787,10 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
           className={cn(
             "relative h-full w-full",
             maximized &&
-              "max-h-[85vh] max-w-6xl overflow-hidden rounded-md border border-zinc-700 bg-zinc-950 shadow-2xl"
+              cn(
+                "max-h-[85vh] max-w-6xl overflow-hidden rounded-md border border-zinc-700 bg-zinc-950 shadow-2xl",
+                terminalFocusedClass
+              )
           )}
         >
           {/* opacity (not visibility/display) keeps the container measurable for
