@@ -736,14 +736,19 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
 
   // Keyboard-focus mark for the terminal itself, separate from the executor
   // row's selection border: while xterm's hidden input holds focus, keys go
-  // to the shell rather than the panel, so the user needs to see that.
+  // to the shell rather than the panel, so the user needs to see that. A thin
+  // translucent line vanishes against the black terminal, so it is a solid
+  // 2px line — border plus a same-colour ring, which adds width without
+  // shifting the content. No transition: an eased border next to an instant
+  // ring reads as a flicker. bg-clip-padding keeps the dark fill out from
+  // under the border.
   const terminalFocusedClass =
-    "has-[.xterm-helper-textarea:focus]:border-primary has-[.xterm-helper-textarea:focus]:ring-1 has-[.xterm-helper-textarea:focus]:ring-primary/50";
+    "has-[.xterm-helper-textarea:focus]:border-primary has-[.xterm-helper-textarea:focus]:ring-1 has-[.xterm-helper-textarea:focus]:ring-primary";
 
   return (
     <div
       className={cn(
-        "relative h-[300px] rounded-md border bg-zinc-950 overflow-hidden transition-colors",
+        "relative h-[300px] rounded-md border bg-zinc-950 bg-clip-padding overflow-hidden",
         terminalFocusedClass,
         className
       )}
