@@ -325,3 +325,46 @@ describe("AppSidebar tasks section", () => {
     expect(buttonByText("All tasks")!.className).not.toContain("bg-accent");
   });
 });
+
+describe("AppSidebar cross-project navigation window", () => {
+  let container: HTMLElement;
+  let root: Root;
+
+  const render = (worktrees: Worktree[], worktreesStale: boolean) =>
+    act(() => {
+      root.render(
+        <AppSidebar
+          activeView="workspace"
+          onViewChange={() => {}}
+          worktrees={worktrees}
+          worktreesStale={worktreesStale}
+          selectedBranch={null}
+          currentProject={project}
+        />,
+      );
+    });
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("shows a loading placeholder, not the bare Workspace row, while the list loads", () => {
+    render([], true);
+    expect(container.querySelector('[aria-label="Loading workspaces"]')).not.toBeNull();
+    const fallbackRow = [...container.querySelectorAll("button")].find((b) => b.textContent === "Workspace");
+    expect(fallbackRow).toBeUndefined();
+  });
+
+  it("shows the list once it belongs to the current project", () => {
+    render([{ branch: null }, { branch: "feat" }], false);
+    expect(container.textContent).toContain("feat");
+    expect(container.querySelector('[aria-label="Loading workspaces"]')).toBeNull();
+  });
+});

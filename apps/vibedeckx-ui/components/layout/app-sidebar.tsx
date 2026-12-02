@@ -26,10 +26,9 @@ interface AppSidebarProps {
   onViewChange: (view: ActiveView) => void;
   worktrees?: Worktree[];
   /**
-   * True while `worktrees` still belongs to a previous project (cross-project
-   * navigation window). Suppresses selection highlights: selectedBranch is
-   * null then, and the root workspace's branch identity is ALSO null, so the
-   * old project's main row would light up.
+   * True while the current project's list hasn't loaded yet (cross-project
+   * navigation window; `useWorktrees` hands out an empty list then). Shows a
+   * loading placeholder instead of the bare "Workspace" fallback row.
    */
   worktreesStale?: boolean;
   /** The current remote could not be asked for the list; it is the hub's record of it. */
@@ -558,7 +557,7 @@ export function AppSidebar({
             <TooltipProvider delayDuration={300}>
               <div className="flex flex-col gap-px">
                 {worktrees.map((wt) => {
-                  const isActive = activeView === "workspace" && !worktreesStale && selectedBranch === wt.branch;
+                  const isActive = activeView === "workspace" && selectedBranch === wt.branch;
                   const branchKey = wt.branch === null ? "" : wt.branch;
                   const hasBranchDrift = wt.currentBranch !== undefined;
                   const currentBranchLabel = wt.currentBranch ?? "detached HEAD";
@@ -784,7 +783,15 @@ export function AppSidebar({
           </>
         )}
 
-        {(!worktrees || worktrees.length === 0) && (
+        {currentProject && worktreesStale && (
+          <div className="flex flex-col gap-1.5 px-2 py-1" aria-busy="true" aria-label="Loading workspaces">
+            {[70, 55, 62].map((width) => (
+              <div key={width} className="h-3.5 animate-pulse rounded-[3px] bg-muted" style={{ width: `${width}%` }} />
+            ))}
+          </div>
+        )}
+
+        {!(currentProject && worktreesStale) && (!worktrees || worktrees.length === 0) && (
           <div className="mt-0.5">
             <NavItem
               icon={<Columns3 className="h-3.5 w-3.5" />}

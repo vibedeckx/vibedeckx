@@ -26,7 +26,12 @@ vi.mock("@/lib/api", () => ({
 }));
 vi.mock("@/hooks/global-event-stream", () => ({ useGlobalEventStream: () => {} }));
 
-import { useWorktrees } from "./use-worktrees";
+import {
+  useWorktrees,
+  WORKTREE_CACHE_MAX_SCOPES,
+  WORKTREE_CACHE_STORAGE_KEY,
+  __resetWorktreeListCacheForTests,
+} from "./use-worktrees";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -99,10 +104,11 @@ describe("useWorktrees list cache", () => {
 
     getProjectWorktrees.mockImplementation(() => new Promise<never>(() => {}));
     await render("b2");
-    // The previous project's list is retained (existing behavior) but must
-    // never be trusted for b2.
+    // The previous project's list must never be trusted for b2 — nor
+    // handed out at all (sidebar rows, merge-status requests).
     expect(latest!.stale).toBe(true);
     expect(latest!.loading).toBe(true);
+    expect(latest!.worktrees).toEqual([]);
   });
 
   it("revalidation replaces a seeded list with the fresh one", async () => {
@@ -238,5 +244,59 @@ describe("useWorktrees list cache", () => {
     });
     expect(latest!.worktrees).toEqual([{ branch: null }, { branch: "dev" }, { branch: "new" }]);
     expect(latest!.loading).toBe(false);
+  });
+
+  describe("across a page reload (sessionStorage)", () => {
+    const reload = () => __resetWorktreeListCacheForTests();
+    const stored = (): Array<[string, unknown]> =>
+      JSON.parse(window.sessionStorage.getItem(WORKTREE_CACHE_STORAGE_KEY) ?? "[]");
+
+    it("seeds a project visited before the reload, still revalidating and non-authoritative", async () => {
+      listsByProject({ r1: [{ branch: null }, { branch: "kept" }], r2: [{ branch: null }] });
+      await render("r1");
+      await render("r2");
+      expect(stored().some(([scope]) => scope === "r1::local")).toBe(true);
+
+      reload();
+      getProjectWorktrees.mockImplementation(() => new Promise<never>(() => {}));
+      commits = [];
+      await render("r1");
+      expect(latest!.worktrees).toEqual([{ branch: null }, { branch: "kept" }]);
+      expect(latest!.stale).toBe(false);
+      expect(latest!.loading).toBe(true);
+      // Same guarantee as the in-page cache: a seed never authorizes a drop.
+      expect(commits.filter((c) => !c.stale && !c.loading)).toEqual([]);
+    });
+
+    it("ignores corrupt or malformed storage and falls back to a normal load", async () => {
+      window.sessionStorage.setItem(WORKTREE_CACHE_STORAGE_KEY, "{not json");
+      reload();
+      listsByProject({ s1: [{ branch: null }] });
+      await render("s1");
+      expect(latest!.worktrees).toEqual([{ branch: null }]);
+
+      window.sessionStorage.setItem(
+        WORKTREE_CACHE_STORAGE_KEY,
+        JSON.stringify([["s2::local", [{ nope: 1 }]], ["s3::local", "x"]]),
+      );
+      reload();
+      getProjectWorktrees.mockImplementation(() => new Promise<never>(() => {}));
+      await render("s2");
+      expect(latest!.stale).toBe(true); // nothing usable to seed from
+      expect(latest!.worktrees).toEqual([]);
+    });
+
+    it("keeps only the most recently written scopes", async () => {
+      window.sessionStorage.removeItem(WORKTREE_CACHE_STORAGE_KEY);
+      reload();
+      listsByProject({});
+      for (let i = 0; i <= WORKTREE_CACHE_MAX_SCOPES; i += 1) {
+        await render(`cap${i}`);
+      }
+      const scopes = stored().map(([scope]) => scope);
+      expect(scopes).toHaveLength(WORKTREE_CACHE_MAX_SCOPES);
+      expect(scopes).not.toContain("cap0::local");
+      expect(scopes).toContain(`cap${WORKTREE_CACHE_MAX_SCOPES}::local`);
+    });
   });
 });

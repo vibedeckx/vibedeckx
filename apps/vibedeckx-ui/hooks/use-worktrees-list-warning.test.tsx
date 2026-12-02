@@ -58,4 +58,17 @@ describe("useWorktrees list warning", () => {
     await render("p1");
     expect(seen()).toEqual({ staleRemote: null, activeRemoteInvalid: false });
   });
+
+  it("does not carry the previous project's warning while the next project's list loads", async () => {
+    getProjectWorktreeList.mockResolvedValueOnce({
+      worktrees: [{ branch: null }],
+      stale: { serverId: "srv-1", name: "worker3" },
+    });
+    await render("p1");
+    expect(seen().staleRemote).not.toBeNull();
+
+    getProjectWorktreeList.mockImplementation(() => new Promise<never>(() => {}));
+    await render("p2");
+    expect(seen()).toEqual({ staleRemote: null, activeRemoteInvalid: false });
+  });
 });

@@ -83,14 +83,75 @@ export function preserveSelectedWorkspace(
   return preserved;
 }
 
-// Page-lifetime cache of the last fetched worktree list per scope
+// Tab-lifetime cache of the last fetched worktree list per scope
 // (project + agent target). A revisited scope is seeded from it synchronously
 // (render-phase, below), so cross-project navigation can apply a staged
 // workspace/session selection immediately instead of waiting a network
 // round-trip (remote projects list worktrees over the tunnel); the regular
 // fetch then revalidates. Values are server truth from the last completed
 // fetch — never the preserveSelectedWorkspace hybrid.
-const worktreeListCache = new Map<string, Worktree[]>();
+//
+// Mirrored to sessionStorage so a page reload doesn't empty it: without that,
+// the first visit to each project after a reload waits the full round-trip.
+// An older entry is safe for the same reason a page-lifetime one is — a seed
+// may APPLY a staged selection but never DROP one, and page.tsx re-selects
+// when the fresh list no longer has the selected workspace. sessionStorage
+// (not localStorage) keeps it per tab and gone with the tab.
+export const WORKTREE_CACHE_STORAGE_KEY = "vibedeckx:worktree-lists:v1";
+/** Most recently written scopes kept in storage; older ones fall out. */
+export const WORKTREE_CACHE_MAX_SCOPES = 50;
+
+function isWorktreeList(value: unknown): value is Worktree[] {
+  return Array.isArray(value) && value.every((item) =>
+    typeof item === "object" && item !== null
+    && (typeof (item as Worktree).branch === "string" || (item as Worktree).branch === null));
+}
+
+function readStoredLists(): Map<string, Worktree[]> {
+  const map = new Map<string, Worktree[]>();
+  if (typeof window === "undefined") return map;
+  try {
+    const raw = window.sessionStorage.getItem(WORKTREE_CACHE_STORAGE_KEY);
+    const entries: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(entries)) return map;
+    for (const entry of entries) {
+      if (Array.isArray(entry) && typeof entry[0] === "string" && isWorktreeList(entry[1])) {
+        map.set(entry[0], entry[1]);
+      }
+    }
+  } catch {
+    // Unreadable or corrupt storage: start empty, the fetch fills it.
+  }
+  return map;
+}
+
+let worktreeLists: Map<string, Worktree[]> | null = null;
+const worktreeListCache = {
+  get(scope: string): Worktree[] | undefined {
+    worktreeLists ??= readStoredLists();
+    return worktreeLists.get(scope);
+  },
+  set(scope: string, list: Worktree[]): void {
+    worktreeLists ??= readStoredLists();
+    // Re-insert so Map order is write recency; the oldest fall out first.
+    worktreeLists.delete(scope);
+    worktreeLists.set(scope, list);
+    while (worktreeLists.size > WORKTREE_CACHE_MAX_SCOPES) {
+      worktreeLists.delete(worktreeLists.keys().next().value!);
+    }
+    if (typeof window === "undefined") return;
+    try {
+      window.sessionStorage.setItem(WORKTREE_CACHE_STORAGE_KEY, JSON.stringify([...worktreeLists]));
+    } catch {
+      // Quota or disabled storage: the in-memory copy still serves this page.
+    }
+  },
+};
+
+/** Test hook: forget the in-memory copy so the next read rehydrates from storage (a reload). */
+export function __resetWorktreeListCacheForTests(): void {
+  worktreeLists = null;
+}
 
 export interface ListWarning {
   /** The current remote could not be asked; the list is the hub's record. */
@@ -99,6 +160,8 @@ export interface ListWarning {
   activeRemoteInvalid: boolean;
 }
 const NO_WARNING: ListWarning = { staleRemote: null, activeRemoteInvalid: false };
+// Stable identity: consumers key effects off the array (useMergeStatus).
+const NO_WORKTREES: Worktree[] = [];
 
 export function useWorktrees(
   projectId: string | null,
@@ -323,16 +386,21 @@ export function useWorktrees(
 
   const refetch = useCallback(() => fetchWorktrees(false), [fetchWorktrees]);
 
+  // Narrower than `loading`: true only while the list on hand belongs to a
+  // DIFFERENT scope (the cross-project/cross-target navigation window — a
+  // never-visited scope has no cached seed, so it lasts until the fetch
+  // lands). Same-scope refetches keep it false.
+  const stale = loadedScope !== scope;
   return {
-    worktrees,
+    // Derived, not reset: the previous scope's list stays in state (the fetch
+    // and seed logic own it), but nothing outside ever sees it. Exposing it
+    // showed the wrong project's workspaces in the sidebar and sent merge
+    // status requests for its branch names against the new project.
+    worktrees: stale ? NO_WORKTREES : worktrees,
     loading: isWorktreesLoading(fetching, validatedScope, scope),
-    // Narrower than `loading`: true only while the list on hand belongs to a
-    // DIFFERENT scope (the cross-project/cross-target navigation window).
-    // Same-scope refetches keep it false, so consumers can gate selection
-    // highlights on it without blinking them on every refresh.
-    stale: loadedScope !== scope,
+    stale,
     /** What the server said about the list on hand: an unreachable current remote, an unlinked `agent_mode`. */
-    listWarning,
+    listWarning: stale ? NO_WARNING : listWarning,
     refetch,
   };
 }
