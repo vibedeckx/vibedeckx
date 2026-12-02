@@ -14,6 +14,7 @@ vi.mock("@/lib/api", () => ({
     getProjectWorktreeList: async (...args: unknown[]) => ({
       worktrees: await (getProjectWorktrees as (...a: unknown[]) => Promise<unknown>)(...args),
     }),
+    getProjectWorktreeRegistryList: async () => null,
   },
 }));
 vi.mock("@/hooks/global-event-stream", () => ({

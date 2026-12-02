@@ -14,6 +14,11 @@ const getProjectWorktrees = vi.hoisted(() =>
   vi.fn(async (projectId: string): Promise<Worktree[]> => [{ branch: null }]),
 );
 
+// The hub's provisional list; none by default, so only the tests about it see one.
+const getProjectWorktreeRegistryList = vi.hoisted(() =>
+  vi.fn(async (_projectId: string): Promise<Worktree[] | null> => null),
+);
+
 // The hook reads the list through `getProjectWorktreeList`; the tests keep
 // scripting the bare array and counting calls on it.
 vi.mock("@/lib/api", () => ({
@@ -22,6 +27,8 @@ vi.mock("@/lib/api", () => ({
     getProjectWorktreeList: async (...args: unknown[]) => ({
       worktrees: await (getProjectWorktrees as (...a: unknown[]) => Promise<unknown>)(...args),
     }),
+    getProjectWorktreeRegistryList: (...args: unknown[]) =>
+      (getProjectWorktreeRegistryList as (...a: unknown[]) => Promise<unknown>)(...args),
   },
 }));
 vi.mock("@/hooks/global-event-stream", () => ({ useGlobalEventStream: () => {} }));
@@ -70,6 +77,8 @@ describe("useWorktrees list cache", () => {
 
   beforeEach(() => {
     getProjectWorktrees.mockReset();
+    getProjectWorktreeRegistryList.mockReset();
+    getProjectWorktreeRegistryList.mockImplementation(async () => null);
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -297,6 +306,65 @@ describe("useWorktrees list cache", () => {
       expect(scopes).toHaveLength(WORKTREE_CACHE_MAX_SCOPES);
       expect(scopes).not.toContain("cap0::local");
       expect(scopes).toContain(`cap${WORKTREE_CACHE_MAX_SCOPES}::local`);
+    });
+  });
+
+  describe("hub's provisional list on a first visit", () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    it("shows it while the full list is on its way, without authority and without caching it", async () => {
+      getProjectWorktrees.mockImplementation(() => new Promise<never>(() => {}));
+      getProjectWorktreeRegistryList.mockResolvedValue([{ branch: null }, { branch: "quick" }]);
+      commits = [];
+      await render("q1");
+      await flush();
+
+      expect(latest!.worktrees).toEqual([{ branch: null }, { branch: "quick" }]);
+      expect(latest!.stale).toBe(false);
+      expect(latest!.loading).toBe(true);
+      expect(commits.filter((c) => !c.stale && !c.loading)).toEqual([]);
+      expect(window.sessionStorage.getItem(WORKTREE_CACHE_STORAGE_KEY) ?? "").not.toContain("q1::");
+    });
+
+    it("is replaced by the full list, and ignored when the full list lands first", async () => {
+      const quick = deferred<Worktree[] | null>();
+      getProjectWorktreeRegistryList.mockImplementation(() => quick.promise);
+      listsByProject({ q2: [{ branch: null }, { branch: "full" }] });
+      await render("q2");
+      expect(latest!.worktrees).toEqual([{ branch: null }, { branch: "full" }]);
+
+      await act(async () => { quick.resolve([{ branch: null }, { branch: "late-quick" }]); });
+      expect(latest!.worktrees).toEqual([{ branch: null }, { branch: "full" }]);
+      expect(latest!.loading).toBe(false);
+    });
+
+    it("stays non-authoritative when the full list then fails", async () => {
+      getProjectWorktreeRegistryList.mockResolvedValue([{ branch: null }, { branch: "quick" }]);
+      const full = deferred<Worktree[]>();
+      getProjectWorktrees.mockImplementation(() => full.promise);
+      commits = [];
+      await render("q3");
+      await flush();
+      await act(async () => { full.reject(new Error("tunnel down")); });
+
+      expect(latest!.worktrees).toEqual([{ branch: null }, { branch: "quick" }]);
+      expect(latest!.loading).toBe(true);
+      expect(commits.filter((c) => !c.stale && !c.loading)).toEqual([]);
+    });
+
+    it("is not asked for when the list is already cached", async () => {
+      listsByProject({ q4: [{ branch: null }], q5: [{ branch: null }] });
+      await render("q4");
+      await render("q5");
+      getProjectWorktreeRegistryList.mockClear();
+      await render("q4");
+      expect(getProjectWorktreeRegistryList).not.toHaveBeenCalled();
     });
   });
 });

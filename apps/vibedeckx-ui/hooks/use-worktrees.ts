@@ -258,6 +258,23 @@ export function useWorktrees(
     }
 
     if (!background) setFetching(true);
+    // No list of this scope on hand (first visit, nothing cached): ask the
+    // hub for its own record too. It answers without the tunnel round-trip
+    // and the worker's Git, so it usually lands well before the full list.
+    // It is shown the way a cache seed is — owned (stale=false) but never
+    // validated, so it may APPLY a staged selection and never DROP one — and
+    // it is not cached: the cache holds full lists only.
+    if (!background && loadedScopeRef.current !== scope) {
+      void api.getProjectWorktreeRegistryList(projectId, controller.signal)
+        .then((provisional) => {
+          if (!provisional || generation !== requestGeneration.current) return;
+          // The full list (or a cache seed) got here first: it outranks this.
+          if (requestController.current !== controller || loadedScopeRef.current === scope) return;
+          setWorktrees(provisional);
+          markLoadedFor(scope);
+        })
+        .catch(() => { /* aborted or failed: the full list still comes */ });
+    }
     let succeeded = false;
     try {
       const list = await api.getProjectWorktreeList(projectId, undefined, controller.signal);
@@ -399,8 +416,14 @@ export function useWorktrees(
     worktrees: stale ? NO_WORKTREES : worktrees,
     loading: isWorktreesLoading(fetching, validatedScope, scope),
     stale,
-    /** What the server said about the list on hand: an unreachable current remote, an unlinked `agent_mode`. */
-    listWarning: stale ? NO_WARNING : listWarning,
+    /**
+     * What the server said about the list on hand: an unreachable current
+     * remote, an unlinked `agent_mode`. It describes a completed fetch, so it
+     * is shown only once one has succeeded for THIS scope — a seeded or
+     * provisional list owns the scope (stale=false) before that, and the
+     * state still holds the previous scope's warning then.
+     */
+    listWarning: validatedScope === scope ? listWarning : NO_WARNING,
     refetch,
   };
 }

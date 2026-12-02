@@ -1290,6 +1290,32 @@ describe("worktree routes persisted identity", () => {
       expect(listed.json().worktrees[0].machines).toBeUndefined();
     });
 
+    it("answers the provisional list from the registry without asking any machine", async () => {
+      await confirmAll();
+      await listOn(a);
+      await listOn(b, "only-on-bravo");
+
+      const quick = await app.inject({ method: "GET", url: "/api/projects/saas/worktrees?source=registry" });
+
+      expect(quick.statusCode).toBe(200);
+      expect(proxyToRemoteAuto).not.toHaveBeenCalled();
+      expect(quick.json().provisional).toBe(true);
+      expect(quick.json().worktrees.map((worktree: { branch: string | null }) => worktree.branch))
+        .toEqual([null, "dev", "only-on-bravo"]);
+      expect(quick.json().stale).toBeUndefined();
+    });
+
+    it("has no provisional list for a remote whose list was never registered", async () => {
+      // An empty registry there means "never asked", not "only main".
+      await listOn(b);
+
+      const quick = await app.inject({ method: "GET", url: "/api/projects/saas/worktrees?source=registry" });
+
+      expect(quick.statusCode).toBe(200);
+      expect(proxyToRemoteAuto).not.toHaveBeenCalled();
+      expect(quick.json()).toEqual({ provisional: true, worktrees: null });
+    });
+
     it("lists the remote sessions run on, not the first one linked", async () => {
       await storage.projects.update("saas", { agent_mode: b });
       proxyToRemoteAuto.mockResolvedValue(worktreesOf([null]));

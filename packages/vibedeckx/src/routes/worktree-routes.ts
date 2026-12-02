@@ -670,13 +670,31 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // ==================== Project-based worktree API ====================
 
   // 获取项目的 worktrees
-  fastify.get<{ Params: { id: string }; Querystring: { target?: string } }>("/api/projects/:id/worktrees", async (req, reply) => {
+  fastify.get<{ Params: { id: string }; Querystring: { target?: string; source?: string } }>("/api/projects/:id/worktrees", async (req, reply) => {
     const userId = requireAuth(req, reply);
     if (userId === null) return;
 
     const project = await fastify.storage.projects.getById(req.params.id, userId);
     if (!project) {
       return reply.code(404).send({ error: "Project not found" });
+    }
+
+    // The hub's own record, answered without asking any machine: a first
+    // paint for a project the browser has no list for yet, sent alongside
+    // the full request below (which waits a tunnel round-trip and the
+    // worker's Git). `provisional` says what it is — no Git facts (drift, the
+    // root's anchor) and possibly missing a workspace made outside the app —
+    // so the client may show it and APPLY a selection from it, never DROP
+    // one. Null until the current remote's list has been registered once:
+    // an empty registry there means "never asked", not "only main".
+    if (req.query.source === "registry" && req.query.target === undefined) {
+      const remoteConfigs = await getAllRemoteConfigs(fastify, project);
+      const remoteConfig = currentRemote(project, remoteConfigs);
+      if (!remoteConfig) return reply.code(400).send({ error: NO_MACHINE_ERROR });
+      return reply.code(200).send({
+        provisional: true,
+        worktrees: remoteConfig.worktreesSynced ? await registryWorktreeList(fastify, project, null) : null,
+      });
     }
 
     const requestedTarget = req.query.target ?? "local";

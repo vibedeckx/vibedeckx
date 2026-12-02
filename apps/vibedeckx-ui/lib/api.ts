@@ -2347,6 +2347,22 @@ export const api = {
   },
 
   /**
+   * The hub's own record of the list, answered without asking the machine —
+   * a first paint while the full list (above) waits on the tunnel and Git.
+   * Provisional: no Git facts, possibly short a workspace made outside the
+   * app. Null when the hub has no record yet (or the request failed): the
+   * caller simply waits for the full list.
+   */
+  async getProjectWorktreeRegistryList(id: string, signal?: AbortSignal): Promise<Worktree[] | null> {
+    const res = await authFetch(`${getApiBase()}/api/projects/${id}/worktrees?source=registry`, { signal });
+    if (!res.ok) return null;
+    const data = await res.json();
+    // A server that predates `source=registry` ignores it and sends the full
+    // list; without the marker it is not this answer, so don't treat it as one.
+    return data.provisional === true && Array.isArray(data.worktrees) ? data.worktrees : null;
+  },
+
+  /**
    * Ask every linked machine whether it has `branch` right now. Null on a
    * server that predates the route, so the caller can fall back to what the
    * worktree list already said.
