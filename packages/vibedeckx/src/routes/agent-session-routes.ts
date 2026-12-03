@@ -8,7 +8,7 @@ import { ConversationPatch } from "../conversation-patch.js";
 import { getAllProviders, getProvider } from "../providers/index.js";
 import { listMachineModels, suggestedModelList, type MachineModelList } from "../machine-models.js";
 import { proxyStatus, proxyToRemoteAuto } from "../utils/remote-proxy.js";
-import { projectIdFromRemoteSessionId } from "./remote-status-bridge.js";
+import { projectIdFromRemoteSessionId } from "../remote-ids.js";
 import { requireAuth as requireRawAuth } from "../server.js";
 import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
 import "../server-types.js";

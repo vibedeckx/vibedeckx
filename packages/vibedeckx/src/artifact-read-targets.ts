@@ -1,5 +1,6 @@
 import type { Storage } from "./storage/types.js";
 import { canReachRemote, type ReachDeps } from "./cross-remote-access.js";
+import { embeddedProjectIdOfRemoteSession } from "./remote-ids.js";
 
 /**
  * A path the agent gave as absolute (or `~/`) — one no checkout resolves, so
@@ -34,13 +35,6 @@ export interface ArtifactTargetDeps extends ReachDeps {
   remoteSessionMap: Map<string, { remoteServerId: string }>;
 }
 
-const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
-// `remote-{serverId}-{projectId}-{remoteSessionId}` (remote-session-lifecycle.ts).
-// Only the project segment is read here — the machine comes from remoteSessionMap,
-// which is authoritative; the tail is left unanchored because it is the worker's
-// session id and not guaranteed to be a uuid.
-const REMOTE_SESSION_PROJECT_RE = new RegExp(`^remote-${UUID}-(${UUID})-`);
-
 /**
  * Whether this session is one of the project's own.
  *
@@ -55,7 +49,7 @@ async function sessionBelongsToProject(
   sessionId: string,
   projectId: string,
 ): Promise<boolean> {
-  const embedded = REMOTE_SESSION_PROJECT_RE.exec(sessionId)?.[1];
+  const embedded = embeddedProjectIdOfRemoteSession(sessionId);
   if (embedded) return embedded === projectId;
   if (sessionId.startsWith("remote-")) return false; // malformed remote id — not ours
   const session = await deps.storage.agentSessions.getById(sessionId);

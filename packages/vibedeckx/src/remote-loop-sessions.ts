@@ -20,7 +20,7 @@
 import type { EnsureStreamDeps } from "./remote-agent-sessions.js";
 import { bindRemoteSessionMapping, ensureRemoteAgentStream } from "./remote-agent-sessions.js";
 import { WATCH_WINDOW_MS } from "./remote-notification-sync.js";
-import { parseRemoteRunId } from "./routes/remote-status-bridge.js";
+import { parseRemoteRunId } from "./remote-ids.js";
 import type { WorkflowRun } from "./storage/types.js";
 
 export interface PublishLoopDeps extends EnsureStreamDeps {
