@@ -88,3 +88,59 @@ export function parseRemoteRunId(
   if (!match) return null;
   return { remoteServerId: match[1]!, projectId: match[2]!, bareRunId: match[3]! };
 }
+
+/**
+ * Session URL aliases.
+ *
+ * The browser URL carries `?session=<alias>` instead of the full
+ * `remote-{serverId}-{projectId}-{bareId}` id. The alias is a pure function of
+ * the full id, so whoever holds the id (the frontend, any route) derives the
+ * alias without asking anyone; only alias → id needs a lookup, served from the
+ * `url_alias` column of `remote_session_mappings`.
+ *
+ * 8 lowercase base36 chars (matching the lowercase-hex look of the project
+ * UUID beside it) of a 53-bit hash, ~41.4 bits. Lookups are scoped to the
+ * project in the URL path, so a collision only matters inside one project —
+ * about 1 in 56 000 for a project with 10 000 sessions — and is reported as
+ * ambiguous rather than guessed. (8 hex chars would be ~1% at that size.)
+ *
+ * The frontend computes the same function in
+ * `apps/vibedeckx-ui/lib/session-url-alias.ts`; the shared test vectors in both
+ * test files pin the two together.
+ */
+export const SESSION_URL_ALIAS_LENGTH = 8;
+const SESSION_URL_ALIAS_RE = /^[0-9a-z]{8}$/;
+const BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz";
+const ALIAS_SPACE = 36 ** SESSION_URL_ALIAS_LENGTH; // 2.82e12 < 2^53
+
+/** cyrb53: a fast, well-mixed 53-bit string hash (not cryptographic — it needn't be). */
+function hash53(input: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+/** The URL alias of a session id. */
+export function sessionUrlAlias(sessionId: string): string {
+  let n = hash53(sessionId) % ALIAS_SPACE;
+  let out = "";
+  for (let i = 0; i < SESSION_URL_ALIAS_LENGTH; i++) {
+    out = BASE36[n % 36] + out;
+    n = Math.floor(n / 36);
+  }
+  return out;
+}
+
+/** Whether a `?session=` value is an alias (as opposed to a full session id). */
+export function isSessionUrlAlias(value: string): boolean {
+  return SESSION_URL_ALIAS_RE.test(value);
+}

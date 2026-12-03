@@ -58,6 +58,8 @@ import { NotificationInboxProvider } from '@/hooks/notification-inbox-context';
 import { ConnectionStatusIndicator } from '@/components/layout/connection-status-indicator';
 import { useUrlState } from '@/hooks/use-url-state';
 import { buildUrl } from '@/lib/url-state';
+import { rememberSessionUrlAlias, sessionUrlParam } from '@/lib/session-url-alias';
+import { useWorkspaceSelection } from '@/hooks/use-workspace-selection';
 import { saveLastLocation, settleRestoredLocation } from '@/lib/last-location';
 import {
   toBranchKey,
@@ -84,31 +86,23 @@ export default function Home() {
   const { projectId: urlProject, tab: urlTab, branch: urlBranch, threadId: urlThreadId } = useUrlState();
   const { config } = useAppConfig();
 
-  // The workspace selection is ONE atomic value: the branch on screen plus an
-  // optionally pinned session (?session=<id>). A session is scoped to its
-  // branch, so every navigation must state both fields together — workspace
-  // navigation pins nothing (sessionId: null), a session jump pins its id.
-  // Keeping them in a single state means no effect ever has to infer whether
-  // a branch change was "supposed to" keep the pin.
-  const [selection, setSelection] = useState<{ branch: string | null; sessionId: string | null }>(() => ({
-    branch: urlBranch,
-    sessionId: typeof window === 'undefined'
-      ? null
-      : new URLSearchParams(window.location.search).get('session'),
-  }));
+  // The workspace selection (branch + optionally pinned session) and its URL
+  // reading — including `?session=` aliases still resolving on the server —
+  // live in useWorkspaceSelection.
+  const { selection, setSelection, aliasPending: sessionAliasPending, pendingAlias: pendingSessionAlias } = useWorkspaceSelection(urlProject, urlBranch);
   const selectedBranch = selection.branch;
   const urlSessionId = selection.sessionId;
   // Workspace navigation: a branch change never carries a session pin.
   const selectWorkspace = useCallback((branch: string | null) => {
     setSelection({ branch, sessionId: null });
     setViewingPreparingRun(null);
-  }, []);
+  }, [setSelection]);
   // Pin/unpin a session within the current workspace (session picker, New
   // Conversation, commander auto-surface). The URL itself is written by the
   // URL-sync effect below.
   const setSessionUrlParam = useCallback((sessionId: string | null) => {
     setSelection((prev) => (prev.sessionId === sessionId ? prev : { ...prev, sessionId }));
-  }, []);
+  }, [setSelection]);
   const [residentSessionSeed, setResidentSessionSeed] = useState<ResidentSidebarSession | null>(null);
   // A shell asked for on a named machine (from a delete that machine refused).
   // Carried as a nonce so asking twice opens a second terminal.
@@ -135,19 +129,6 @@ export default function Home() {
   // hidden — the pending reviewer cannot be loaded, and a null session id
   // would load the branch's latest session instead.
   const [viewingPreparingRun, setViewingPreparingRun] = useState<{ projectId: string; runId: string } | null>(null);
-
-  // Keep the pinned session in sync with browser back/forward navigation.
-  // replaceState doesn't fire popstate, but a pushState elsewhere + browser
-  // back could leave the URL showing ?session=<A> while state still holds <B>.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onPop = () => {
-      const next = new URLSearchParams(window.location.search).get('session');
-      setSelection((prev) => (prev.sessionId === next ? prev : { ...prev, sessionId: next }));
-    };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
 
   // Redirect legacy ?project= URLs to new path format
   useEffect(() => {
@@ -183,6 +164,7 @@ export default function Home() {
   // The project id we last reset the branch for. State (not a ref) so the
   // render-time reset below is concurrent-safe.
   const [branchResetProjectId, setBranchResetProjectId] = useState<string | undefined>(undefined);
+  const [branchResetRouteProject, setBranchResetRouteProject] = useState<string | null>(urlProject);
   const [startingTask, startTaskTransition] = useTransition();
 
   const {
@@ -218,8 +200,17 @@ export default function Home() {
   // is no reason for every branch-scoped consumer to query main for the length
   // of the worktree fetch first. The worktrees-loaded effect below still
   // validates the target and falls back if it no longer exists.
-  if (currentProject?.id !== branchResetProjectId) {
-    if (branchResetProjectId !== undefined) {
+  //
+  // A project change driven by the URL itself (browser back/forward, the
+  // Remote access menu's pushState) is not a switch to reset for: the
+  // workspace selection was already read from that same history entry
+  // (useWorkspaceSelection's popstate). useProjects passes through
+  // `currentProject: null` while it restores the route's project, so wait for
+  // that to settle rather than treating the null as a switch.
+  const routeChangedSinceReset = urlProject !== branchResetRouteProject;
+  if (!routeProjectPending && routeChangedSinceReset) setBranchResetRouteProject(urlProject);
+  if (!routeProjectPending && currentProject?.id !== branchResetProjectId) {
+    if (branchResetProjectId !== undefined && !routeChangedSinceReset) {
       const applied = selectionForProjectSwitch(pendingWorkspaceRef.current, currentProject?.id);
       setSelection(applied);
       // Same bump selectBranchSession makes: the panel's persisted tab for the
@@ -464,7 +455,7 @@ export default function Home() {
     // MRU-by-open), even if no activity ever bumps it server-side. Id-only:
     // callers holding a full search row (quick switcher) touch it themselves.
     touchRecentSessionOpen(sessionId);
-  }, []);
+  }, [setSelection]);
 
   // Open a repo file in the given workspace's Files tab, from outside the
   // workspace view (Task description links).
@@ -485,7 +476,7 @@ export default function Home() {
     setActivateAgentTabNonce((nonce) => nonce + 1);
     setSessionNavPending(false);
     setActiveView('workspace');
-  }, []);
+  }, [setSelection]);
 
   const handleResidentSessionSelect = useCallback((resident: ResidentSidebarSession) => {
     if (resident.kind === 'preparing-review' && resident.runId) {
@@ -957,12 +948,23 @@ export default function Home() {
     let next = url;
     if (urlSessionId) {
       const u = new URL(url, window.location.origin);
-      u.searchParams.set('session', urlSessionId);
+      // Aliases resolve within the project in the path; a project-less page
+      // (/settings, /remote-servers) keeps the full id so it can still be read.
+      const scopeProjectId = u.pathname.startsWith('/p/') ? currentProject?.id : undefined;
+      u.searchParams.set('session', scopeProjectId ? sessionUrlParam(urlSessionId) : urlSessionId);
+      if (scopeProjectId) rememberSessionUrlAlias(scopeProjectId, urlSessionId);
+      next = u.pathname + u.search;
+    } else if (pendingSessionAlias && url.startsWith('/p/')) {
+      // An alias still resolving (or retrying) stays in the address bar while
+      // the user is on the project page it belongs to; navigating elsewhere
+      // (Settings) writes that destination instead.
+      const u = new URL(url, window.location.origin);
+      u.searchParams.set('session', pendingSessionAlias);
       next = u.pathname + u.search;
     }
     window.history.replaceState(null, '', next);
     saveLastLocation(next);
-  }, [currentProject?.id, activeView, selectedBranch, selectedProjectChatThreadId, projectsLoading, routeProjectPending, routeProjectNotFound, urlSessionId]);
+  }, [currentProject?.id, activeView, selectedBranch, selectedProjectChatThreadId, projectsLoading, routeProjectPending, routeProjectNotFound, urlSessionId, pendingSessionAlias]);
 
   // The remembered location (lib/last-location) points at a project that is
   // gone or no longer shared with this user. The user never asked for it, so
@@ -1323,7 +1325,7 @@ Please proceed step by step and let me know if there are any issues or conflicts
                         projectId={currentProject?.id ?? null}
                         branch={selectedBranch}
                         sessionId={urlSessionId}
-                        navPending={sessionNavPending || branchNavPending || showPreparingView}
+                        navPending={sessionNavPending || branchNavPending || showPreparingView || sessionAliasPending}
                         preparingReviews={preparingReviews.entries}
                         onReviewStarted={preparingReviews.addRun}
                         onViewPreparingReview={handleViewPreparingReview}

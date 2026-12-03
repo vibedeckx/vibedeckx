@@ -1629,6 +1629,23 @@ export async function listBranchSessions(
   return res.json();
 }
 
+/**
+ * Resolve a `?session=` alias (lib/session-url-alias) to its full session id.
+ * null when the project has no session with that alias, or more than one.
+ * Other failures throw.
+ */
+export async function resolveSessionUrlAlias(
+  projectId: string,
+  alias: string,
+): Promise<{ sessionId: string; branch: string | null } | null> {
+  const res = await authFetch(
+    `${getApiBase()}/api/projects/${encodeURIComponent(projectId)}/agent-sessions/by-url-alias/${encodeURIComponent(alias)}`,
+  );
+  if (res.status === 404 || res.status === 409 || res.status === 400) return null;
+  if (!res.ok) throw new Error(`resolveSessionUrlAlias failed: ${res.status}`);
+  return res.json();
+}
+
 // Deliberately minimal: a sidebar row's name, the workspace it hangs under,
 // and its dot. No timestamp — the list arrives most-recently-active first.
 export interface AliveSessionSummary {

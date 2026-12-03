@@ -8,7 +8,7 @@ import { ConversationPatch } from "../conversation-patch.js";
 import { getAllProviders, getProvider } from "../providers/index.js";
 import { listMachineModels, suggestedModelList, type MachineModelList } from "../machine-models.js";
 import { proxyStatus, proxyToRemoteAuto } from "../utils/remote-proxy.js";
-import { projectIdFromRemoteSessionId } from "../remote-ids.js";
+import { isSessionUrlAlias, projectIdFromRemoteSessionId } from "../remote-ids.js";
 import { requireAuth as requireRawAuth } from "../server.js";
 import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
 import "../server-types.js";
@@ -910,6 +910,33 @@ const routes: FastifyPluginAsync = async (fastify) => {
       }));
       return reply.code(200).send({ sessions: mapped });
     }
+  );
+
+  /**
+   * `?session=<alias>` → the full session id, for a page load whose URL carries
+   * an alias the browser has no cached translation for (a link opened on
+   * another device, a cleared cache). Hub-local: answered from
+   * remote_session_mappings, never the worker, so it works while the machine
+   * is offline and covers every machine the project uses.
+   *
+   * 404 when nothing in the project has that alias; 409 when more than one
+   * does (a hash collision) — the caller then falls back to the workspace's
+   * default session rather than opening a guess.
+   */
+  fastify.get<{ Params: { projectId: string; alias: string } }>(
+    "/api/projects/:projectId/agent-sessions/by-url-alias/:alias",
+    async (req, reply) => {
+      const userId = requireAuth(req, reply);
+      if (userId === null) return;
+      const project = await fastify.storage.projects.getById(req.params.projectId, userId);
+      if (!project) return reply.code(404).send({ error: "Project not found" });
+      if (!isSessionUrlAlias(req.params.alias)) return reply.code(400).send({ error: "Malformed session alias" });
+      const matches = await fastify.storage.remoteSessionMappings.listAuthorizedByUrlAlias(req.params.alias, project.id);
+      if (matches.length === 0) return reply.code(404).send({ error: "Session not found" });
+      if (matches.length > 1) return reply.code(409).send({ error: "Ambiguous session alias" });
+      const mapping = matches[0]!;
+      return reply.code(200).send({ sessionId: mapping.local_session_id, branch: mapping.branch });
+    },
   );
 
   /**

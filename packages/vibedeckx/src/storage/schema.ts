@@ -393,6 +393,8 @@ export interface RemoteSessionMappingsTable {
   title_resolved: GeneratedDbBool;
   notification_sync_start: Generated<string>;
   notification_watch_until: number | null;
+  /** sessionUrlAlias(local_session_id) — the `?session=` form of this id. */
+  url_alias: string | null;
 }
 
 /**

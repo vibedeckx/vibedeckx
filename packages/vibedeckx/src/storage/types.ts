@@ -1713,6 +1713,12 @@ export interface Storage {
     getByLocal: (localSessionId: string) => Promise<RemoteSessionMapping | undefined>;
     /** Mapping only while its exact project-to-remote association still exists. */
     getAuthorizedByLocal: (localSessionId: string, projectId: string, consumer?: WorkspaceBindingReadConsumer) => Promise<RemoteSessionMapping | undefined>;
+    /**
+     * Mappings in the project whose `?session=` alias is `alias` (project-scoped
+     * the same way as getAuthorizedByLocal). Normally one; more than one is an
+     * alias collision the caller must not guess through.
+     */
+    listAuthorizedByUrlAlias: (alias: string, projectId: string) => Promise<RemoteSessionMapping[]>;
     /** Resolve the local target of a milestone the worker reported. */
     getByRemote: (remoteServerId: string, remoteSessionId: string) => Promise<RemoteSessionMapping | undefined>;
     /** Move `notification_watch_until` forward (never backward). */

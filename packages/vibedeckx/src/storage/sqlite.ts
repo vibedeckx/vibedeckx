@@ -13,6 +13,7 @@ import {
   restoreLatestHeadBackup,
 } from "./head-backup.js";
 import { sqliteHelpers } from "./dialect.js";
+import { sessionUrlAlias } from "../remote-ids.js";
 import { createScheduledRepos } from "./repositories/scheduled.js";
 import { createCoreRepos } from "./repositories/core.js";
 import { createRemoteServerRepos } from "./repositories/remote-servers.js";
@@ -2186,6 +2187,24 @@ const initializeSchema = (db: BetterSqlite3Database): void => {
     ON remote_session_mappings(workspace_checkout_id)`);
 
   tightenWorkspaceCheckoutForeignKeys(db);
+
+  // Migration: `?session=` URL aliases. Added after the checkout-FK rebuild
+  // above, whose copy list names columns explicitly, so the rebuild can never
+  // drop it. The alias is a pure function of the id, so existing rows are
+  // backfilled here once; every insert writes it from then on.
+  const remoteMappingAliasInfo = db.prepare("PRAGMA table_info(remote_session_mappings)").all() as { name: string }[];
+  if (!remoteMappingAliasInfo.some((col) => col.name === "url_alias")) {
+    db.exec("ALTER TABLE remote_session_mappings ADD COLUMN url_alias TEXT");
+  }
+  const unaliased = db.prepare("SELECT local_session_id FROM remote_session_mappings WHERE url_alias IS NULL").all() as { local_session_id: string }[];
+  if (unaliased.length > 0) {
+    const setAlias = db.prepare("UPDATE remote_session_mappings SET url_alias = ? WHERE local_session_id = ?");
+    db.transaction(() => {
+      for (const row of unaliased) setAlias.run(sessionUrlAlias(row.local_session_id), row.local_session_id);
+    })();
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_remote_session_mappings_url_alias
+    ON remote_session_mappings(url_alias)`);
 
   // Migration: add written_at to session_search_cache — the timestamp of the
   // last out-of-band write-through (session create/delete/title transiting the

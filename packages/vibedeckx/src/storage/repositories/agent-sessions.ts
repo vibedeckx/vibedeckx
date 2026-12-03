@@ -25,6 +25,7 @@ import { WORKFLOW_ACTIVE_STATUSES } from "../workflow-run-status.js";
 import { VISIBLE_LIFECYCLE_STATES } from "../types.js";
 import { deleteSessionSideRows } from "./session-side-rows.js";
 import { escapeLike } from "./search-cache.js";
+import { sessionUrlAlias } from "../../remote-ids.js";
 // NotificationOutboxEvent is referenced only through Storage's method
 // signatures, which this factory's return type already pins.
 
@@ -1409,6 +1410,7 @@ export const createAgentSessionRepos = (
           remote_session_id: remoteSessionId,
           branch,
           notification_sync_start: notificationSyncStart ?? "from_now",
+          url_alias: sessionUrlAlias(localSessionId),
         })
         .onConflict((oc) => oc.column("local_session_id").doUpdateSet({
           project_id: projectId,
@@ -1442,6 +1444,7 @@ export const createAgentSessionRepos = (
         branch,
         workspace_checkout_id: checkoutId,
         notification_sync_start: notificationSyncStart ?? "from_now",
+        url_alias: sessionUrlAlias(localSessionId),
       }).onConflict((oc) => oc.column("local_session_id").doUpdateSet({
         project_id: projectId,
         remote_server_id: remoteServerId,
@@ -1512,6 +1515,15 @@ export const createAgentSessionRepos = (
         if (raw?.workspace_checkout_id) recordWorkspaceBindingRead(consumer, "dangling");
       }
       return row ? mapRemoteSessionMapping(row) : undefined;
+    },
+
+    listAuthorizedByUrlAlias: async (alias, projectId) => {
+      const rows = await projectedRemoteMappingBase(kdb)
+        .where("mapping.url_alias", "=", alias)
+        .where(sql<boolean>`case when mapping.workspace_checkout_id is null then mapping.project_id else workspace.project_id end = ${projectId}`)
+        .limit(2)
+        .execute();
+      return rows.map(mapRemoteSessionMapping);
     },
 
     getByRemote: async (remoteServerId, remoteSessionId) => {

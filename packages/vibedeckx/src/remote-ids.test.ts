@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { embeddedProjectIdOfRemoteSession, parseRemoteRunId, projectIdFromRemoteSessionId } from "./remote-ids.js";
+import { embeddedProjectIdOfRemoteSession, isSessionUrlAlias, parseRemoteRunId, projectIdFromRemoteSessionId, sessionUrlAlias } from "./remote-ids.js";
 
 const SERVER = "11111111-2222-3333-4444-555555555555";
 const PROJECT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -39,5 +39,30 @@ describe("parseRemoteRunId", () => {
   });
   it("rejects a tail that could become a worker URL path", () => {
     expect(parseRemoteRunId(`remote-${SERVER}-${PROJECT}-x/../path/file-content?path=/etc`)).toBeNull();
+  });
+});
+
+describe("sessionUrlAlias", () => {
+  // Shared with apps/vibedeckx-ui/lib/session-url-alias.test.ts — the frontend
+  // derives the same alias, so these vectors must match there byte for byte.
+  it.each([
+    [`remote-${SERVER}-${PROJECT}-${BARE}`, "lpde1m10"],
+    ["remote-a-b-c", "4ng70yxs"],
+    ["", "jl67o803"],
+    ["x", "fp6jq86t"],
+  ])("%s -> %s", (id, alias) => {
+    expect(sessionUrlAlias(id)).toBe(alias);
+  });
+
+  it("is always a well-formed alias", () => {
+    for (let i = 0; i < 500; i++) {
+      expect(isSessionUrlAlias(sessionUrlAlias(`remote-${SERVER}-${PROJECT}-${i}`))).toBe(true);
+    }
+  });
+
+  it("tells aliases from full ids", () => {
+    expect(isSessionUrlAlias(`remote-${SERVER}-${PROJECT}-${BARE}`)).toBe(false);
+    expect(isSessionUrlAlias(BARE)).toBe(false);
+    expect(isSessionUrlAlias("abc/../x")).toBe(false);
   });
 });
