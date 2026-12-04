@@ -308,6 +308,27 @@ export const createRemoteServerRepos = (
       return rows.map(mapProjectRemoteWithServer);
     },
 
+    listByProjects: async (projectIds) => {
+      if (projectIds.length === 0) return [];
+      const rows = await kdb.selectFrom("project_remotes")
+        .innerJoin("remote_servers", "remote_servers.id", "project_remotes.remote_server_id")
+        .select([
+          "project_remotes.id",
+          "project_remotes.project_id",
+          "project_remotes.remote_server_id",
+          "project_remotes.remote_path",
+          "project_remotes.sort_order",
+          "project_remotes.worktrees_synced_at",
+          "remote_servers.name as server_name",
+        ])
+        .where("project_remotes.project_id", "in", projectIds)
+        .orderBy("project_remotes.project_id", "asc")
+        .orderBy("project_remotes.sort_order", "asc")
+        .orderBy("project_remotes.id", "asc")
+        .execute();
+      return rows.map(mapProjectRemoteWithServer);
+    },
+
     listProjectIdsByServer: async (remoteServerId) => {
       const rows = await kdb.selectFrom("project_remotes")
         .select("project_id")

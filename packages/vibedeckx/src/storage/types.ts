@@ -1240,6 +1240,8 @@ export interface Storage {
   };
   projectRemotes: {
     getByProject(projectId: string): Promise<ProjectRemoteWithServer[]>;
+    /** The remotes of several projects in one read, each project's in its own primary-first order. */
+    listByProjects(projectIds: string[]): Promise<ProjectRemoteWithServer[]>;
     getByProjectAndServer(projectId: string, remoteServerId: string): Promise<ProjectRemoteWithServer | undefined>;
     /** Distinct ids of projects linked to this remote server (status-event fan-out). */
     listProjectIdsByServer(remoteServerId: string): Promise<string[]>;

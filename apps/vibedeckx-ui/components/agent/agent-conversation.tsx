@@ -48,6 +48,8 @@ import { Bot, Square, AlertCircle, Wifi, WifiOff, SquarePen, Languages, X, Loade
 import { appendScheduleIntent } from "@/lib/schedule-intent";
 import { appendTaskIntent } from "@/lib/task-intent";
 import { appendSelectedTasks, type SelectedTask } from "@/lib/selected-tasks";
+import { appendProjectReferences, type ReferencedProject } from "@/lib/project-references";
+import { ReferenceProjectMenuItem, ReferencedProjectChips } from "./reference-project-menu";
 import { ExecutionModeToggle, type ExecutionModeTarget } from "@/components/ui/execution-mode-toggle";
 import {
   DropdownMenu,
@@ -80,7 +82,7 @@ import { remoteConnectionIcon } from "@/hooks/use-project-remotes";
 import { useProjectRemotesContext } from "@/hooks/project-remotes-context";
 import { useAgentTabFocus } from "@/hooks/agent-tab-focus-context";
 import { useConversationSettings } from "@/hooks/use-conversation-settings";
-import type { Project, AgentType, AgentProviderInfo, WorkflowRun, Task } from "@/lib/api";
+import type { Project, AgentType, AgentProviderInfo, WorkflowRun, Task, ProjectReference } from "@/lib/api";
 import { getAgentProviders, translateText, branchAgentSession, api } from "@/lib/api";
 import { useMachineModels } from "@/hooks/use-machine-models";
 import { toast } from "sonner";
@@ -279,6 +281,9 @@ export interface AgentConversationHandle {
 }
 
 // TODO(paste): expose as configurable setting
+// Stable empties, so an untouched selection doesn't re-render its consumers.
+const EMPTY_REFERENCED_PROJECTS: ReferencedProject[] = [];
+const EMPTY_IDS: string[] = [];
 const PASTE_TO_FILE_THRESHOLD = 2000;
 // Match any size label inside the parens (e.g. "1.2KB", "42KB", "900B") so the
 // regex stays in sync with formatPasteSize without coupling the two.
@@ -466,6 +471,11 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     setTaskSelection({ key: intentKey, tasks: select ? [...rest, task] : rest });
   };
 
+  // Reference project: other projects the next message refers to. Held and
+  // cleared like the task selection.
+  const [projectSelection, setProjectSelection] = useState<{ key: string; projects: ReferencedProject[] } | null>(null);
+  const referencedProjects = projectSelection?.key === intentKey ? projectSelection.projects : EMPTY_REFERENCED_PROJECTS;
+
   // Older test doubles/plugins may not expose window metadata yet.
   const messageEntryIndices = loadedMessageEntryIndices ?? messages.map((_, index) => index);
 
@@ -525,6 +535,20 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
   // A remote project's sessions run ON that machine, and a session can never
   // be granted its own machine.
   const sourceRemoteId = project?.agent_mode || undefined;
+  const toggleReferencedProject = (ref: ProjectReference | ReferencedProject, select: boolean) => {
+    const rest = referencedProjects.filter((p) => p.id !== ref.id);
+    setProjectSelection({ key: intentKey, projects: select ? [...rest, ref] : rest });
+    // A project that lives only on another machine is readable through
+    // cross-remote access alone, so picking it grants that machine — as its
+    // own chip, which the user can remove. Removing the project leaves the
+    // grant: it may predate the pick, and the agent may still be reading.
+    if (select && "access" in ref && ref.access === "needs_grant") {
+      remoteGrants.toggle(
+        { id: ref.machine_id, name: ref.machine, access: ref.machine_access, online: ref.machine_online },
+        true,
+      );
+    }
+  };
 
   // On unmount (tab/workspace switch) nothing is on screen any more. Reported
   // through a ref so this fires ONLY on unmount, not on every id change.
@@ -1132,6 +1156,8 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     // may be empty: "schedule / record what we just did" is the whole request.
     const intent = activeIntent;
     const pickedTasks = selectedTasks;
+    const pickedProjects = referencedProjects;
+    const grantedAtSend = remoteGrants.selectedIds ?? [];
     const intentFromHistory = intent !== null && !!session;
     // A quoted branch answer can be sent on its own: "here's what the other
     // agent said" needs no comment.
@@ -1146,6 +1172,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     if (trimmedRaw) inputHistory.push(trimmedRaw);
     if (intent) setArmedIntent(null);
     if (pickedTasks.length > 0) setTaskSelection(null);
+    if (pickedProjects.length > 0) setProjectSelection(null);
     const quoteKeys = new Set(displayedSendBackQuotes.map((q) => q.key));
     const capturedQuotes = displayedSendBackQuotes;
     const quotesStorageKey = sendBackQuoteStore.storageKey;
@@ -1153,6 +1180,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     const restoreIntent = () => {
       if (intent) setArmedIntent({ key: intentKey, kind: intent });
       if (pickedTasks.length > 0) setTaskSelection({ key: intentKey, tasks: pickedTasks });
+      if (pickedProjects.length > 0) setProjectSelection({ key: intentKey, projects: pickedProjects });
       // Back into the workspace slot they came from, even if another
       // workspace is on screen now; their session binding does the rest.
       if (capturedQuotes.length > 0) {
@@ -1385,6 +1413,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     if (intent === "schedule") content = appendScheduleIntent(content);
     if (intent === "task") content = appendTaskIntent(content);
     content = appendSelectedTasks(content, pickedTasks);
+    content = appendProjectReferences(content, pickedProjects, grantedAtSend);
 
     if (!session) {
       // An identity prepared for an upload is activated with the instruction;
@@ -1965,6 +1994,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
                 />
               )}
               <SelectedTaskChips tasks={selectedTasks} onRemove={(task) => toggleSelectedTask(task, false)} />
+              <ReferencedProjectChips projects={referencedProjects} onRemove={(p) => toggleReferencedProject(p, false)} />
             </div>
             {/* Translate badge row — only when enabled */}
             {translateEnabled && (
@@ -2031,6 +2061,14 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
                     projectId={projectId}
                     selected={selectedTasks}
                     onToggle={toggleSelectedTask}
+                  />
+                  <ReferenceProjectMenuItem
+                    projectId={projectId}
+                    sessionId={session?.id ?? null}
+                    selected={referencedProjects}
+                    onToggle={toggleReferencedProject}
+                    grantedServerIds={remoteGrants.selectedIds ?? EMPTY_IDS}
+                    crossRemoteEnabled={remoteGrantsEnabled}
                   />
                   <PromptInputActionMenuItem
                     onSelect={() => {

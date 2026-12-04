@@ -10,6 +10,7 @@ import { getCrossRemoteSecret, signCrossRemoteToken } from "../utils/cross-remot
 import {
   CANONICAL_PROPOSE_SCHEDULE_TOOL,
   GET_TASK_TOOL,
+  LIST_PROJECTS_TOOL,
   LIST_TASKS_TOOL,
   PROPOSE_SCHEDULE_TOOL,
   PROPOSE_TASK_TOOL,
@@ -94,6 +95,7 @@ describe("session tools MCP endpoint", () => {
     const tools = res.json().result.tools as Array<{ name: string; description: string }>;
     expect(tools.map((t) => t.name)).toEqual([
       PROPOSE_SCHEDULE_TOOL, PROPOSE_TASK_TOOL, LIST_TASKS_TOOL, GET_TASK_TOOL, PROPOSE_TASK_UPDATE_TOOL,
+      LIST_PROJECTS_TOOL,
     ]);
     // The description is the only place the agent learns it must not claim the
     // schedule was created — a regression there is silent otherwise.

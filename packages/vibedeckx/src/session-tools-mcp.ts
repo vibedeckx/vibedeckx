@@ -41,6 +41,10 @@ export const CANONICAL_LIST_TASKS_TOOL = `mcp__${SESSION_TOOLS_MCP_SERVER_NAME}_
 export const CANONICAL_GET_TASK_TOOL = `mcp__${SESSION_TOOLS_MCP_SERVER_NAME}__${GET_TASK_TOOL}`;
 export const CANONICAL_PROPOSE_TASK_UPDATE_TOOL = `mcp__${SESSION_TOOLS_MCP_SERVER_NAME}__${PROPOSE_TASK_UPDATE_TOOL}`;
 
+/** Lookup of the user's other projects: where each lives, as seen from this session. */
+export const LIST_PROJECTS_TOOL = "list_projects";
+export const CANONICAL_LIST_PROJECTS_TOOL = `mcp__${SESSION_TOOLS_MCP_SERVER_NAME}__${LIST_PROJECTS_TOOL}`;
+
 /** The two tools that need no task data — all a worker's fallback endpoint serves. */
 export const SESSION_TOOLS_PROPOSAL_NAMES = [CANONICAL_PROPOSE_SCHEDULE_TOOL, CANONICAL_PROPOSE_TASK_TOOL] as const;
 
@@ -50,6 +54,7 @@ export const SESSION_TOOLS_CANONICAL_NAMES = [
   CANONICAL_LIST_TASKS_TOOL,
   CANONICAL_GET_TASK_TOOL,
   CANONICAL_PROPOSE_TASK_UPDATE_TOOL,
+  CANONICAL_LIST_PROJECTS_TOOL,
 ] as const;
 
 export interface SessionToolsMcpConfig {
@@ -123,6 +128,16 @@ const TASK_DATA_HINT =
   + " When you mention an existing task to the user, link it as [title](#ref:task:<id>) so they can open it.";
 
 /**
+ * A project named in prose ("do it the way foo does") is otherwise a directory
+ * hunt: the agent guesses a path or greps the home directory. The lookup is
+ * cheap and exact, so it is asked for by name here.
+ */
+const PROJECT_LOOKUP_HINT =
+  `Other projects: when the user refers to another of their projects by name without giving its path, call \`${CANONICAL_LIST_PROJECTS_TOOL}\``
+  + " to find where it lives instead of guessing a path or searching the filesystem. A <vprojects> block on a user"
+  + " message already gives the location of the projects it names; no lookup is needed for those.";
+
+/**
  * Server-level `instructions` returned from MCP `initialize`. Claude Code folds
  * these into the system prompt, so they are read even when the model never
  * considers the tool list — which is the actual failure mode: "set up a nightly
@@ -138,6 +153,7 @@ export function sessionToolsInstructions(proposalsOnly = false): string {
     "",
     proposalsOnly ? TASK_ROUTING_HINT : TASK_ROUTING_HINT + TASK_DATA_HINT,
     "",
+    ...(proposalsOnly ? [] : [PROJECT_LOOKUP_HINT, ""]),
     ARTIFACT_PATH_HINT,
   ].join("\n");
 }
@@ -156,6 +172,7 @@ export function sessionToolsSystemPromptHint(proposalsOnly = false): string {
     "is the only way to schedule work here — do not hand-roll a crontab entry, systemd timer, or",
     "setInterval loop for it. Writing scheduling into the user's own project is still normal coding.",
     proposalsOnly ? TASK_ROUTING_HINT : TASK_ROUTING_HINT + TASK_DATA_HINT,
+    ...(proposalsOnly ? [] : [PROJECT_LOOKUP_HINT]),
     ARTIFACT_PATH_HINT,
   ].join(" ");
 }
@@ -386,6 +403,36 @@ export const GET_TASK_INPUT_SCHEMA = {
     task_id: { type: "string", description: "Task id, from list_tasks or a <vtasks-created> note." },
   },
   required: ["task_id"],
+  additionalProperties: false,
+} as const;
+
+export const LIST_PROJECTS_DESCRIPTION = [
+  "Look up the user's other projects: for each, its name and where it lives. Call it when the user",
+  "refers to another project by name (\"do it the way foo does\", \"check how bar handles auth\")",
+  "and you don't have its path. Never guess a path or search the filesystem for a project.",
+  "",
+  "Each project reports `access`:",
+  "- `local`: on the machine you are running on. `path` is an ordinary directory; read it with your",
+  "  own file tools.",
+  "- `cross_remote`: on another machine this session is granted. Read `path` there with the",
+  "  cross-remote MCP tools, addressing the machine by `machine_id`.",
+  "- `needs_grant`: on another machine this session is not granted. You cannot read it; tell the",
+  "  user to grant that machine from the composer's + menu (Remote access), or to pick the project",
+  "  there under Reference project.",
+  "- `unavailable`: only on another machine that this session cannot be given access to (its",
+  "  cross-remote access is off, or this server has no remote access). You cannot read it and the",
+  "  user cannot grant it from here; say so.",
+  "",
+  "When several projects match what the user said, ask which one they mean. Another project is",
+  "reference material: read it, and do not modify it unless the user asks. The project this",
+  "session belongs to is not listed.",
+].join("\n");
+
+export const LIST_PROJECTS_INPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    query: { type: "string", description: "Optional case-insensitive text to match in project names. Omit to list every project." },
+  },
   additionalProperties: false,
 } as const;
 

@@ -1,0 +1,37 @@
+---
+title: Reference another project
+description: Point an agent at another of your projects without looking up its directory.
+---
+
+Agents often need to look at a second project: to follow how it solved the same problem, to match its conventions, or to check an interface it exposes. Instead of finding that project's directory and typing it into the message, you can pick the project, or simply name it.
+
+## Pick a project
+
+In the session's message box, open the **+** menu and choose **Reference project**. It lists your other projects with the directory each one lives in. Pick one or more; each appears as a chip above the message box. Click a chip to remove it.
+
+When you send the message, the agent is told where each picked project is. The chips apply to that one message and are cleared after it is sent; the message shows which projects it was sent with.
+
+The agent treats a referenced project as reference material. It reads it, and makes changes only in the current workspace unless you ask it to change the other project.
+
+## Name a project
+
+You can also just write the project's name, for example "handle retries the way *billing-api* does". The agent looks the project up among your projects and finds its directory itself. If several projects match the name, it asks which one you mean.
+
+Looking a project up by name needs the server's public URL to be configured (`VIBEDECKX_PUBLIC_URL`), because the agent asks the server from the machine it runs on. Without it, pick the project from the menu instead; that works either way.
+
+## Projects on another machine
+
+A project can be linked to several machines. What the agent gets depends on where the session runs:
+
+- **The project is also on the session's machine.** The agent gets that directory and reads it directly. Nothing else is needed.
+- **The project is only on another machine.** The agent can read it only through [remote access](/remote-access). Picking the project in the menu grants that machine to the session for you, and the machine's chip appears next to the project's. Remove the machine chip if you do not want that.
+
+A grant covers the whole machine up to its access level, not just the one project.
+
+<Callout>
+  A project that is only on a machine whose cross-remote access is **Off** cannot be picked. Raise that machine's level in **Remote Servers** first.
+</Callout>
+
+If you only name such a project in your message, the agent does not get access on its own. It tells you which machine to grant.
+
+Granting machines to a session is available on servers that run with sign-in (`--auth`) and a public URL. On other servers, a project that is only on another machine cannot be read from the session, and the menu shows it as unavailable.

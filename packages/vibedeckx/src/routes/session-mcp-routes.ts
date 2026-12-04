@@ -10,6 +10,9 @@ import {
   GET_TASK_DESCRIPTION,
   GET_TASK_INPUT_SCHEMA,
   GET_TASK_TOOL,
+  LIST_PROJECTS_DESCRIPTION,
+  LIST_PROJECTS_INPUT_SCHEMA,
+  LIST_PROJECTS_TOOL,
   LIST_TASKS_DESCRIPTION,
   LIST_TASKS_INPUT_SCHEMA,
   LIST_TASKS_TOOL,
@@ -32,10 +35,14 @@ import {
   sessionToolsInstructions,
 } from "../session-tools-mcp.js";
 import { validateCron } from "../scheduler.js";
+import { listProjectReferences } from "../project-references.js";
+import { resolveUserId } from "../utils/resolve-user-id.js";
+import { crossRemoteMcpEnabled } from "../cross-remote-mcp-config.js";
 import type { Task, TaskStatus } from "../storage/types.js";
 import "../server-types.js";
 
 const LIST_LIMIT = 50;
+const PROJECT_LIST_LIMIT = 100;
 const LIST_DESCRIPTION_PREVIEW = 200;
 const QUERY_MAX = 256;
 
@@ -60,6 +67,7 @@ const TOOLS = [
     description: PROPOSE_TASK_UPDATE_DESCRIPTION,
     inputSchema: PROPOSE_TASK_UPDATE_INPUT_SCHEMA,
   },
+  { name: LIST_PROJECTS_TOOL, description: LIST_PROJECTS_DESCRIPTION, inputSchema: LIST_PROJECTS_INPUT_SCHEMA },
 ];
 
 const textResult = (text: string, isError = false) => ({
@@ -240,6 +248,39 @@ const routes: FastifyPluginAsync = async (fastify) => {
     });
   };
 
+  const listProjects = async (payload: SessionToolsTokenPayload, args: Record<string, unknown>) => {
+    if (args.query !== undefined && typeof args.query !== "string") return textResult("query must be a string", true);
+    const query = typeof args.query === "string" ? args.query.slice(0, QUERY_MAX) : undefined;
+    // Read per call, like the gateway does: a grant made or revoked mid-session
+    // changes what `access` says without restarting the agent.
+    const refs = await listProjectReferences(fastify.storage, {
+      // A solo token carries no user; its projects and machines are the ones
+      // stored under the "local" owner, as the user-facing routes scope them
+      // (resolveUserId). Unscoped, a database that also holds another owner's
+      // rows would list those too.
+      userId: resolveUserId(payload.userId),
+      // Same condition as the composer's grant controls (server.ts
+      // crossRemoteSessionGrants): without it the user has nowhere to grant.
+      grantsSupported: crossRemoteMcpEnabled() && fastify.authEnabled === true,
+      excludeProjectId: payload.projectId,
+      sourceServerId: fastify.remoteSessionMap.get(payload.sessionId)?.remoteServerId,
+      grantedServerIds: await fastify.storage.sessionRemoteGrants.list(payload.sessionId),
+      query,
+    });
+    return jsonResult({
+      projects: refs.slice(0, PROJECT_LIST_LIMIT).map((ref) => ({
+        name: ref.name,
+        path: ref.path,
+        machine: ref.machine,
+        access: ref.access,
+        ...(ref.same_machine ? {} : { machine_id: ref.machine_id, machine_online: ref.machine_online }),
+      })),
+      ...(refs.length > PROJECT_LIST_LIMIT
+        ? { truncated: `${refs.length} projects match; pass a narrower query to see the rest.` }
+        : {}),
+    });
+  };
+
   const proposeTaskUpdate = async (payload: SessionToolsTokenPayload, args: Record<string, unknown>) => {
     const parsed = parseProposeTaskUpdateArgs(args);
     if (!parsed.ok) return textResult(parsed.error, true);
@@ -287,6 +328,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       case LIST_TASKS_TOOL: return listTasks(payload, args);
       case GET_TASK_TOOL: return getTask(payload, args);
       case PROPOSE_TASK_UPDATE_TOOL: return proposeTaskUpdate(payload, args);
+      case LIST_PROJECTS_TOOL: return listProjects(payload, args);
       default: return textResult(`Unknown tool: ${toolName}`, true);
     }
   };

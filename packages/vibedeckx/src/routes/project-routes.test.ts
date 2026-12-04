@@ -60,4 +60,52 @@ describe("project routes refuse hub-local paths", () => {
     expect((await app.inject({ method: "POST", url: "/api/dialog/select-folder" })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/projects/p1/files" })).statusCode).toBe(404);
   });
+
+  it("locates the user's other projects relative to the machine this project's sessions run on", async () => {
+    const here = await storage.remoteServers.create({ name: "here" });
+    const away = await storage.remoteServers.create({ name: "away" });
+    await storage.remoteServers.update(away.id, { cross_remote_access: "read" });
+    await storage.projects.create({ id: "cur", name: "cur", agent_mode: here.id });
+    await storage.projectRemotes.add({ project_id: "cur", remote_server_id: here.id, remote_path: "/src/cur" });
+    await storage.projects.create({ id: "near", name: "near" });
+    await storage.projectRemotes.add({ project_id: "near", remote_server_id: here.id, remote_path: "/src/near" });
+    await storage.projects.create({ id: "far", name: "far" });
+    await storage.projectRemotes.add({ project_id: "far", remote_server_id: away.id, remote_path: "/srv/far" });
+
+    const res = await app.inject({ method: "GET", url: "/api/projects/cur/project-references" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().references).toEqual([
+      expect.objectContaining({ id: "far", path: "/srv/far", machine: "away", same_machine: false, access: "needs_grant" }),
+      expect.objectContaining({ id: "near", path: "/src/near", machine: "here", same_machine: true, access: "local" }),
+    ]);
+
+    // The composer's grant chips ride along as a query parameter.
+    const granted = await app.inject({ method: "GET", url: `/api/projects/cur/project-references?granted=${away.id}` });
+    expect(granted.json().references[0]).toMatchObject({ id: "far", access: "cross_remote" });
+
+    expect((await app.inject({ method: "GET", url: "/api/projects/nope/project-references" })).statusCode).toBe(404);
+
+    // A conversation still running on `away` after the project's default moved
+    // back to `here` is located from `away`: `near` is no longer a local path.
+    await storage.projectRemotes.add({ project_id: "cur", remote_server_id: away.id, remote_path: "/srv/cur" });
+    const sessionId = `remote-${away.id}-cur-abc`;
+    await storage.remoteSessionMappings.upsert(sessionId, "cur", away.id, "abc", null);
+    const fromSession = await app.inject({
+      method: "GET", url: `/api/projects/cur/project-references?sessionId=${encodeURIComponent(sessionId)}`,
+    });
+    expect(fromSession.json().references).toEqual([
+      expect.objectContaining({ id: "far", same_machine: true, access: "local" }),
+      expect.objectContaining({ id: "near", same_machine: false, machine: "here" }),
+    ]);
+
+    // A session of another project says nothing about this one's machine.
+    await storage.projects.create({ id: "elsewhere", name: "elsewhere" });
+    await storage.projectRemotes.add({ project_id: "elsewhere", remote_server_id: away.id, remote_path: "/srv/elsewhere" });
+    const foreign = `remote-${away.id}-elsewhere-abc`;
+    await storage.remoteSessionMappings.upsert(foreign, "elsewhere", away.id, "abc", null);
+    const viaForeign = await app.inject({
+      method: "GET", url: `/api/projects/cur/project-references?sessionId=${encodeURIComponent(foreign)}`,
+    });
+    expect(viaForeign.json().references.find((r: { id: string }) => r.id === "near")).toMatchObject({ access: "local" });
+  });
 });

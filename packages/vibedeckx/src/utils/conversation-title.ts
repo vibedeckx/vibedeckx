@@ -21,6 +21,8 @@ const VSCHEDULE_BLOCK_RE = /<vschedule(?:\s[^>]*)?>[\s\S]*?<\/vschedule>/g;
 const VTASK_BLOCK_RE = /<vtask(?:\s[^>]*)?>[\s\S]*?<\/vtask>/g;
 /** And Select task's block: the picked tasks' content, for the agent (apps/vibedeckx-ui/lib/selected-tasks.ts). */
 const VSELECTED_TASKS_BLOCK_RE = /<vselected-tasks(?:\s[^>]*)?>[\s\S]*?<\/vselected-tasks>/g;
+/** And Reference project's block: where the named projects live (apps/vibedeckx-ui/lib/project-references.ts). */
+const VPROJECTS_BLOCK_RE = /<vprojects(?:\s[^>]*)?>[\s\S]*?<\/vprojects>/g;
 /** Long-paste and attachment markers (apps/vibedeckx-ui/components/agent/vpaste-chip.tsx). */
 const VPASTE_MARKER_RE = /<vpaste path="([^"]+)" size="(\d+)" \/>/g;
 const VFILE_MARKER_RE = /<vfile path="([^"]+)" name="([^"]*)" size="(\d+)" \/>/g;
@@ -92,10 +94,12 @@ export function extractUserText(content: string | ContentPart[]): string {
   // The hub appends a <vremotes> grant block to every user message of a
   // granted session. It is machine-addressed context, not something the user
   // wrote — titles and review briefs must not see it. Same for the Schedule
-  // and Task chips' instruction blocks, Select task's block, and the
+  // and Task chips' instruction blocks, Select task's and Reference project's
+  // blocks, and the
   // <vtasks-created> note.
   return stripRemoteGrantContext(
     text.replace(VSCHEDULE_BLOCK_RE, "").replace(VTASK_BLOCK_RE, "").replace(VSELECTED_TASKS_BLOCK_RE, "")
+      .replace(VPROJECTS_BLOCK_RE, "")
       .replace(VTASKS_CREATED_BLOCK_RE, ""),
   );
 }

@@ -8,6 +8,7 @@ import type { Project } from "../storage/types.js";
 import { requireAuth } from "../server.js";
 import { resolveUserId } from "../utils/resolve-user-id.js";
 import { withResolvedMachineModes } from "../utils/project-machine.js";
+import { listProjectReferences } from "../project-references.js";
 import "../server-types.js";
 
 // A `Project` carries no secrets to strip: the per-project `remote_api_key` it
@@ -37,6 +38,43 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(404).send({ error: "Project not found" });
     }
     return reply.code(200).send({ project: await withResolvedMachineModes(fastify.storage, project) });
+  });
+
+  // The user's other projects as seen from this project's agent sessions:
+  // where each lives relative to the machine those sessions run on. Feeds the
+  // composer's "Reference project" menu (project-references.ts).
+  fastify.get<{
+    Params: { id: string };
+    Querystring: { granted?: string; sessionId?: string };
+  }>("/api/projects/:id/project-references", async (req, reply) => {
+    const authResult = requireAuth(req, reply);
+    if (authResult === null) return;
+    const userId = resolveUserId(authResult);
+    const project = await fastify.storage.projects.getById(req.params.id, userId);
+    if (!project) {
+      return reply.code(404).send({ error: "Project not found" });
+    }
+    // An existing conversation is judged by the machine it actually runs on,
+    // as list_projects does: the project's default machine may have been
+    // switched since it started. The mapping is read scoped to this project,
+    // so a session id from elsewhere resolves nothing. A draft has no session
+    // yet and will start on the project's default machine.
+    const sessionId = req.query.sessionId?.trim();
+    const mapping = sessionId
+      ? await fastify.storage.remoteSessionMappings.getAuthorizedByLocal(sessionId, project.id)
+      : undefined;
+    const { agent_mode } = await withResolvedMachineModes(fastify.storage, project);
+    // The composer's grant chips are a client-held declaration until the next
+    // message asserts them, so they arrive here rather than being read from
+    // the grant table. They only choose between the caller's own machines.
+    const granted = (req.query.granted ?? "").split(",").map((id) => id.trim()).filter(Boolean).slice(0, 100);
+    const references = await listProjectReferences(fastify.storage, {
+      userId,
+      excludeProjectId: project.id,
+      sourceServerId: mapping?.remote_server_id ?? (agent_mode || undefined),
+      grantedServerIds: granted,
+    });
+    return reply.code(200).send({ references });
   });
 
   // Browse directory - for remote access to list directories

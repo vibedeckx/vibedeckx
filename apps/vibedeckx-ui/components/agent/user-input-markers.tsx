@@ -7,6 +7,7 @@ import { VREMOTES_MARKER_RE } from "./vpaste-chip";
 import { VSCHEDULE_MARKER_RE } from "@/lib/schedule-intent";
 import { VTASK_MARKER_RE, VTASKS_CREATED_MARKER_RE } from "@/lib/task-intent";
 import { splitBranchOpinions } from "@/lib/send-back-quote";
+import { VPROJECTS_MARKER_RE } from "@/lib/project-references";
 
 function getMessagePreview(msg: AgentMessage): string {
   if (msg.type !== "user") return "";
@@ -26,7 +27,7 @@ function getMessagePreview(msg: AgentMessage): string {
   const segments = splitBranchOpinions(text);
   const ownText = segments.filter((s) => s.kind === "text").map((s) => s.text).join("\n");
   const firstLine = ownText.replace(VREMOTES_MARKER_RE, "").replace(VSCHEDULE_MARKER_RE, "").replace(VTASK_MARKER_RE, "")
-    .replace(VTASKS_CREATED_MARKER_RE, "")
+    .replace(VTASKS_CREATED_MARKER_RE, "").replace(VPROJECTS_MARKER_RE, "")
     .trim().split("\n")[0] ?? "";
   const truncated =
     firstLine.length > 80 ? firstLine.slice(0, 77) + "..." : firstLine;

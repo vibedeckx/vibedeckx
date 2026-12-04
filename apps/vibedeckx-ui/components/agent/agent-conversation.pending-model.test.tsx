@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { translateText, type WorkflowRun } from "@/lib/api";
 import { SCHEDULE_INTENT_BLOCK } from "@/lib/schedule-intent";
 import { TASK_INTENT_BLOCK } from "@/lib/task-intent";
+import { buildProjectReferencesBlock } from "@/lib/project-references";
 import { buildSelectedTasksBlock } from "@/lib/selected-tasks";
 import { toast } from "sonner";
 import type { EnsuredAgentSession, PreparedConversation } from "@/hooks/use-agent-session";
@@ -134,9 +135,15 @@ vi.mock("@/hooks/use-agent-session", () => ({
 
 // The composer's grant controls: inert here — the selection rides with the
 // message, so there is no separate save for a send to wait on.
+// `selectedIds` and `toggle` are reachable so Reference project's grant
+// handling can be checked.
+const grantsState = vi.hoisted(() => ({
+  selectedIds: undefined as string[] | undefined,
+  toggle: vi.fn(),
+}));
 vi.mock("@/hooks/use-session-remote-grants", () => ({
   useSessionRemoteGrants: () => ({
-    granted: [], selectedIds: undefined, toggle: vi.fn(), adoptInto: vi.fn(),
+    granted: [], selectedIds: grantsState.selectedIds, toggle: grantsState.toggle, adoptInto: vi.fn(),
   }),
 }));
 
@@ -252,6 +259,47 @@ vi.mock("./select-task-menu", () => ({
   ),
   SelectedTaskChips: ({ tasks }: { tasks: Array<{ id: string; title: string }> }) => (
     <div data-testid="selected-task-chips">{tasks.map((t) => t.title).join(",")}</div>
+  ),
+}));
+
+// Reference project: the same kind of submenu, stubbed the same way.
+const referenceProjectFixture = vi.hoisted(() => ({
+  refs: [
+    {
+      id: "p-near", name: "near", path: "/src/near", machine: "here", machine_id: "m-here", same_machine: true,
+      access: "local", machine_access: "off", machine_online: true,
+    },
+    {
+      id: "p-far", name: "far", path: "/srv/far", machine: "mac-mini", machine_id: "m-mac", same_machine: false,
+      access: "needs_grant", machine_access: "read", machine_online: true,
+    },
+  ],
+}));
+vi.mock("./reference-project-menu", () => ({
+  ReferenceProjectMenuItem: ({ selected, onToggle }: {
+    selected: Array<{ id: string }>;
+    onToggle: (ref: unknown, select: boolean) => void;
+  }) => (
+    <>
+      {referenceProjectFixture.refs.map((ref) => {
+        const on = selected.some((s) => s.id === ref.id);
+        return (
+          <button key={ref.id} type="button" data-testid={`reference-project-${ref.id}`} onClick={() => onToggle(ref, !on)}>
+            {on ? "selected" : "select"}
+          </button>
+        );
+      })}
+    </>
+  ),
+  ReferencedProjectChips: ({ projects, onRemove }: {
+    projects: Array<{ id: string; name: string }>;
+    onRemove: (project: unknown) => void;
+  }) => (
+    <div data-testid="referenced-project-chips">
+      {projects.map((p) => (
+        <button key={p.id} type="button" data-testid={`remove-project-${p.id}`} onClick={() => onRemove(p)}>{p.name}</button>
+      ))}
+    </div>
   ),
 }));
 
@@ -709,6 +757,72 @@ describe("AgentConversation pendingModel", () => {
           await promptState.submit!({ text: "x", files: [] });
         });
         expect(sendMessage.mock.calls[0]?.[0]).toBe(`x\n\n${TASK_INTENT_BLOCK}`);
+      });
+    });
+
+    describe("Reference project", () => {
+      const click = (container: HTMLElement, testId: string) =>
+        act(async () => { container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!.click(); });
+      const chips = (container: HTMLElement) =>
+        container.querySelector('[data-testid="referenced-project-chips"]')!.textContent;
+      const [near, far] = referenceProjectFixture.refs as never[];
+
+      beforeEach(() => {
+        hookState.session = { id: "s1" };
+        hookState.status = "stopped";
+        hookState.messages = [{ type: "user" }];
+        grantsState.selectedIds = undefined;
+        grantsState.toggle.mockClear();
+      });
+      afterEach(() => { grantsState.selectedIds = undefined; });
+
+      it("appends a same-machine project's block without touching remote access, and clears it after sending", async () => {
+        await render("pA", "featA");
+        await click(container, "reference-project-p-near");
+        expect(chips(container)).toBe("near");
+        expect(grantsState.toggle).not.toHaveBeenCalled();
+
+        await act(async () => {
+          await promptState.submit!({ text: "do it like near does", files: [] });
+        });
+
+        expect(sendMessage.mock.calls[0]?.[0]).toBe(`do it like near does\n\n${buildProjectReferencesBlock([near], [])}`);
+        expect(chips(container)).toBe("");
+      });
+
+      it("grants the machine when the project lives only on another one, and keeps the grant when the project is removed", async () => {
+        await render("pA", "featA");
+        await click(container, "reference-project-p-far");
+        expect(grantsState.toggle).toHaveBeenCalledTimes(1);
+        expect(grantsState.toggle).toHaveBeenCalledWith({ id: "m-mac", name: "mac-mini", access: "read", online: true }, true);
+
+        await click(container, "remove-project-p-far");
+        expect(chips(container)).toBe("");
+        expect(grantsState.toggle).toHaveBeenCalledTimes(1);
+      });
+
+      it("describes the project by the grants on screen when the message goes out", async () => {
+        grantsState.selectedIds = ["m-mac"];
+        await render("pA", "featA");
+        await click(container, "reference-project-p-far");
+        await act(async () => {
+          await promptState.submit!({ text: "x", files: [] });
+        });
+        const sent = sendMessage.mock.calls[0]?.[0] as string;
+        expect(sent).toBe(`x\n\n${buildProjectReferencesBlock([far], ["m-mac"])}`);
+        expect(sent).toContain('access="cross_remote"');
+      });
+
+      it("puts the picked projects back when delivery fails", async () => {
+        sendMessage.mockResolvedValueOnce(false);
+        await render("pA", "featA");
+        await click(container, "reference-project-p-near");
+
+        await act(async () => {
+          await promptState.submit!({ text: "x", files: [] }).catch(() => {});
+        });
+
+        expect(chips(container)).toBe("near");
       });
     });
 

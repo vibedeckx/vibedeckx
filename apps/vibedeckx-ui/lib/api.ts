@@ -1863,6 +1863,22 @@ export function cancelPreparedAgentSession(sessionId: string, reason: "cancelled
 
 // ============ Cross-remote session grants ============
 
+/** Mirror of packages/vibedeckx/src/project-references.ts. */
+export type ProjectReferenceAccess = "local" | "cross_remote" | "needs_grant" | "unavailable";
+
+/** Another of the user's projects, located relative to the machine this project's sessions run on. */
+export interface ProjectReference {
+  id: string;
+  name: string;
+  path: string;
+  machine: string;
+  machine_id: string;
+  same_machine: boolean;
+  access: ProjectReferenceAccess;
+  machine_access: CrossRemoteAccess;
+  machine_online: boolean;
+}
+
 export interface SessionRemoteGrant {
   id: string;
   name: string;
@@ -3738,6 +3754,24 @@ export const api = {
       throw new Error(error.error);
     }
     return res.json();
+  },
+
+  /** The user's other projects as an agent session of `projectId` would reach them. */
+  async getProjectReferences(
+    projectId: string,
+    opts: { grantedServerIds?: string[]; sessionId?: string | null } = {},
+  ): Promise<ProjectReference[]> {
+    const params = new URLSearchParams();
+    if (opts.grantedServerIds?.length) params.set("granted", opts.grantedServerIds.join(","));
+    // An existing conversation is located by the machine it runs on, not the project's current default.
+    if (opts.sessionId) params.set("sessionId", opts.sessionId);
+    const query = params.size > 0 ? `?${params}` : "";
+    const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/project-references${query}`);
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.error ?? "Failed to load projects");
+    }
+    return (await res.json()).references;
   },
 
   // Project Remotes API

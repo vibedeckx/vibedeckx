@@ -49,6 +49,8 @@ import { takeScheduleMarker } from "@/lib/schedule-intent";
 import { stripTasksCreatedNote, takeTaskMarker } from "@/lib/task-intent";
 import { takeSelectedTasksMarker, type SelectedTaskRef } from "@/lib/selected-tasks";
 import { SelectedTasksMeta } from "./task-ref-link";
+import { takeProjectReferencesMarker, type ReferencedProjectRef } from "@/lib/project-references";
+import { ReferencedProjectsMeta } from "./reference-project-menu";
 import { BranchOpinionCard } from "./branch-opinion-card";
 import { splitBranchOpinions } from "@/lib/send-back-quote";
 import { Fragment, useEffect, useMemo, useState } from "react";
@@ -155,21 +157,23 @@ function renderBody(message: AgentMessage, messageIndex: number, streaming: bool
 }
 
 /**
- * Take the `<vremotes>`, `<vschedule>` and `<vtask>` blocks out of user text
+ * Take the `<vremotes>`, `<vschedule>`, `<vtask>`, `<vselected-tasks>` and `<vprojects>` blocks out of user text
  * for the header, and drop the hidden `<vtasks-created>` note.
  */
 function takeHeaderBlocks(text: string): {
   text: string; remoteNames: string | null; scheduled: boolean; tasked: boolean; hadNote: boolean;
   selectedTasks: SelectedTaskRef[] | null;
+  referencedProjects: ReferencedProjectRef[] | null;
 } {
   const note = stripTasksCreatedNote(text);
   const remotes = takeRemotesMarker(note.text);
   const schedule = takeScheduleMarker(remotes.text);
   const task = takeTaskMarker(schedule.text);
   const selected = takeSelectedTasksMarker(task.text);
+  const projects = takeProjectReferencesMarker(selected.text);
   return {
-    text: selected.text, remoteNames: remotes.names, scheduled: schedule.found, tasked: task.found, hadNote: note.found,
-    selectedTasks: selected.refs,
+    text: projects.text, remoteNames: remotes.names, scheduled: schedule.found, tasked: task.found, hadNote: note.found,
+    selectedTasks: selected.refs, referencedProjects: projects.refs,
   };
 }
 
@@ -259,6 +263,7 @@ function UserMessage({
   let scheduled = false;
   let tasked = false;
   let selectedTasks: SelectedTaskRef[] | null = null;
+  let referencedProjects: ReferencedProjectRef[] | null = null;
   let body: string | ContentPart[];
   if (typeof content === "string") {
     const taken = takeHeaderBlocks(content);
@@ -266,6 +271,7 @@ function UserMessage({
     scheduled = taken.scheduled;
     tasked = taken.tasked;
     selectedTasks = taken.selectedTasks;
+    referencedProjects = taken.referencedProjects;
     body = taken.text;
   } else {
     body = [];
@@ -279,9 +285,10 @@ function UserMessage({
       if (taken.scheduled) scheduled = true;
       if (taken.tasked) tasked = true;
       if (taken.selectedTasks) selectedTasks = [...(selectedTasks ?? []), ...taken.selectedTasks];
+      if (taken.referencedProjects) referencedProjects = [...(referencedProjects ?? []), ...taken.referencedProjects];
       // A part that was only a block leaves nothing to render.
       const hadBlock = taken.remoteNames !== null || taken.scheduled || taken.tasked || taken.hadNote
-        || taken.selectedTasks !== null;
+        || taken.selectedTasks !== null || taken.referencedProjects !== null;
       if (!hadBlock || taken.text.length > 0) body.push({ ...part, text: taken.text });
     }
   }
@@ -311,6 +318,12 @@ function UserMessage({
             <>
               <span className="shrink-0 text-muted-foreground/60" aria-hidden>·</span>
               <SelectedTasksMeta refs={selectedTasks} />
+            </>
+          )}
+          {referencedProjects && referencedProjects.length > 0 && (
+            <>
+              <span className="shrink-0 text-muted-foreground/60" aria-hidden>·</span>
+              <ReferencedProjectsMeta refs={referencedProjects} />
             </>
           )}
           {remoteNames && (

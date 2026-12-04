@@ -273,6 +273,7 @@ describe("ClaudeCodeProvider background-task lifecycle parsing", () => {
       "mcp__vibedeckx__list_tasks",
       "mcp__vibedeckx__get_task",
       "mcp__vibedeckx__propose_task_update",
+      "mcp__vibedeckx__list_projects",
     ]);
     const hint = config.args[config.args.indexOf("--append-system-prompt") + 1];
     expect(hint).toContain("mcp__vibedeckx__propose_task_update");

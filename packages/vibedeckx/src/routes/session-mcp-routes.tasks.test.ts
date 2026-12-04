@@ -9,6 +9,7 @@ import { getSessionToolsSecret, signSessionToolsToken } from "../utils/session-t
 import { getCrossRemoteSecret, signCrossRemoteToken } from "../utils/cross-remote-token.js";
 import {
   GET_TASK_TOOL,
+  LIST_PROJECTS_TOOL,
   LIST_TASKS_TOOL,
   PROPOSE_SCHEDULE_TOOL,
   PROPOSE_TASK_TOOL,
@@ -47,13 +48,14 @@ describe("session MCP endpoint: project tasks", () => {
       userId: opts.userId === undefined ? "user-1" : opts.userId,
     }, Date.now());
 
-  const build = async (opts: { worker?: boolean } = {}) => {
+  const build = async (opts: { worker?: boolean; authEnabled?: boolean } = {}) => {
     await app?.close();
     app = Fastify();
     app.decorate("storage", storage);
     app.decorate("agentSessionManager", { getSessionProcessAlive: () => alive } as never);
     app.decorate("remoteSessionMap", remoteSessions as never);
     app.decorate("isReverseConnectWorker", opts.worker === true);
+    app.decorate("authEnabled", opts.authEnabled !== false);
     await app.register(sessionMcpRoutes);
     await app.ready();
   };
@@ -120,6 +122,82 @@ describe("session MCP endpoint: project tasks", () => {
       const init = (await rpc(tokenFor(), { jsonrpc: "2.0", id: 1, method: "initialize" })).json().result;
       expect(init.instructions).toContain("mcp__vibedeckx__list_tasks");
       expect(init.instructions).toContain("mcp__vibedeckx__propose_task_update");
+    });
+  });
+
+  describe("list_projects", () => {
+    let here: string;
+    let away: string;
+    let publicUrl: string | undefined;
+    const session = () => `remote-${here}-project-1-abc`;
+
+    beforeEach(async () => {
+      here = (await storage.remoteServers.create({ name: "here" }, "user-1")).id;
+      away = (await storage.remoteServers.create({ name: "away" }, "user-1")).id;
+      await storage.remoteServers.update(away, { cross_remote_access: "read" }, "user-1");
+      await storage.projectRemotes.add({ project_id: "project-1", remote_server_id: here, remote_path: "/src/mine" });
+      await storage.projectRemotes.add({ project_id: "project-2", remote_server_id: here, remote_path: "/src/other" });
+      await storage.projects.create({ id: "project-3", name: "Faraway" }, "user-1");
+      await storage.projectRemotes.add({ project_id: "project-3", remote_server_id: away, remote_path: "/srv/faraway" });
+      await storage.projects.create({ id: "project-x", name: "Theirs" }, "user-2");
+      remoteSessions.set(session(), { remoteServerId: here, remoteSessionId: "abc" });
+      // Session grants exist only on an --auth hub with a public URL.
+      publicUrl = process.env.VIBEDECKX_PUBLIC_URL;
+      process.env.VIBEDECKX_PUBLIC_URL = "https://hub.example";
+    });
+    afterEach(() => {
+      if (publicUrl === undefined) delete process.env.VIBEDECKX_PUBLIC_URL;
+      else process.env.VIBEDECKX_PUBLIC_URL = publicUrl;
+    });
+
+    it("calls another machine's project unavailable where the user has nowhere to grant it", async () => {
+      const token = tokenFor({ sessionId: session() });
+      const far = async () =>
+        JSON.parse((await call(token, LIST_PROJECTS_TOOL, { query: "far" })).text).projects[0].access;
+      // Solo hub with a public URL: the composer offers no Remote access.
+      await build({ authEnabled: false });
+      expect(await far()).toBe("unavailable");
+      // --auth hub without a public URL: no gateway either.
+      delete process.env.VIBEDECKX_PUBLIC_URL;
+      await build();
+      expect(await far()).toBe("unavailable");
+    });
+
+    it("scopes a solo session to the local owner's projects and machines", async () => {
+      await storage.projects.create({ id: "solo-cur", name: "Solo current" });
+      await storage.projects.create({ id: "solo-other", name: "Solo other" });
+      const box = (await storage.remoteServers.create({ name: "box" })).id;
+      await storage.projectRemotes.add({ project_id: "solo-other", remote_server_id: box, remote_path: "/src/solo-other" });
+      const soloSession = `remote-${box}-solo-cur-abc`;
+      remoteSessions.set(soloSession, { remoteServerId: box, remoteSessionId: "abc" });
+
+      const token = tokenFor({ sessionId: soloSession, projectId: "solo-cur", userId: null });
+      // user-1's projects (Mine, Other, Faraway) and machines stay out of it.
+      expect(JSON.parse((await call(token, LIST_PROJECTS_TOOL)).text).projects).toEqual([
+        { name: "Solo other", path: "/src/solo-other", machine: "box", access: "local" },
+      ]);
+    });
+
+    it("lists the user's other projects relative to the session's machine", async () => {
+      const { text, isError } = await call(tokenFor({ sessionId: session() }), LIST_PROJECTS_TOOL);
+      expect(isError).toBe(false);
+      expect(JSON.parse(text).projects).toEqual([
+        { name: "Faraway", path: "/srv/faraway", machine: "away", access: "needs_grant", machine_id: away, machine_online: false },
+        { name: "Other", path: "/src/other", machine: "here", access: "local" },
+      ]);
+    });
+
+    it("reads the session's grants on every call", async () => {
+      const token = tokenFor({ sessionId: session() });
+      await storage.sessionRemoteGrants.replace(session(), "user-1", [away]);
+      expect(JSON.parse((await call(token, LIST_PROJECTS_TOOL, { query: "far" })).text).projects)
+        .toEqual([expect.objectContaining({ name: "Faraway", access: "cross_remote" })]);
+      await storage.sessionRemoteGrants.replace(session(), "user-1", []);
+      expect(JSON.parse((await call(token, LIST_PROJECTS_TOOL, { query: "far" })).text).projects[0].access).toBe("needs_grant");
+    });
+
+    it("rejects a malformed query", async () => {
+      expect((await call(tokenFor({ sessionId: session() }), LIST_PROJECTS_TOOL, { query: 3 })).isError).toBe(true);
     });
   });
 
