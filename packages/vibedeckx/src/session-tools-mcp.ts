@@ -418,7 +418,7 @@ export const LIST_PROJECTS_DESCRIPTION = [
   "  cross-remote MCP tools, addressing the machine by `machine_id`.",
   "- `needs_grant`: on another machine this session is not granted. You cannot read it; tell the",
   "  user to grant that machine from the composer's + menu (Remote access), or to pick the project",
-  "  there under Reference project.",
+  "  there under Project.",
   "- `unavailable`: only on another machine that this session cannot be given access to (its",
   "  cross-remote access is off, or this server has no remote access). You cannot read it and the",
   "  user cannot grant it from here; say so.",

@@ -22,7 +22,7 @@ function blockedReason(ref: ProjectReference, crossRemoteEnabled: boolean): stri
 }
 
 /**
- * "Reference project": the composer's entry for pointing the next message at
+ * "Project" (Reference project): the composer's entry for pointing the next message at
  * another of the user's projects, so its directory never has to be looked up
  * and typed. Same submenu shape as Select task; picks toggle and keep the menu
  * open. The picked projects ride along as a `<vprojects>` block
@@ -74,14 +74,16 @@ export function ReferenceProjectMenuItem({
     <DropdownMenuSub onOpenChange={(open) => { if (open) { setQuery(""); load(); } }}>
       <DropdownMenuSubTrigger disabled={disabled || !projectId}>
         <FolderGit2 className="mr-2 size-4" />
-        Reference project
+        {/* Short on purpose: with the count badge it must stay narrower than the
+            menu's widest row, or picking a project would resize the menu. */}
+        Project
         {selected.length > 0 && (
           <span className="ml-auto rounded-full bg-sky-500/15 px-1.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
             {selected.length}
           </span>
         )}
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="w-[360px] p-1">
+      <DropdownMenuSubContent className="w-[280px] p-1">
         <div className="px-2 pt-1.5 pb-2">
           <div className="text-sm font-medium">Reference project</div>
           <div className="text-xs text-muted-foreground">Tell the agent where another project lives</div>
