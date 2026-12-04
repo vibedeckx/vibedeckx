@@ -18,8 +18,14 @@ describe("parseTtsConfig", () => {
     expect(config.credentials.azure).toEqual({ apiKey: "k" });
   });
 
-  it("keeps a valid voice", () => {
-    expect(parseTtsConfig(JSON.stringify({ voice: "en-US-AvaNeural" })).voice).toBe("en-US-AvaNeural");
+  it("keeps a catalog voice", () => {
+    expect(parseTtsConfig(JSON.stringify({ voice: "en-US-Andrew:DragonHDOmniLatestNeural" })).voice).toBe(
+      "en-US-Andrew:DragonHDOmniLatestNeural",
+    );
+  });
+
+  it("resets a well-formed voice outside the catalog to the default", () => {
+    expect(parseTtsConfig(JSON.stringify({ voice: "en-US-AvaNeural" })).voice).toBe(defaultTtsConfig().voice);
   });
 });
 

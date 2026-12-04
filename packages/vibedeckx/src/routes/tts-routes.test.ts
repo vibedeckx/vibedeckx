@@ -15,6 +15,7 @@ vi.mock("@clerk/fastify", () => ({
 import ttsRoutes from "./tts-routes.js";
 import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
+import { AZURE_VOICES } from "../tts/azure-voices.js";
 
 const AUDIO = new Uint8Array([0x49, 0x44, 0x33, 1, 2, 3]);
 
@@ -91,8 +92,11 @@ describe("tts routes", () => {
       expect(badVoice.statusCode).toBe(400);
       const badRate = await app.inject({ method: "PUT", url: "/api/settings/tts", payload: { rate: 3 } });
       expect(badRate.statusCode).toBe(400);
-      const ok = await app.inject({ method: "PUT", url: "/api/settings/tts", payload: { voice: "en-US-AvaNeural", rate: 1.25 } });
-      expect(ok.json()).toMatchObject({ voice: "en-US-AvaNeural", rate: 1.25 });
+      const offCatalog = await app.inject({ method: "PUT", url: "/api/settings/tts", payload: { voice: "en-US-AvaNeural" } });
+      expect(offCatalog.statusCode).toBe(400);
+      const voice = "en-US-Andrew:DragonHDOmniLatestNeural";
+      const ok = await app.inject({ method: "PUT", url: "/api/settings/tts", payload: { voice, rate: 1.25 } });
+      expect(ok.json()).toMatchObject({ voice, rate: 1.25 });
     });
 
     it("401s without a user", async () => {
@@ -233,30 +237,12 @@ describe("tts routes", () => {
       expect(res.statusCode).toBe(409);
     });
 
-    it("answers 504 when the voice list times out", async () => {
+    it("lists the fixed catalog without calling Azure", async () => {
       await configure();
-      fetchMock.mockRejectedValueOnce(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
       const res = await app.inject({ method: "GET", url: "/api/tts/voices" });
-      expect(res.statusCode).toBe(504);
-    });
-
-    it("lists and caches per credentials", async () => {
-      await configure();
-      fetchMock.mockImplementation(
-        async () =>
-          new Response(JSON.stringify([{ ShortName: "en-US-AvaMultilingualNeural", Locale: "en-US", VoiceType: "Neural" }]), {
-            status: 200,
-          }),
-      );
-      const a = await app.inject({ method: "GET", url: "/api/tts/voices" });
-      const b = await app.inject({ method: "GET", url: "/api/tts/voices" });
-      expect(a.json().voices[0].id).toBe("en-US-AvaMultilingualNeural");
-      expect(b.json()).toEqual(a.json());
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-
-      await app.inject({ method: "PUT", url: "/api/settings/tts", payload: { credentials: { azure: { apiKey: "another-key-9999" } } } });
-      await app.inject({ method: "GET", url: "/api/tts/voices" });
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(res.statusCode).toBe(200);
+      expect(res.json().voices.map((v: { id: string }) => v.id)).toEqual(AZURE_VOICES.map((v) => v.id));
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 });

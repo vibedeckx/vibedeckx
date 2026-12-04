@@ -211,7 +211,7 @@ export function TtsSettings() {
         hint={
           voicesError ??
           (savedConfigured
-            ? "Every listed voice speaks multiple languages and switches on its own. HD Omni sounds best; Multilingual costs less and works in every region. Not listed? Type the full voice ID in the search box."
+            ? "Every voice speaks multiple languages and switches on its own. HD voices are only available in some Azure regions."
             : "Save your credentials to load the voice list.")
         }
       >
@@ -293,20 +293,13 @@ function VoicePicker({
   const [search, setSearch] = useState("");
   const selected = useMemo(() => voices?.find((v) => v.id === value), [voices, value]);
   const groups = useMemo(() => {
-    // The provider's list may not include every usable voice (and the saved
-    // one may be missing from it) — keep the current value selectable.
-    const list = voices ?? [];
-    const items = list.some((v) => v.id === value) || !value ? list : [{ id: value, label: value, group: "Current" }, ...list];
     const byGroup = new Map<string, TtsVoice[]>();
-    for (const v of items) {
+    for (const v of voices ?? []) {
       const heading = v.group ?? (v.multilingual ? "Multilingual" : "All voices");
       byGroup.set(heading, [...(byGroup.get(heading) ?? []), v]);
     }
     return [...byGroup].map(([heading, groupItems]) => ({ heading, items: groupItems }));
-  }, [voices, value]);
-  // Any voice ID can be typed in (validated by the server on save).
-  const typedId = search.trim();
-  const offerTyped = typedId.length > 0 && !(voices ?? []).some((v) => v.id === typedId) && typedId !== value;
+  }, [voices]);
   const pick = (id: string) => {
     onChange(id);
     setOpen(false);
@@ -334,22 +327,13 @@ function VoicePicker({
       <PopoverContent className="p-0 w-[var(--radix-popover-trigger-width)]" align="start">
         <Command>
           <CommandInput
-            placeholder="Search voices, or type a voice ID…"
+            placeholder="Search voices…"
             className="text-[12.5px]"
             value={search}
             onValueChange={setSearch}
           />
           <CommandList className="max-h-72">
             <CommandEmpty>No voice found.</CommandEmpty>
-            {offerTyped && (
-              <CommandGroup heading="Voice ID">
-                <CommandItem value={`__typed__ ${typedId}`} onSelect={() => pick(typedId)} className="text-[12.5px]">
-                  <span className="truncate">
-                    Use <span className="font-mono">{typedId}</span>
-                  </span>
-                </CommandItem>
-              </CommandGroup>
-            )}
             {groups.map((group) => (
               <CommandGroup key={group.heading} heading={group.heading}>
                 {group.items.map((v) => (

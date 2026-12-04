@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { azureProvider, buildSsml, isHdVoice, mapAzureVoices, voiceLocale } from "./azure.js";
+import { azureProvider, buildSsml, isHdVoice, voiceLocale } from "./azure.js";
+import { AZURE_VOICES } from "./azure-voices.js";
 import { TtsProviderError } from "./types.js";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -29,22 +30,23 @@ describe("azure SSML", () => {
 });
 
 describe("azure voices", () => {
-  it("keeps only multilingual voices: HD Omni first, then neural Multilingual", () => {
-    const voices = mapAzureVoices([
-      { ShortName: "en-US-JennyNeural", LocalName: "Jenny", Locale: "en-US", VoiceType: "Neural" },
-      { ShortName: "en-US-OldStandard", Locale: "en-US", VoiceType: "Standard" },
-      { ShortName: "zh-CN-XiaoxiaoMultilingualNeural", LocalName: "晓晓", Locale: "zh-CN", VoiceType: "Neural" },
-      // HD rows are kept whatever VoiceType says.
-      { ShortName: "zh-CN-Xiaochen:DragonHDLatestNeural", Locale: "zh-CN", VoiceType: "NeuralHD" },
-      { ShortName: "zh-CN-Xiaoxiao:DragonHDOmniLatestNeural", LocalName: "晓晓", Locale: "zh-CN" },
-    ]);
-    // Single-language neural (Jenny), retired standard, and plain Dragon HD are dropped.
-    expect(voices.map((v) => [v.id, v.group])).toEqual([
-      ["zh-CN-Xiaoxiao:DragonHDOmniLatestNeural", "HD Omni (recommended)"],
-      ["zh-CN-XiaoxiaoMultilingualNeural", "Multilingual"],
-    ]);
-    expect(voices.every((v) => v.multilingual)).toBe(true);
-    expect(voices[0].label).toBe("晓晓 (zh-CN)");
+  it("lists exactly the catalog, without calling Azure", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const voices = await azureProvider.listVoices(creds, { signal: signal() });
+    expect(voices).toEqual(AZURE_VOICES);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("has a sound catalog: unique Omni ids, default included, all multilingual", () => {
+    const ids = AZURE_VOICES.map((v) => v.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain(azureProvider.defaultVoice);
+    for (const v of AZURE_VOICES) {
+      expect(v.id).toMatch(/^[A-Za-z]{2}-[A-Za-z]{2}-[A-Za-z]+:DragonHDOmniLatestNeural$/);
+      expect(v.multilingual).toBe(true);
+      expect(v.locale?.toLowerCase()).toBe(voiceLocale(v.id).toLowerCase());
+    }
   });
 
   it("recognizes HD voices", () => {
@@ -53,12 +55,10 @@ describe("azure voices", () => {
     expect(isHdVoice("zh-CN-XiaoxiaoMultilingualNeural")).toBe(false);
   });
 
-  it("validates voice ids", () => {
-    expect(azureProvider.isValidVoice("zh-CN-XiaoxiaoMultilingualNeural")).toBe(true);
-    expect(azureProvider.isValidVoice("en-US-Ava:DragonHDLatestNeural")).toBe(true);
-    expect(azureProvider.isValidVoice("zh-cn-yunze_customer:DragonHDOmniLatestNeural")).toBe(true);
-    expect(azureProvider.isValidVoice("zh-cn-guangxi-yunqi:DragonHDOmniLatestNeural")).toBe(true);
-    expect(azureProvider.isValidVoice(azureProvider.defaultVoice)).toBe(true);
+  it("accepts only catalog voices", () => {
+    for (const { id } of AZURE_VOICES) expect(azureProvider.isValidVoice(id)).toBe(true);
+    expect(azureProvider.isValidVoice("zh-CN-XiaoxiaoMultilingualNeural")).toBe(false);
+    expect(azureProvider.isValidVoice("zh-cn-xiaoxiao:DragonHDOmniLatestNeural")).toBe(false);
     expect(azureProvider.isValidVoice('x"><evil/>')).toBe(false);
   });
 });

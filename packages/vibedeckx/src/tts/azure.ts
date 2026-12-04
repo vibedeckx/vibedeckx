@@ -3,8 +3,8 @@ import {
   TtsProviderError,
   type TtsCredentials,
   type TtsProviderDef,
-  type TtsVoice,
 } from "./types.js";
+import { AZURE_VOICES, isAzureCatalogVoice } from "./azure-voices.js";
 
 /**
  * Azure Speech (REST). The default voice is Dragon HD Omni: every Omni voice
@@ -15,11 +15,6 @@ import {
 
 const OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
 const REGION_RE = /^[a-z0-9]+$/;
-// Short names look like "zh-CN-XiaoxiaoMultilingualNeural"; HD voices are
-// "<persona>:<base model>", e.g. "zh-CN-Xiaoxiao:DragonHDOmniLatestNeural",
-// and some personas carry dialect segments or underscores
-// ("zh-cn-guangxi-yunqi:…", "zh-cn-yunze_customer:…").
-const VOICE_RE = /^[A-Za-z]{2,3}-[A-Za-z0-9]{2,4}-[A-Za-z0-9_:-]+$/;
 
 /** Dragon HD family (DragonHD, DragonHDFlash, DragonHDOmni). */
 export function isHdVoice(voice: string): boolean {
@@ -85,47 +80,6 @@ async function azureFetch(
   }
 }
 
-interface AzureVoiceRow {
-  ShortName?: string;
-  LocalName?: string;
-  DisplayName?: string;
-  Locale?: string;
-  VoiceType?: string;
-}
-
-const OMNI_GROUP = "HD Omni (recommended)";
-const MULTILINGUAL_GROUP = "Multilingual";
-
-/**
- * Only voices that speak every language on their own: Dragon HD Omni (all of
- * them are multilingual) and the neural "…MultilingualNeural" voices. Agent
- * replies mix languages, and a single-language voice would force users (this
- * runs as SaaS) to pick a voice per language. Plain Dragon HD (~30 personas,
- * covered by Omni) and single-language neural voices are left out; a user can
- * still type any voice ID by hand.
- */
-export function mapAzureVoices(rows: AzureVoiceRow[]): TtsVoice[] {
-  const voices: TtsVoice[] = [];
-  for (const row of rows) {
-    const id = row.ShortName;
-    if (!id) continue;
-    // Omni is kept whatever VoiceType the list reports for it.
-    const omni = /:DragonHDOmni/i.test(id);
-    const multilingual = !isHdVoice(id) && row.VoiceType === "Neural" && /Multilingual/i.test(id);
-    if (!omni && !multilingual) continue;
-    voices.push({
-      id,
-      label: `${row.LocalName || row.DisplayName || id} (${row.Locale ?? voiceLocale(id)})`,
-      locale: row.Locale,
-      multilingual: true,
-      group: omni ? OMNI_GROUP : MULTILINGUAL_GROUP,
-    });
-  }
-  // Omni first; the UI shows groups in the order they appear.
-  voices.sort((a, b) => Number(b.group === OMNI_GROUP) - Number(a.group === OMNI_GROUP) || a.id.localeCompare(b.id));
-  return voices;
-}
-
 export const azureProvider: TtsProviderDef = {
   id: "azure",
   label: "Azure Speech",
@@ -135,16 +89,13 @@ export const azureProvider: TtsProviderDef = {
   ],
   defaultVoice: "zh-CN-Xiaoxiao:DragonHDOmniLatestNeural",
   maxCharsPerRequest: 1500,
-  isValidVoice: (voice) => VOICE_RE.test(voice),
+  // Only catalog voices: the picker lists nothing else, and a stored voice
+  // outside it is normalized back to the default on read.
+  isValidVoice: isAzureCatalogVoice,
 
-  async listVoices(creds, { signal, dispatcher }) {
-    const res = await azureFetch(
-      `https://${regionOf(creds)}.tts.speech.microsoft.com/cognitiveservices/voices/list`,
-      { headers: { "Ocp-Apim-Subscription-Key": creds.apiKey ?? "" }, signal, dispatcher },
-    );
-    if (!res.ok) throw statusError(res.status);
-    const rows = (await res.json()) as unknown;
-    return mapAzureVoices(Array.isArray(rows) ? (rows as AzureVoiceRow[]) : []);
+  // The fixed catalog, not Azure's voices/list — see azure-voices.ts.
+  async listVoices() {
+    return AZURE_VOICES.map((voice) => ({ ...voice }));
   },
 
   async synthesize(creds, { text, voice, signal, dispatcher }) {
