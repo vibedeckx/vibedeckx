@@ -5,7 +5,9 @@ export const chatPlanSchema = z.object({
   planId: z.string().optional().describe("Omit for a new task; reuse the returned ID for progress updates."),
   goal: z.string().trim().min(1).max(500),
   completionCriteria: z.array(z.string().trim().min(1).max(500)).min(1).max(12),
-  requireConfirmation: z.boolean().default(true).describe("False only for explicit user-specified steps; broad goals need confirmation."),
+  requireConfirmation: z.boolean().default(true).describe(
+    "False only when the user spelled out the steps themselves. If you worked out the steps or the completion criteria (a broad goal, \"you decide the steps\"), it must be true.",
+  ),
   waitingOn: z.string().trim().min(1).max(300).optional().describe(
     "Set only when the next step cannot proceed without a user decision; say what you need. Cleared automatically when the user replies.",
   ),
@@ -17,8 +19,11 @@ export const chatPlanSchema = z.object({
   })).min(1).max(20),
 }).refine((plan) => new Set(plan.steps.map((step) => step.id)).size === plan.steps.length, {
   message: "Step IDs must be unique", path: ["steps"],
-}).refine((plan) => plan.planId || plan.steps.every((step) => step.status === "pending"), {
-  message: "New plans must start with pending steps", path: ["steps"],
+}).refine((plan) => plan.planId || plan.steps.every((step) =>
+  step.status === "pending" || (step.status === "in_progress" && plan.requireConfirmation === false)), {
+  // A plan the user still has to confirm has not started; one that needs no
+  // confirmation may already mark the step it is starting.
+  message: "New plans must start with pending steps (a plan that needs no confirmation may mark its first step in_progress)", path: ["steps"],
 }).refine((plan) => plan.steps.every((step) =>
   !["completed", "failed", "skipped"].includes(step.status) || step.result?.trim()), {
   message: "Finished steps need a result or reason", path: ["steps"],

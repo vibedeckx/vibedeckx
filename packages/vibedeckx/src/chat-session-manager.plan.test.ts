@@ -139,6 +139,11 @@ describe("Commander plans across real SDK turns", () => {
     const typed = manager.getMessages(id).find((message) => message.type === "user" && message.content === "Verify the change");
     expect(typed?.type === "user" && typed.origin).toBeUndefined();
     expect(manager.getMessages(id).filter((message) => message.type === "tool_approval_request")).toHaveLength(1);
+    // Only the confirmed call says so; the progress update that follows is a plain success.
+    const planResults = manager.getMessages(id).flatMap((message) =>
+      message.type === "tool_result" && message.tool === "setPlan" ? [JSON.parse(message.output)] : []);
+    expect(planResults[0]).toMatchObject({ success: true, confirmedByUser: true, message: expect.stringContaining("Start its first step now") });
+    expect(planResults[1]).not.toHaveProperty("confirmedByUser");
     expect(manager.getMessages(id).filter((message) => message.type === "system")).toEqual([]);
     expect(manager.getSession(id)!.planState.current).toBeNull();
     await manager.sendMessage(id, "An unrelated question");

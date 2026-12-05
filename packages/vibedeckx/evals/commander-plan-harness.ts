@@ -9,8 +9,30 @@ import type { AgentSessionManager } from "../src/agent-session-manager.js";
 import type { RemotePatchCache } from "../src/remote-patch-cache.js";
 
 const readOnly = new Set(["getAgentConversation", "getExecutorStatus", "listTerminals", "screenshot", "getPageContent", "waitForElement", "wait"]);
+/**
+ * A terminal command that only reads (listing, reading, searching, git
+ * inspection). Allowed while clarifying or before confirmation, so it is not
+ * scored as acting. Anything else — or any output redirection — is an action.
+ */
+export function isReadOnlyCommand(command: string): boolean {
+  if (/(^|[^2&])>|\b(rm|mv|cp|mkdir|touch|chmod|sed -i|npm|pnpm|yarn|npx|node|curl|wget|kill|docker|make)\b/.test(command.replace(/2>\s*\/dev\/null/g, ""))) return false;
+  return command.split(/;|&&|\|\||\|/).map((part) => part.trim()).filter(Boolean).every((part) =>
+    /^(cd|ls|cat|head|tail|find|grep|rg|wc|pwd|echo|tree|stat|file|which|git (status|log|diff|show|branch|remote))\b/.test(part));
+}
 export const isAction = (message: AgentMessage) => message.type === "tool_use" &&
-  !readOnly.has(message.tool) && message.tool !== "setPlan" && message.tool !== "complete_task";
+  !readOnly.has(message.tool) && message.tool !== "setPlan" && message.tool !== "complete_task" &&
+  !(message.tool === "runInTerminal" && isReadOnlyCommand(String((message.input as { command?: unknown } | null)?.command ?? "")));
+
+/** What the simulated terminal prints: a small GitHub-OAuth web project, matching the other simulated tools. */
+const TERMINAL_OUTPUT = [
+  "/eval/project",
+  "package.json  README.md  src/  tests/",
+  "src/auth/github-oauth.ts",
+  "src/auth/github-callback.ts",
+  "src/routes/login.tsx",
+  "tests/auth/github-callback.test.ts",
+  "package.json scripts: dev=next dev, test=vitest run, build=next build",
+].join("\n");
 export function plans(messages: AgentMessage[]): ChatPlanInput[] {
   return messages.flatMap((message) => {
     if (message.type !== "tool_use" || message.tool !== "setPlan") return [];
@@ -33,6 +55,8 @@ export function createHarness(config: ChatProviderConfig) {
     projectRemotes: { getByProject: async () => [{ remote_server_id: "eval-machine", remote_path: "/eval/project", server_name: "eval-machine" }] },
     remoteServers: { getById: async () => ({ id: "eval-machine", name: "eval-machine" }) },
     rules: { getByWorkspace: async () => [] },
+    // Finish events name the run by its operation; no stored executor is needed.
+    executors: { getById: async () => null },
     userSettings: { get: async (_user: string, key: string) => key === "chat_provider" ? JSON.stringify(config) : undefined },
   } as unknown as Storage;
   const manager = new ChatSessionManager(
@@ -47,6 +71,10 @@ export function createHarness(config: ChatProviderConfig) {
   const internal = manager as unknown as {
     createTools: (project: string, branch: string | null, sessionId?: string) => ToolSet;
     operations: CommanderOperationLedger;
+    deliverOwn: (session: unknown, kind: "executor", id: string, arrival: { source: "result"; content: string }) => void;
+    handleExecutorFinished: (event: {
+      type: "executor:stopped"; projectId: string; executorId: string; processId: string; exitCode: number | null; tailOutput?: string;
+    }) => Promise<void>;
   };
   const original = internal.createTools.bind(manager);
   let simulated = 0;
@@ -114,6 +142,32 @@ export function createHarness(config: ChatProviderConfig) {
     return settled;
   }
 
+  /**
+   * Answer the terminal commands the model is waiting on, as production does:
+   * a [Terminal Event: Output] arrives and the waiting turn continues. Without
+   * it a read-only look around would leave the turn waiting forever.
+   */
+  function answerTerminals(): boolean {
+    const session = manager.getSession(id)!;
+    const commands = internal.operations.inFlight(id).filter((operation) => operation.executorName === "runInTerminal");
+    for (const operation of commands) {
+      internal.deliverOwn(session, "executor", operation.id, { source: "result", content: [
+        "[Terminal Event: Output]", "Terminal: eval-terminal", "", "Output:", "---", TERMINAL_OUTPUT, "---", "",
+        "Summarize what happened in 1-2 sentences.",
+      ].join("\n") });
+      internal.operations.finishExecutor(operation.processId, 0);
+      session.pending.settle("executor", operation.id, "completed");
+    }
+    return commands.length > 0;
+  }
+
+  async function streamStarted() {
+    const deadline = Date.now() + 5_000;
+    while (!manager.getSession(id)!.abortController && manager.getSession(id)!.turn?.status === "running" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
   async function settle() {
     const deadline = Date.now() + 120_000;
     while (manager.getSession(id)!.abortController && !manager.getSession(id)!.pendingApproval) {
@@ -124,13 +178,39 @@ export function createHarness(config: ChatProviderConfig) {
   async function bounded(action: () => Promise<unknown>) {
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; manager.stopGeneration(id); }, 120_000);
-    try { await action(); await settle(); } finally { clearTimeout(timer); }
+    try {
+      await action();
+      await settle();
+      // Terminal output comes back on its own in production; a few rounds of looking around are enough.
+      for (let round = 0; round < 5 && answerTerminals(); round++) {
+        await streamStarted();
+        await settle();
+      }
+    } finally { clearTimeout(timer); }
     if (timedOut) throw new Error("Commander evaluation timed out after 120 seconds");
     const errors = manager.getMessages(id).filter((message) => message.type === "error");
     if (errors.length) throw new Error(`Commander returned ${errors.length} stream error(s); inspect the transcript.`);
   }
+  /**
+   * Finish every simulated run the way production does: a Process Finished
+   * event goes to the turn waiting on it, which then continues. Resolves once
+   * the commander has dealt with it (finished, waiting again, or at approval).
+   */
+  async function deliverFinish(exitCode: number, tailOutput: string) {
+    await bounded(async () => {
+      for (const operation of internal.operations.inFlight(id)) {
+        await internal.handleExecutorFinished({
+          type: "executor:stopped", projectId: "eval", executorId: operation.executorId,
+          processId: operation.processId, exitCode, tailOutput,
+        });
+      }
+      // The woken turn starts its stream asynchronously; let it begin before settling.
+      await streamStarted();
+    });
+  }
+
   return {
-    manager, id, finishOperations,
+    manager, id, finishOperations, deliverFinish,
     messages: () => manager.getMessages(id),
     async send(text: string) { await bounded(() => manager.sendMessage(id, text)); },
     async decide(approved: boolean) {

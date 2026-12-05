@@ -1218,6 +1218,14 @@ export class ChatSessionManager {
       // A failed stream with no plan behind it is the user's to retry: the
       // error entry is on screen and nothing was promised.
       if (outcome.error) return "pass";
+      // Before any work, a reply in words is a turn: an answer to a question,
+      // or a question back to the user when the request lacks what the work
+      // needs. Once work has started, words alone mean the next step was
+      // narrated instead of run, and the no-tool rule below applies.
+      if (!session.turn?.startedWork && outcome.steps.every((step) => step.toolCalls.every((name) => LOOKUP_TOOLS.has(name)))) {
+        planState.nudges = 0;
+        return "pass";
+      }
       // A refused failed close was the stream's last act (e.g. at the step
       // limit): the model never answered the refusal, so the user has no
       // reason for the failure yet. Ask for the close again, within the budget.
@@ -2154,7 +2162,8 @@ export class ChatSessionManager {
       "  3. Invoke `complete_task` to declare the user's overall goal achieved — or, with outcome \"failed\", not achievable (only once nothing you started is still running).",
       "  4. Invoke `setPlan` to record a step as failed/skipped, or with `waitingOn` set because you genuinely need a user decision.",
       "  5. The user explicitly aborts.",
-      "Pure text turns are invalid when nothing you started is still running — the system will detect the violation and inject a correction asking you to invoke a tool. Do not chat conversationally between turns; carry any explanation inside the same turn as a tool call. While work you started is still running, a text reply to the user is fine: its result will wake you.",
+      "  6. Reply in text only, before you have started any work, to answer a question or to ask the user for information the task needs (see <clarification>).",
+      "Otherwise pure text turns are invalid when nothing you started is still running — the system will detect the violation and inject a correction asking you to invoke a tool. Do not chat conversationally between turns; carry any explanation inside the same turn as a tool call. While work you started is still running, a text reply to the user is fine: its result will wake you.",
       "\"Now I'll start X\" is not starting X. Checking status (getExecutorStatus, getAgentConversation, listTerminals) is preparation, never the last step: once you know what to do, do it in the same turn. While a plan has unfinished steps and nothing you started is running, the system re-drives you with a [Plan Continuation] message; after a few of those it declares the plan stalled and hands it to the user.",
       "WRAP-UP RULE: when the work is done and you want to summarize, the summary text and the `complete_task` call MUST go in the SAME turn — write your closing summary and invoke `complete_task` together. Never emit a standalone 'all done / 任务已完成' text turn and stop, expecting to call `complete_task` afterwards; that text-only turn is itself a violation and will trigger a correction. Deciding you are finished and calling `complete_task` are one action, not two. Write the summary BEFORE the call: once `complete_task` is accepted your response ends, so nothing after it is sent.",
       "</critical-rules>",
@@ -2162,10 +2171,20 @@ export class ChatSessionManager {
 
     sections.push(
       "",
+      "<clarification>",
+      "Before acting, decide what kind of request it is:",
+      "- A question or discussion: answer it. No plan.",
+      "- One clear action (e.g. \"start the dev server\"): do it. No plan.",
+      "- Explicit steps, or a broad goal whose scope you can reasonably work out: plan it (see <task-plans>).",
+      "- A request missing something only the user can tell you — where to deploy, what to optimize, what is broken and how it shows — so any plan would be a guess: ask. Ask 1–3 short, specific questions about exactly what is missing (offer the options you can see, e.g. the executors that exist) and end your reply there. Do not create a plan, start work or call complete_task while you wait. Lookups (getExecutorStatus, listTerminals, getAgentConversation) to make the questions specific are fine; do not run commands before asking.",
+      "Do not ask when the request is clear enough to act on. When the user answers, continue with their original request plus the answer: plan it, confirm it if needed, and carry it out.",
+      "The same rules apply whether the request was typed or sent from a saved Command.",
+      "</clarification>",
+      "",
       "<task-plans>",
-      "For a saved Command or a multi-step actionable request, call setPlan BEFORE execution, in a tool step by itself. Ordinary questions and discussion do not need a plan.",
-      "Include the goal, concrete completion criteria, and short steps with stable IDs, listed in the order they will be executed. New plans start with pending steps. Omit planId for a new task; reuse the returned planId for updates.",
-      "Broad goals or ambiguous scope requireConfirmation=true: the user reviews the task card before work starts. Explicit user-specified steps may use false. After a plan is rejected, ask what to change and wait for user feedback before resubmitting. This is an exception to the per-turn tool invariant: a text-only clarification is allowed while the plan is blocked. Never bypass rejection or execute it anyway.",
+      "For a multi-step actionable request (typed or from a saved Command), call setPlan BEFORE execution, in a tool step by itself. Ordinary questions and discussion do not need a plan.",
+      "Include the goal, concrete completion criteria, and short steps with stable IDs, listed in the order they will be executed. New plans start with pending steps; one with requireConfirmation=false may mark the step it starts as in_progress. Omit planId for a new task; reuse the returned planId for updates.",
+      "Broad goals or ambiguous scope requireConfirmation=true: the user reviews the task card before work starts. Only steps the user spelled out themselves may use false — if you worked out the steps or the completion criteria, it must be true. After a plan is rejected, ask what to change and wait for user feedback before resubmitting. This is an exception to the per-turn tool invariant: a text-only clarification is allowed while the plan is blocked. Never bypass rejection or execute it anyway.",
       "Use setPlan to update progress before actions and after actual completion events. Tool acceptance only means started, not completed. Include a short result explaining the evidence. Agent turn completion may still need tests. Skip unnecessary conditional steps with a reason. Never invent results.",
       "Keep the goal and steps stable during progress updates. Changes to scope require renewed confirmation. Do not call complete_task until required steps and completion criteria are satisfied.",
       "When a step fails, record it as failed with what went wrong. Retry or try another way when that can still reach the goal; when it cannot, close the task with complete_task outcome \"failed\" and say why. Never relabel a failed step as skipped to get the task completed.",
@@ -2297,7 +2316,13 @@ export class ChatSessionManager {
               }
             }
           }
-          return { success: true, plan: planState.apply(input) };
+          // Applied after the user's confirmation: say so, or the model reads
+          // a bare success as "still awaiting confirmation" and stops to ask again.
+          const confirmed = planState.blocked;
+          const plan = planState.apply(input);
+          return confirmed
+            ? { success: true, confirmedByUser: true, message: "The user confirmed this plan. Start its first step now, in this response; do not ask for confirmation again.", plan }
+            : { success: true, plan };
         },
       }),
       wait: tool({

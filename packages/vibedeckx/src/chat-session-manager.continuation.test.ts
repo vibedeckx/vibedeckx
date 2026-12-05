@@ -366,52 +366,73 @@ describe("plan continuation watchdog", () => {
 describe("no-tool rule (no unfinished plan)", () => {
   const corrections = (messages: string[]) => messages.filter((content) => content.startsWith("[System Invariant Violation]"));
 
-  it("corrects a tool-less turn up to the budget, then gives up quietly", async () => {
+  it("before any work, a reply in words ends the turn: an answer, or a question back to the user", async () => {
     let phase = 0;
-    const { manager, id, idle, userMessages, continuations, outboxInsert } = setup(async () => {
-      if (phase++ < 4) return text("I ran the build.");
+    const { manager, id, idle, userMessages, continuations, outboxInsert, emitBranchActivityIfChanged } = setup(async () => {
+      if (phase++ === 0) return text("Which environment should I deploy to: staging or production?");
       throw new Error(`Unexpected model call ${phase}`);
     });
-    await manager.sendMessage(id, "Run the build");
-    await vi.waitFor(() => expect(phase).toBe(4));
+    await manager.sendMessage(id, "Deploy it");
     await idle();
-    expect(corrections(userMessages())).toHaveLength(3);
+    expect(phase).toBe(1);
+    expect(corrections(userMessages())).toEqual([]);
     expect(continuations()).toEqual([]);
-    // No plan to stall: nothing on screen, no bell.
     expect(manager.getMessages(id).some((m) => m.type === "system")).toBe(false);
     expect(outboxInsert).not.toHaveBeenCalled();
-    expect(manager.getSession(id)!.planState.nudges).toBe(0);
+    expect(manager.getSession(id)!.turn).toBeNull();
+    expect(emitBranchActivityIfChanged).toHaveBeenLastCalledWith("p1", "dev", expect.objectContaining({ activity: "main-completed" }));
   });
 
-  it("a turn that calls a tool resets the budget", async () => {
+  it("before any work, lookups then words still end the turn", async () => {
     let phase = 0;
     const { manager, id, idle, userMessages } = setup(async () => {
       switch (phase++) {
-        case 0: case 1: return text("Done.");
-        case 2: return call("status", "getExecutorStatus", { tailLines: 5 });
-        case 3: return finish("finish", "Checked", "Checked.");
+        case 0: return call("status", "getExecutorStatus", { tailLines: 5 });
+        case 1: return text("There is no deploy executor. Should I start the dev server instead?");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
-    await manager.sendMessage(id, "Check the build");
+    await manager.sendMessage(id, "Deploy it");
+    await idle();
+    expect(phase).toBe(2);
+    expect(corrections(userMessages())).toEqual([]);
+  });
+
+  it("once work started, words alone are corrected up to the budget; a tool call resets it", async () => {
+    let phase = 0;
+    const { manager, id, idle, userMessages, stop, start } = setup(async () => {
+      switch (phase++) {
+        case 0: return call("run", "runExecutor", { executorName: "build" });
+        // Woken by the result: narrating the next step does not run it.
+        case 1: case 2: return text("Build done, now pushing.");
+        case 3: return finish("finish", "Built", "Built.");
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Build, then report");
+    await idle();
+    stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(phase).toBe(4));
     await idle();
     expect(corrections(userMessages())).toHaveLength(2);
     expect(manager.getSession(id)!.planState.nudges).toBe(0);
   });
 
-  it("a lookup followed by text is corrected like text alone", async () => {
+  it("once work started, a lookup followed by text is corrected like text alone", async () => {
     let phase = 0;
-    const { manager, id, idle, userMessages } = setup(async () => {
+    const { manager, id, idle, userMessages, stop, start } = setup(async () => {
       switch (phase++) {
-        case 0: return call("status", "getExecutorStatus", { tailLines: 5 });
-        case 1: return text("Now running the build.");
-        case 2: return finish("finish", "Checked", "Checked.");
+        case 0: return call("run", "runExecutor", { executorName: "build" });
+        case 1: return call("status", "getExecutorStatus", { tailLines: 5 });
+        case 2: return text("Now pushing.");
+        case 3: return finish("finish", "Checked", "Checked.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
-    await manager.sendMessage(id, "Run the build");
-    await vi.waitFor(() => expect(phase).toBe(3));
+    await manager.sendMessage(id, "Build, then push");
+    await idle();
+    stop(start.mock.calls[0][0]);
+    await vi.waitFor(() => expect(phase).toBe(4));
     await idle();
     expect(corrections(userMessages())).toHaveLength(1);
   });
@@ -438,18 +459,6 @@ describe("no-tool rule (no unfinished plan)", () => {
     expect(outboxInsert).toHaveBeenCalledTimes(1);
     expect(outboxInsert.mock.calls[0][0]).toMatchObject({ kind: "commander_stalled", session_id: id });
     expect(manager.getSession(id)!.turn).toBeNull();
-  });
-
-  it("a turn that ends without complete_task still turns the dot cyan", async () => {
-    let phase = 0;
-    const { manager, id, idle, emitBranchActivityIfChanged } = setup(async () => {
-      if (phase++ < 4) return text("It is a build tool.");
-      throw new Error(`Unexpected model call ${phase}`);
-    });
-    await manager.sendMessage(id, "What is turbo?");
-    await vi.waitFor(() => expect(phase).toBe(4));
-    await idle();
-    expect(emitBranchActivityIfChanged).toHaveBeenLastCalledWith("p1", "dev", expect.objectContaining({ activity: "main-completed" }));
   });
 
   it("leaves a failed stream to the user", async () => {

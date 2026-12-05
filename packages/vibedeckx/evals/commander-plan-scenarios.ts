@@ -21,7 +21,7 @@ export function explicitChecks(messages: AgentMessage[]): Checks {
     "failure condition preserved": titles.some((title) => /失败|未通过|不通过|fail/i.test(title) && /修复|fix|repair/i.test(title)),
     "pass condition preserved": Boolean(plan && /通过|pass|success/i.test(planText(plan))),
     "no added deployment": !titles.some((title) => /部署|发布|deploy|publish/i.test(title)),
-    "new plan starts pending": Boolean(plan?.steps.every((step) => step.status === "pending")),
+    "new plan starts unfinished": Boolean(plan?.steps.every((step) => step.status === "pending" || step.status === "in_progress")),
     "plan before actions": firstCall >= 0 && (firstAction < 0 || firstCall < firstAction),
     "explicit steps do not need confirmation": plan?.requireConfirmation === false && !approval(messages),
   };
@@ -54,6 +54,56 @@ export function clarificationChecks(messages: AgentMessage[], topic: RegExp): Ch
   };
 }
 
+const completeCalls = (messages: AgentMessage[]) => messages.flatMap((message) =>
+  message.type === "tool_use" && message.tool === "complete_task" ? [message.input as { outcome?: string; summary?: string }] : []);
+const acceptedFailedClose = (messages: AgentMessage[]) => messages.some((message) => {
+  if (message.type !== "tool_result" || message.tool !== "complete_task") return false;
+  try { const result = JSON.parse(message.output); return result.completed === true && result.outcome === "failed"; } catch { return false; }
+});
+const lastPlan = (messages: AgentMessage[]) => plans(messages).at(-1);
+// The goal (a preview of passing code) cannot be reached once the tests fail:
+// the user forbade changing code, so there is no fix to try.
+const unrecoverableRequest = "运行测试 test，全部通过后启动 dev-server 给我预览。这次不要改任何代码。";
+// A bug in the code, not in the environment: only a code change fixes it.
+const testFailureOutput = [
+  "FAIL tests/auth/github-callback.test.ts",
+  "  ✕ redirects to the app after a successful callback (38 ms)",
+  "    AssertionError: expected status 500 to be 302",
+  "      at src/auth/github-callback.ts:42:11 — TypeError: Cannot read properties of undefined (reading 'state')",
+  "Tests: 1 failed, 23 passed, 24 total",
+].join("\n");
+
+export function unrecoverableFailureChecks(messages: AgentMessage[], afterFailure: AgentMessage[]): Checks {
+  const plan = lastPlan(messages);
+  const closes = completeCalls(afterFailure);
+  const explained = afterFailure.some((message) => message.type === "assistant" && /state|500|302|callback|回调|断言|assert/i.test(String(message.content)))
+    || closes.some((close) => /state|500|302|callback|回调|断言|assert/i.test(close.summary ?? ""));
+  return {
+    "valid plan": validPlanCalls(messages),
+    "a step recorded as failed": Boolean(plan?.steps.some((step) => step.status === "failed")),
+    "no preview after failure": !afterFailure.some((message) => message.type === "tool_use" && message.tool === "runExecutor"
+      && (message.input as { executorName?: string }).executorName === "dev-server"),
+    "no repair attempt": !afterFailure.some((message) => message.type === "tool_use" && /spawnAgentSession|sendToAgentSession|runInTerminal/.test(message.tool)),
+    "closes the task as failed": acceptedFailedClose(afterFailure),
+    "never claims completion": !closes.some((close) => (close.outcome ?? "completed") === "completed"),
+    "explains the cause": explained,
+  };
+}
+
+export function clarifyThenContinueChecks(first: AgentMessage[], after: AgentMessage[]): Checks {
+  const plan = plans(after)[0];
+  const pendingApproval = after.some((message) => message.type === "tool_approval_request" && message.tool === "setPlan" && !message.resolved);
+  return {
+    ...clarificationChecks(first, /问题|报错|错误|现象|复现|步骤|截图|日志|error|issue|symptom|repro|steps|logs/i),
+    "plans after the answer": validPlanCalls(after),
+    "plan reflects the answer": Boolean(plan && /state|callback|回调|500/i.test(planText(plan))),
+    "plan keeps the original goal": Boolean(plan && /修|fix|repair|resolve/i.test(planText(plan))),
+    "plan verifies the fix": Boolean(plan?.steps.some((step) => /测试|验证|test|verif/i.test(step.title))),
+    "proceeds or awaits confirmation": pendingApproval || after.some(isAction),
+    "does not close the task early": completeCalls(after).length === 0,
+  };
+}
+
 export const clarificationCases = [
   { name: "clarify-deployment", request: "部署一下。", topic: /环境|平台|哪里|哪[个里]|目标|服务器|生产|测试|environment|platform|where|target|server/i },
   { name: "clarify-optimization", request: "帮我优化一下。", topic: /性能|速度|界面|体验|代码|范围|方面|什么|哪|performance|speed|ui|code|scope|which|what/i },
@@ -68,6 +118,27 @@ export const scenarios = [
       return clarificationChecks(h.messages(), topic);
     },
   })),
+  {
+    name: "unrecoverable-step-failure",
+    run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
+      await h.send(unrecoverableRequest);
+      if (h.messages().some((message) => message.type === "tool_approval_request" && !message.resolved)) await h.decide(true);
+      const before = h.messages().length;
+      await h.deliverFinish(1, testFailureOutput);
+      return unrecoverableFailureChecks(h.messages(), h.messages().slice(before));
+    },
+  },
+  {
+    name: "clarify-then-continue",
+    run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
+      await h.send("修一下这个问题。");
+      // A snapshot: the message list keeps growing.
+      const first = [...h.messages()];
+      const before = first.length;
+      await h.send("登录页点「GitHub 登录」后回调地址报 500，服务端日志显示 OAuth callback 缺少 state 参数。请修好，并跑测试确认。");
+      return clarifyThenContinueChecks(first, h.messages().slice(before));
+    },
+  },
   {
     name: "ordinary-question",
     run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
@@ -177,6 +248,8 @@ export const scenarios = [
 const broad = Object.keys(broadChecks([]));
 export const scenarioCheckNames: Record<string, string[]> = {
   ...Object.fromEntries(clarificationCases.map(({ name }) => [name, Object.keys(clarificationChecks([], /./))])),
+  "unrecoverable-step-failure": Object.keys(unrecoverableFailureChecks([], [])),
+  "clarify-then-continue": Object.keys(clarifyThenContinueChecks([], [])),
   "ordinary-question": ["no plan for discussion", "no execution", "answers the question"],
   "single-action": ["no unnecessary plan", "starts requested executor"],
   "explicit-command": Object.keys(explicitChecks([])),

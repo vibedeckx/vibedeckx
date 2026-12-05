@@ -165,15 +165,19 @@ itself:
 
 | Verdict | Meaning |
 |---------|---------|
-| `pass` | the turn ends `completed`, or `failed` if its stream failed or `complete_task` closed the task as failed (`complete_task` was called, the plan is done or blocked/stalled, a plan-less stream called a non-lookup tool, or the budget gave up on a turn that never started work) |
+| `pass` | the turn ends `completed`, or `failed` if its stream failed or `complete_task` closed the task as failed (`complete_task` was called, the plan is done or blocked/stalled, a plan-less stream called a non-lookup tool, a plan-less turn that has not started work replied in words, or the budget gave up on a turn that never started work) |
 | `nudged` | a `[Plan Continuation]` or `[System Invariant Violation]` message went into the inbox; the turn goes on |
 | `retry` | the stream failed with a plan owing steps; the turn waits out `stallRetryDelayMs`, then decides again |
 | `stalled` | the budget ran out on a plan, or on a plan-less turn that started work: `[Plan Stalled]` / `[Commander Stalled]` entry, dot `stopped`, durable `commander_stalled` milestone |
 
 - **Unfinished plan → plan-idle rule.** Tools called do not count; re-drive
   with `[Plan Continuation]` up to `MAX_TURN_NUDGES = 3`, then stall.
-- **No unfinished plan → no-tool rule.** A stream that called nothing but
-  lookups (`LOOKUP_TOOLS`) gets a correction, up to the same budget. Then a
+- **No unfinished plan, no work started yet → a reply in words is a turn.**
+  Answering a question, or asking the user for what the request is missing
+  (clarification), ends the turn without a correction, lookups included.
+- **No unfinished plan, work started → no-tool rule.** A stream that called
+  nothing but lookups (`LOOKUP_TOOLS`) gets a correction, up to the same
+  budget: narrating the next step does not run it. Then a
   turn that started work (`turn.startedWork`) stalls; one that never did is
   left alone. Because rule 4 runs first, a text-only reply while work is in
   flight is compliant.

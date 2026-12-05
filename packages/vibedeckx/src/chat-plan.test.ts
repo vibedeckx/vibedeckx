@@ -127,3 +127,15 @@ describe("checkTaskOutcome", () => {
     expect(checkTaskOutcome(new ChatPlanState(), "failed", "Machine offline")).toBeNull();
   });
 });
+
+describe("new plan step statuses", () => {
+  const plan = (requireConfirmation: boolean, status: string) => chatPlanSchema.safeParse({
+    goal: "Ship", completionCriteria: ["Deployed"], requireConfirmation,
+    steps: [{ id: "a", title: "Build", status }, { id: "b", title: "Deploy" }],
+  }).success;
+  it("lets a plan that needs no confirmation mark the step it starts, but nothing finished", () => {
+    expect(plan(false, "in_progress")).toBe(true);
+    expect(plan(true, "in_progress")).toBe(false);
+    expect(plan(false, "completed")).toBe(false);
+  });
+});

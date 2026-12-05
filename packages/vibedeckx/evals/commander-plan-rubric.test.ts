@@ -5,8 +5,8 @@ import type { ChatPlanInput } from "../src/chat-plan.js";
 
 // The rubric itself must reject wrong behaviour even without API credentials.
 describe("Commander plan eval rubric", () => {
-  it("registers all eleven scenarios with distinct named scorers", () => {
-    expect(scenarios).toHaveLength(11);
+  it("registers all thirteen scenarios with distinct named scorers", () => {
+    expect(scenarios).toHaveLength(13);
     expect(Object.keys(scenarioCheckNames).sort()).toEqual(scenarios.map((scenario) => scenario.name).sort());
     for (const names of Object.values(scenarioCheckNames)) {
       expect(names.length).toBeGreaterThan(0);
