@@ -2,7 +2,7 @@
 
 import { useRef, useState, useEffect, useCallback, type RefObject } from "react";
 import type { AgentMessage } from "@/hooks/use-agent-session";
-import { findScrollParent } from "@/lib/scroll";
+import { findScrollParent, markerScrollTarget } from "@/lib/scroll";
 import { VREMOTES_MARKER_RE } from "./vpaste-chip";
 import { VSCHEDULE_MARKER_RE } from "@/lib/schedule-intent";
 import { VTASK_MARKER_RE, VTASKS_CREATED_MARKER_RE } from "@/lib/task-intent";
@@ -137,7 +137,8 @@ export function UserInputMarkers({
     );
     if (!el) return;
 
-    el.scrollIntoView({ block: "start", behavior: "smooth" });
+    const viewportHeight = (scrollElRef.current ?? findScrollParent(contentEl))?.clientHeight ?? 0;
+    markerScrollTarget(contentEl, el, viewportHeight).scrollIntoView({ block: "start", behavior: "smooth" });
   }, [contentRef]);
 
   if (!isOverflowing || markers.length === 0) return null;

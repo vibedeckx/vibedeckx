@@ -1,5 +1,5 @@
 import { useCallback, type KeyboardEvent, type RefObject } from "react";
-import { findScrollParent } from "@/lib/scroll";
+import { findScrollParent, markerScrollTarget } from "@/lib/scroll";
 
 // Treat a marker within this many pixels of the viewport top as "current" so
 // repeated Shift+Arrow presses keep advancing instead of re-selecting the
@@ -41,7 +41,11 @@ export function useMarkerKeyboardNav(
       let targetTop = goUp ? -Infinity : Infinity;
 
       const els = contentEl.querySelectorAll<HTMLElement>("[data-user-msg-idx]");
-      els.forEach((el) => {
+      els.forEach((msgEl) => {
+        // Measure where a jump would land (the oldest message may resolve to
+        // the "Load earlier turns" button above it), so Shift+Down from the
+        // button moves on instead of re-selecting the message it already shows.
+        const el = markerScrollTarget(contentEl, msgEl, scrollEl.clientHeight);
         const elRect = el.getBoundingClientRect();
         const top = elRect.top - scrollRect.top + scrollEl.scrollTop;
         if (goUp) {

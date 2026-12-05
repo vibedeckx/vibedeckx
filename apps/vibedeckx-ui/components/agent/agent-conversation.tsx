@@ -87,6 +87,7 @@ import { getAgentProviders, translateText, branchAgentSession, api } from "@/lib
 import { useMachineModels } from "@/hooks/use-machine-models";
 import { toast } from "sonner";
 import { UserInputMarkers } from "./user-input-markers";
+import { EarlierTurnsPill } from "./earlier-turns-pill";
 import { useMarkerKeyboardNav } from "@/hooks/use-marker-keyboard-nav";
 import { SessionHistoryDropdown } from "./session-history-dropdown";
 import { ConversationAnchorHold } from "./conversation-anchor-hold";
@@ -1859,7 +1860,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
                     </div>
                   )}
                   {hasEarlierHistory && (
-                    <div className="flex justify-center pb-3">
+                    <div className="flex justify-center pb-3" data-load-earlier-turns>
                       <Button
                         type="button"
                         variant="ghost"
@@ -1931,6 +1932,13 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
           />
         </Conversation>
         <UserInputMarkers messages={messages} contentRef={messagesRef} />
+        <EarlierTurnsPill
+          contentRef={messagesRef}
+          messageCount={messages.length}
+          hasEarlierHistory={hasEarlierHistory}
+          isLoading={isLoadingEarlier}
+          onLoad={() => void loadEarlierHistory()}
+        />
         <QuotePopover containerRef={messagesRef} onQuote={handleQuote} />
       </div>
 
