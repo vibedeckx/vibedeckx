@@ -1,5 +1,5 @@
 import { useCallback, type KeyboardEvent, type RefObject } from "react";
-import { findScrollParent, markerScrollTarget } from "@/lib/scroll";
+import { findScrollParent, markerLandingTop, markerScrollTarget, scrollToMarkerTarget } from "@/lib/scroll";
 
 // Treat a marker within this many pixels of the viewport top as "current" so
 // repeated Shift+Arrow presses keep advancing instead of re-selecting the
@@ -33,7 +33,6 @@ export function useMarkerKeyboardNav(
       const scrollEl = findScrollParent(contentEl);
       if (!scrollEl) return;
 
-      const scrollRect = scrollEl.getBoundingClientRect();
       const viewTop = scrollEl.scrollTop;
       const goUp = event.key === "ArrowUp";
 
@@ -46,8 +45,7 @@ export function useMarkerKeyboardNav(
         // the "Load earlier turns" button above it), so Shift+Down from the
         // button moves on instead of re-selecting the message it already shows.
         const el = markerScrollTarget(contentEl, msgEl, scrollEl.clientHeight);
-        const elRect = el.getBoundingClientRect();
-        const top = elRect.top - scrollRect.top + scrollEl.scrollTop;
+        const top = markerLandingTop(scrollEl, el);
         if (goUp) {
           // Nearest marker above the viewport top: largest top still < viewTop.
           if (top < viewTop - TOP_EPSILON_PX && top > targetTop) {
@@ -69,7 +67,7 @@ export function useMarkerKeyboardNav(
       // We're handling the keystroke now; suppress the default selection-extension.
       event.preventDefault();
 
-      (target as HTMLElement).scrollIntoView({ block: "start", behavior: "smooth" });
+      scrollToMarkerTarget(scrollEl, target);
     },
     [contentRef]
   );

@@ -42,3 +42,24 @@ export function markerScrollTarget(contentEl: HTMLElement, el: HTMLElement, view
   if (!button) return el;
   return loadButtonFitsWithOldest(button, el, viewportHeight) ? button : el;
 }
+
+/**
+ * The "Load earlier turns" button heads the list, so a jump to it goes to the
+ * very top — aligning the button itself would leave the list's top padding
+ * (and any banner above it) scrolled off.
+ */
+function isLoadEarlierButton(target: HTMLElement): boolean {
+  return target.hasAttribute("data-load-earlier-turns");
+}
+
+/** Where a jump to `target` (from markerScrollTarget) leaves scrollEl.scrollTop. */
+export function markerLandingTop(scrollEl: HTMLElement, target: HTMLElement): number {
+  if (isLoadEarlierButton(target)) return 0;
+  return target.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop;
+}
+
+/** Smooth-scrolls to a target from markerScrollTarget. */
+export function scrollToMarkerTarget(scrollEl: HTMLElement | null, target: HTMLElement): void {
+  if (scrollEl && isLoadEarlierButton(target)) scrollEl.scrollTo({ top: 0, behavior: "smooth" });
+  else target.scrollIntoView({ block: "start", behavior: "smooth" });
+}
