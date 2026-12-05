@@ -35,20 +35,25 @@ export function readPlanResult(output: string): TaskPlan | null {
 const icons = { pending: Circle, in_progress: Loader2, completed: CheckCircle2, failed: XCircle, skipped: MinusCircle };
 const labels = { pending: "Pending", in_progress: "In progress", completed: "Completed", failed: "Failed", skipped: "Skipped" };
 
+/** How a plan ended other than by finishing its steps. */
+export type PlanClosed = "cancelled" | "failed";
+
 /**
- * `cancelled`: the user's Stop dropped this plan. Its last snapshot still says
- * a step is in progress; shown as is, the card would look like it is still
- * running, so steps it never finished are shown as not done instead.
+ * `closed`: the user's Stop dropped this plan ("cancelled"), or the commander
+ * closed its task as failed ("failed"). Its last snapshot may still say a step
+ * is in progress; shown as is, the card would look like it is still running,
+ * so steps it never finished are shown as not done instead.
  */
-export function TaskPlanCard({ plan, draft = false, cancelled = false }: { plan: TaskPlan; draft?: boolean; cancelled?: boolean }) {
+export function TaskPlanCard({ plan, draft = false, closed }: { plan: TaskPlan; draft?: boolean; closed?: PlanClosed }) {
   const done = plan.steps.filter((step) => step.status === "completed" || step.status === "skipped").length;
+  const progress = `${done}/${plan.steps.length}`;
   return (
     <div className="rounded-lg border bg-muted/20 p-3 space-y-3 text-sm">
       <div className="flex items-start justify-between gap-3">
         <span className="font-medium break-words">{plan.goal}</span>
-        <span className="shrink-0 text-xs text-muted-foreground">{draft ? "Plan draft" : cancelled ? `Cancelled · ${done}/${plan.steps.length}` : `${done}/${plan.steps.length}`}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">{draft ? "Plan draft" : closed === "cancelled" ? `Cancelled · ${progress}` : closed === "failed" ? <span className="text-destructive">Failed · {progress}</span> : progress}</span>
       </div>
-      {plan.waitingOn && !draft && !cancelled && (
+      {plan.waitingOn && !draft && !closed && (
         <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-300 break-words">
           Waiting for you: {plan.waitingOn}
         </div>
@@ -59,7 +64,7 @@ export function TaskPlanCard({ plan, draft = false, cancelled = false }: { plan:
       </div>
       <ol className="space-y-2">
         {plan.steps.map((step) => {
-          const notDone = cancelled && (step.status === "pending" || step.status === "in_progress");
+          const notDone = Boolean(closed) && (step.status === "pending" || step.status === "in_progress");
           if (notDone) {
             return (
               <li key={step.id} className="flex gap-2">

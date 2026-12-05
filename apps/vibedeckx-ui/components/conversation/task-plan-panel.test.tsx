@@ -60,6 +60,43 @@ describe("collectTaskPlans", () => {
     expect(state.history.get("plan-1")?.plan).toEqual(done);
     expect(collectTaskPlans([result(plan()), { type: "user", content: "Go on", timestamp: 3 }]).current?.plan.planId).toBe("plan-1");
   });
+
+  it("marks a plan failed when complete_task closes its task as failed, and retires it once the user speaks", () => {
+    const failedPlan: TaskPlan = { ...plan(), steps: [
+      { id: "test", title: "Run tests", status: "failed", result: "3 tests fail" },
+      { id: "preview", title: "Start preview", status: "pending" },
+    ] };
+    const close = (output: unknown): AgentMessage => ({ type: "tool_result", tool: "complete_task", output: JSON.stringify(output), timestamp: 1 });
+    const messages: AgentMessage[] = [result(failedPlan), close({ completed: true, outcome: "failed", planId: "plan-1", message: "Task closed as failed: tests fail" })];
+    let state = collectTaskPlans(messages);
+    expect(state.current).toMatchObject({ failed: true });
+    expect(state.failed.has("plan-1")).toBe(true);
+    // A refused close or a completed one does not mark it failed.
+    expect(collectTaskPlans([result(failedPlan), close({ completed: false, message: "no" })]).current?.failed).toBeUndefined();
+    expect(collectTaskPlans([result(plan()), close({ completed: true, outcome: "completed" })]).failed.size).toBe(0);
+    // Commander-injected messages keep it; the user speaking retires it, though steps never finished.
+    messages.push({ type: "user", content: "[Plan Continuation]\nact", origin: "commander", timestamp: 2 });
+    expect(collectTaskPlans(messages).current?.failed).toBe(true);
+    messages.push({ type: "user", content: "Try another way", timestamp: 3 });
+    state = collectTaskPlans(messages);
+    expect(state.current).toBeNull();
+    expect(state.failed.has("plan-1")).toBe(true);
+  });
+
+  it("a later failure without a plan does not mark the earlier finished plan failed", () => {
+    const done: TaskPlan = { ...plan(), steps: plan().steps.map((step) => ({ ...step, status: "completed" as const, result: "ok" })) };
+    const messages: AgentMessage[] = [
+      result(done),
+      { type: "tool_result", tool: "complete_task", output: JSON.stringify({ completed: true, outcome: "completed" }), timestamp: 1 },
+      // An event opens another turn (not the user), which fails with no plan.
+      { type: "user", content: "[Executor Event] dev server exited", origin: "commander", timestamp: 2 },
+      { type: "tool_result", tool: "complete_task", output: JSON.stringify({ completed: true, outcome: "failed", message: "Task closed as failed: offline" }), timestamp: 3 },
+    ];
+    const state = collectTaskPlans(messages);
+    expect(state.current?.plan.planId).toBe("plan-1");
+    expect(state.current?.failed).toBeUndefined();
+    expect(state.failed.size).toBe(0);
+  });
 });
 
 describe("pinned task plan", () => {
@@ -99,6 +136,25 @@ describe("pinned task plan", () => {
     await render(task({ ...plan(), planId: "plan-2", goal: "Next task" }));
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(host.textContent).toContain("Next task");
+  });
+
+  it("shows a task closed as failed as failed, collapsed, with unfinished steps not done", async () => {
+    const failedPlan: TaskPlan = { ...plan(), steps: [
+      { id: "test", title: "Run tests", status: "failed", result: "3 tests fail" },
+      { id: "preview", title: "Start preview", status: "pending" },
+    ] };
+    await render(task(failedPlan));
+    expect(host.textContent).toContain("Failed · Run tests");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    await render({ ...task(failedPlan), failed: true, stalled: true });
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(host.textContent).toContain("Task failed · Run tests");
+    expect(host.textContent).not.toContain("Completed");
+    expect(host.textContent).not.toContain("Stalled");
+    await act(async () => toggle().click());
+    expect(host.textContent).toContain("Failed · 0/2");
+    expect(host.querySelectorAll('[aria-label="Not done"]')).toHaveLength(1);
+    expect(host.querySelectorAll(".animate-spin")).toHaveLength(0);
   });
 
   it("opens a confirmation request even after collapsing the existing plan", async () => {

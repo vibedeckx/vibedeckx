@@ -60,17 +60,18 @@ const draft = () => chatPlanSchema.parse({
 function setup(doStream: MockLanguageModelV3["doStream"]) {
   const model = new MockLanguageModelV3({ doStream });
   vi.mocked(resolveChatModel).mockResolvedValue(model);
+  const emitActivity = vi.fn();
   const manager = new ChatSessionManager(
     {} as Storage,
     {
-      emitBranchActivityIfChanged: vi.fn(),
+      emitBranchActivityIfChanged: emitActivity,
       getCurrentBranchActivity: vi.fn(() => "main-running"),
     } as unknown as AgentSessionManager,
     new Map(), new Map(), {} as RemotePatchCache,
   );
   vi.spyOn(manager as unknown as { getSystemPrompt: () => Promise<string> }, "getSystemPrompt").mockResolvedValue("Commander");
   const id = manager.getOrCreateSession("project", "dev", "user");
-  return { manager, id, model };
+  return { manager, id, model, emitActivity };
 }
 
 function currentPlan(options: CallOptions): ChatPlan | null {
@@ -289,5 +290,136 @@ describe("Stop cancels the plan", () => {
     await manager.sendMessage(id, "Hi");
     await vi.waitFor(() => expect(manager.getSession(id)!.abortController).toBeNull());
     expect(cancelled(manager, id)).toEqual([]);
+  });
+});
+
+describe("complete_task outcomes", () => {
+  const closing = (id: string, input: unknown, words?: string) => response([
+    ...(words ? [
+      { type: "text-start", id: "text" },
+      { type: "text-delta", id: "text", delta: words },
+      { type: "text-end", id: "text" },
+    ] as StreamPart[] : []),
+    { type: "tool-call", toolCallId: id, toolName: "complete_task", input: JSON.stringify(input) },
+  ], true);
+  const results = (manager: ChatSessionManager, id: string) => manager.getMessages(id)
+    .flatMap((message) => message.type === "tool_result" && message.tool === "complete_task" ? [JSON.parse(message.output)] : []);
+  const dots = (emitActivity: ReturnType<typeof vi.fn>) =>
+    emitActivity.mock.calls.map((args) => (args[2] as { activity: string }).activity);
+  const twoSteps = () => chatPlanSchema.parse({
+    goal: "Ship the fix", completionCriteria: ["Deployed"], requireConfirmation: false,
+    steps: [{ id: "build", title: "Build" }, { id: "deploy", title: "Deploy" }],
+  });
+
+  it("a failed step blocks a completed close; the task closes as failed with a reason, and the dot turns amber", async () => {
+    let phase = 0;
+    const { manager, id, emitActivity } = setup(async () => {
+      const plan = manager.getSession(id)!.planState.current;
+      switch (phase++) {
+        case 0: return call("create", "setPlan", twoSteps());
+        case 1: return call("fail-build", "setPlan", {
+          ...plan, steps: [{ ...plan!.steps[0], status: "failed", result: "Build exited 1: missing dependency" }, plan!.steps[1]],
+        });
+        case 2: return closing("as-done", {});
+        case 3: return closing("no-reason", { outcome: "failed" });
+        case 4: return closing("as-failed", { outcome: "failed", summary: "The build fails on a missing dependency" }, "The build failed, so nothing was deployed.");
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Ship the fix");
+    await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
+
+    const [asDone, noReason, asFailed] = results(manager, id);
+    expect(asDone).toMatchObject({ completed: false, message: expect.stringContaining('outcome "failed"') });
+    expect(noReason).toMatchObject({ completed: false, message: expect.stringContaining("summary") });
+    expect(asFailed).toMatchObject({ completed: true, outcome: "failed", planId: expect.any(String) });
+    expect(phase).toBe(5);
+    const session = manager.getSession(id)!;
+    expect(session).toMatchObject({ taskCompleted: true, taskFailed: true });
+    expect(session.planState.current).toBeNull();
+    expect(dots(emitActivity)).not.toContain("main-completed");
+    expect(dots(emitActivity).at(-1)).toBe("stopped");
+  });
+
+  it("closing as failed needs the plan to show what failed", async () => {
+    let phase = 0;
+    const { manager, id } = setup(async () => {
+      switch (phase++) {
+        case 0: return call("create", "setPlan", twoSteps());
+        case 1: return closing("unrecorded", { outcome: "failed", summary: "It cannot work" });
+        // Refused: the plan owes steps, so the watchdog re-drives; the user stops it.
+        case 2: expect(manager.stopGeneration(id)).toBe(true); return text("Stopping.");
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Ship the fix");
+    await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
+    expect(results(manager, id)[0]).toMatchObject({ completed: false, message: expect.stringContaining("No step of the plan is marked failed") });
+    expect(manager.getSession(id)!.taskFailed).toBe(false);
+  });
+
+  it("a refused failed close followed by text only never turns the dot cyan", async () => {
+    let phase = 0;
+    const { manager, id, emitActivity } = setup(async () => {
+      switch (phase++) {
+        case 0: return closing("no-reason", { outcome: "failed" });
+        case 1: return text("The machine is offline, so I could not restart the dev server.");
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Restart the dev server");
+    await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
+    expect(results(manager, id)[0]).toMatchObject({ completed: false });
+    expect(manager.getSession(id)!.taskCompleted).toBe(false);
+    expect(dots(emitActivity)).not.toContain("main-completed");
+    expect(dots(emitActivity).at(-1)).toBe("stopped");
+  });
+
+  it("a refused failed close at the step limit is asked for again, and the failure gets its reason", async () => {
+    let phase = 0;
+    let retried = "";
+    const { manager, id, emitActivity } = setup(async (options) => {
+      const step = phase++;
+      // Five lookups, then a refused close as the sixth and last step.
+      if (step < 5) return call(`look-${step}`, "listTerminals", {});
+      if (step === 5) return closing("no-reason", { outcome: "failed" });
+      if (step === 6) {
+        retried = JSON.stringify(options.prompt);
+        return closing("with-reason", { outcome: "failed", summary: "The machine is offline" }, "The machine is offline, so I could not restart it.");
+      }
+      throw new Error(`Unexpected model call ${phase}`);
+    });
+    await manager.sendMessage(id, "Restart the dev server");
+    await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
+    expect(phase).toBe(7);
+    expect(retried).toContain("Your complete_task call was refused");
+    expect(results(manager, id)).toEqual([
+      expect.objectContaining({ completed: false }),
+      expect.objectContaining({ completed: true, outcome: "failed" }),
+    ]);
+    expect(manager.getSession(id)).toMatchObject({ taskCompleted: true, taskFailed: true });
+    expect(dots(emitActivity)).not.toContain("main-completed");
+    expect(dots(emitActivity).at(-1)).toBe("stopped");
+  });
+
+  it("a task without a plan closes as failed with a reason; the next request starts clean", async () => {
+    let phase = 0;
+    const { manager, id, emitActivity } = setup(async () => {
+      switch (phase++) {
+        case 0: return closing("failed", { outcome: "failed", summary: "The machine is offline" }, "I cannot reach the machine.");
+        case 1: return finish("done", "Answered", "Here is the answer.");
+        default: throw new Error(`Unexpected model call ${phase}`);
+      }
+    });
+    await manager.sendMessage(id, "Restart the dev server");
+    await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
+    expect(manager.getSession(id)!.taskFailed).toBe(true);
+    expect(results(manager, id)[0]).not.toHaveProperty("planId");
+    expect(dots(emitActivity).at(-1)).toBe("stopped");
+
+    await manager.sendMessage(id, "An unrelated question");
+    await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
+    expect(manager.getSession(id)).toMatchObject({ taskCompleted: true, taskFailed: false });
+    expect(dots(emitActivity).at(-1)).toBe("main-completed");
   });
 });

@@ -165,7 +165,7 @@ itself:
 
 | Verdict | Meaning |
 |---------|---------|
-| `pass` | the turn ends `completed`, or `failed` if its stream failed (`complete_task` was called, the plan is done or blocked/stalled, a plan-less stream called a non-lookup tool, or the budget gave up on a turn that never started work) |
+| `pass` | the turn ends `completed`, or `failed` if its stream failed or `complete_task` closed the task as failed (`complete_task` was called, the plan is done or blocked/stalled, a plan-less stream called a non-lookup tool, or the budget gave up on a turn that never started work) |
 | `nudged` | a `[Plan Continuation]` or `[System Invariant Violation]` message went into the inbox; the turn goes on |
 | `retry` | the stream failed with a plan owing steps; the turn waits out `stallRetryDelayMs`, then decides again |
 | `stalled` | the budget ran out on a plan, or on a plan-less turn that started work: `[Plan Stalled]` / `[Commander Stalled]` entry, dot `stopped`, durable `commander_stalled` milestone |
@@ -195,7 +195,20 @@ it (only possible in the same step) withdraws the completion. Once accepted it
 ends the response: the model is not asked for another step, so it cannot invent
 new work after declaring the task done. If the response has no reply text yet,
 the call's `summary` is added as the assistant's reply. It does not paint the
-dot: the dot follows the turn (`main-completed` when it ends).
+dot: the dot follows the turn (`main-completed` when it ends well; see the
+`failed` outcome below).
+
+It closes the task with an `outcome`. `completed` (the default) needs every plan
+step completed or skipped; a `failed` step refuses it, so a failure is never
+relabelled as skipped to get through. `failed` closes a task whose goal cannot
+be reached: it needs a `summary` saying why and, under a plan, at least one
+step marked `failed` (steps never reached may stay pending). A task closed as
+failed ends its turn `failed`, so the dot turns amber, not cyan — and so does a
+turn whose `failed` close was refused and never retried. The accepted result
+names the closed `planId`; the UI marks only that plan's panel and history card
+"Failed" (a plan-less failure marks none) and retires the panel when the
+user next speaks, as it does a finished plan. The check is `checkTaskOutcome`
+in `chat-plan.ts`.
 
 **`wait({ timeoutSeconds? })`** is the model's "nothing to tell the user,
 waiting on results". It ends the response; any result, the user speaking, or

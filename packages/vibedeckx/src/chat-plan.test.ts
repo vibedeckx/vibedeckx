@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ChatPlanState, chatPlanSchema, type ChatPlanInput } from "./chat-plan.js";
+import { ChatPlanState, chatPlanSchema, checkTaskOutcome, type ChatPlanInput } from "./chat-plan.js";
 import { ChatSessionManager } from "./chat-session-manager.js";
 import type { Storage } from "./storage/types.js";
 import type { ProcessManager } from "./process-manager.js";
@@ -95,5 +95,35 @@ describe("Commander task plans", () => {
     expect(await tools.setPlan.execute(input(), options)).toMatchObject({ success: true, plan: { goal: "Verify the change" } });
     await tools.runExecutor.execute({ executorName: "test" }, options);
     expect(getWorkspaceByProjectBranch).toHaveBeenCalledOnce();
+  });
+});
+
+describe("checkTaskOutcome", () => {
+  const withSteps = (statuses: Array<"pending" | "completed" | "failed" | "skipped">) => {
+    const state = new ChatPlanState();
+    const plan = state.apply(chatPlanSchema.parse({
+      goal: "Ship", completionCriteria: ["Deployed"],
+      steps: statuses.map((_, index) => ({ id: `s${index}`, title: `Step ${index}` })),
+    }));
+    state.apply(chatPlanSchema.parse({
+      ...plan, steps: plan.steps.map((step, index) => ({
+        ...step, status: statuses[index], ...(statuses[index] === "pending" ? {} : { result: "done" }),
+      })),
+    }));
+    return state;
+  };
+
+  it("completes only when every step is completed or skipped", () => {
+    expect(checkTaskOutcome(withSteps(["completed", "skipped"]), "completed", undefined)).toBeNull();
+    expect(checkTaskOutcome(withSteps(["completed", "pending"]), "completed", undefined)).toMatch(/unfinished/);
+    expect(checkTaskOutcome(withSteps(["failed", "pending"]), "completed", undefined)).toMatch(/"s0" failed/);
+    expect(checkTaskOutcome(new ChatPlanState(), "completed", undefined)).toBeNull();
+  });
+
+  it("fails only with a reason and, under a plan, a failed step; unreached steps may stay pending", () => {
+    expect(checkTaskOutcome(withSteps(["completed", "failed", "pending"]), "failed", "Deploy rejected")).toBeNull();
+    expect(checkTaskOutcome(withSteps(["completed", "failed"]), "failed", "  ")).toMatch(/summary/);
+    expect(checkTaskOutcome(withSteps(["completed", "pending"]), "failed", "Gave up")).toMatch(/No step/);
+    expect(checkTaskOutcome(new ChatPlanState(), "failed", "Machine offline")).toBeNull();
   });
 });

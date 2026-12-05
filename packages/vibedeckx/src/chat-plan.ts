@@ -25,6 +25,9 @@ export const chatPlanSchema = z.object({
 });
 
 export type ChatPlanInput = z.infer<typeof chatPlanSchema>;
+
+/** How complete_task closes the user's task: goal reached, or not reachable. */
+export type TaskOutcome = "completed" | "failed";
 export type ChatPlan = ChatPlanInput & { planId: string };
 
 /** Session-local MVP. Conversation tool results are the reconnect snapshot. */
@@ -104,4 +107,34 @@ export class ChatPlanState {
     this.nudges = 0;
     this.stalled = false;
   }
+}
+
+/**
+ * Whether complete_task may close the task with this outcome, given the plan.
+ * Returns the refusal message, or null when the task may close.
+ *
+ * - completed: every step is completed or skipped. A failed step is not
+ *   papered over: the model retries it or closes the task as failed.
+ * - failed: the reason is required, and a plan must show what failed (a
+ *   failed step), so the card and the closing agree. Steps never reached
+ *   after the failure may stay pending; a task without a plan just needs the
+ *   reason.
+ */
+export function checkTaskOutcome(state: ChatPlanState, outcome: TaskOutcome, summary: string | undefined): string | null {
+  const steps = state.current?.steps ?? [];
+  const failed = steps.filter((step) => step.status === "failed");
+  if (outcome === "failed") {
+    if (!summary?.trim()) return "Say in summary what failed and why: it is the user's account of the failed task.";
+    if (state.current && failed.length === 0) {
+      return "No step of the plan is marked failed. Call setPlan to record the step that failed (status \"failed\", result = what went wrong), then close the task as failed.";
+    }
+    return null;
+  }
+  if (failed.length > 0) {
+    return `Step ${failed.map((step) => `"${step.id}"`).join(", ")} failed, so the task is not completed. Retry it or try another way if that can still reach the goal; otherwise call complete_task with outcome "failed" and say why. Do not relabel a failed step as skipped.`;
+  }
+  if (steps.some((step) => step.status !== "completed" && step.status !== "skipped")) {
+    return "The plan still has unfinished steps. Update their results before completing the task.";
+  }
+  return null;
 }

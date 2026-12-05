@@ -10,7 +10,7 @@ import { randomUUID } from "crypto";
 import { AGENT_TYPES, DEFAULT_AGENT_TYPE } from "./agent-types.js";
 import { streamText, tool, stepCountIs } from "ai";
 import type { ModelMessage, ToolApprovalResponse, ToolSet } from "ai";
-import { ChatPlanState, chatPlanSchema } from "./chat-plan.js";
+import { ChatPlanState, chatPlanSchema, checkTaskOutcome, type TaskOutcome } from "./chat-plan.js";
 import { buildHistoryWindow } from "./session-history-window.js";
 import { generateText } from "ai";
 import {
@@ -86,6 +86,19 @@ interface ChatSession {
    * starts. Does NOT terminate the stream.
    */
   taskCompleted: boolean;
+  /**
+   * The accepted complete_task closed the task as failed: the goal was not
+   * reached. The turn then ends `failed` and the dot turns amber, not cyan.
+   * Set and cleared together with `taskCompleted`.
+   */
+  taskFailed: boolean;
+  /**
+   * The model tried to close the task as failed and was refused (e.g. no
+   * reason given). If the turn then ends without an accepted close, it ends
+   * `failed`: the model has said the task failed, so the dot must not turn
+   * cyan. Cleared with `taskFailed`.
+   */
+  failedCloseRefused: boolean;
   /**
    * The open turn, or null when the commander owes nothing to anyone. See
    * commander-turn.ts and docs/commander-turn-model-design.md.
@@ -993,7 +1006,11 @@ export class ChatSessionManager {
     const fresh = !session.pending.isOpen(item.kind, item.id);
     session.pending.register(item);
     session.turn.startedWork = true;
-    if (fresh) session.taskCompleted = false;
+    if (fresh) {
+      session.taskCompleted = false;
+      session.taskFailed = false;
+      session.failedCloseRefused = false;
+    }
   }
 
   /**
@@ -1201,6 +1218,17 @@ export class ChatSessionManager {
       // A failed stream with no plan behind it is the user's to retry: the
       // error entry is on screen and nothing was promised.
       if (outcome.error) return "pass";
+      // A refused failed close was the stream's last act (e.g. at the step
+      // limit): the model never answered the refusal, so the user has no
+      // reason for the failure yet. Ask for the close again, within the budget.
+      if (session.failedCloseRefused && outcome.steps.at(-1)?.toolCalls.includes("complete_task")) {
+        return this.nudgeNoTool(session, [
+          NO_TOOL_CORRECTION_PREFIX,
+          "Your complete_task call was refused (its result says why) and your response ended before you acted on it, so the task is not closed and the user has not been told why it failed.",
+          "- Call complete_task again with outcome \"failed\" and a summary saying what failed and why, after writing that to the user.",
+          "- Or, if the refusal shows the task can still go on, invoke the next step's tool now.",
+        ]);
+      }
       if (outcome.steps.some((step) => step.toolCalls.some((name) => !LOOKUP_TOOLS.has(name)))) {
         planState.nudges = 0;
         return "pass";
@@ -1238,7 +1266,7 @@ export class ChatSessionManager {
       "Nothing you started is running, so no event will wake you. Act now, in this turn:",
       "- invoke the tool that performs the next unfinished step (pass its stepId to runExecutor), or",
       "- call setPlan to record a step as failed/skipped with the reason, or set waitingOn if you truly need a user decision, or",
-      "- call complete_task if every step is actually done.",
+      "- call complete_task if every step is actually done, or complete_task with outcome \"failed\" if a step failed and the goal cannot be reached.",
       "Do not reply with text only.",
     ];
 
@@ -1275,7 +1303,7 @@ export class ChatSessionManager {
   }
 
   /** The no-plan half of the turn contract: a stream that invoked nothing but lookups. */
-  private nudgeNoTool(session: ChatSession): ContractVerdict {
+  private nudgeNoTool(session: ChatSession, correction?: string[]): ContractVerdict {
     const planState = session.planState;
     if (planState.nudges >= MAX_TURN_NUDGES) {
       // Fresh budget for the next violation; neither outcome injects anything, so this cannot loop.
@@ -1290,13 +1318,13 @@ export class ChatSessionManager {
     }
     planState.nudges++;
     console.log(`[ChatSession] watchdog: no action in stream for ${session.id}, injecting correction (attempt ${planState.nudges}/${MAX_TURN_NUDGES})`);
-    session.turn?.inbox.push({ source: "nudge", content: [
+    session.turn?.inbox.push({ source: "nudge", content: (correction ?? [
       NO_TOOL_CORRECTION_PREFIX,
       "You ended the turn without invoking a tool that acts — text and status lookups execute nothing.",
       "- If the user's task is fully done, call `complete_task` now.",
       "- If a step remains, invoke its tool now. Saying a step is running does not run it.",
       "Do not repeat a step whose result you already received.",
-    ].join("\n") });
+    ]).join("\n") });
     return "nudged";
   }
 
@@ -1949,6 +1977,8 @@ export class ChatSessionManager {
       abortController: null,
       eventListeningEnabled: false,
       taskCompleted: false,
+      taskFailed: false,
+      failedCloseRefused: false,
       turn: null,
       outside: [],
       turnStartedAt: null,
@@ -2004,13 +2034,15 @@ export class ChatSessionManager {
    * Cleared when a new turn or the user's next message starts a stream, and
    * by resetSession.
    */
-  markCompleted(sessionId: string): boolean {
+  markCompleted(sessionId: string, outcome: TaskOutcome = "completed"): boolean {
     const session = this.sessions.get(sessionId);
     if (!session) {
       console.debug(`[ChatSession] markCompleted: session ${sessionId} not found`);
       return false;
     }
     session.taskCompleted = true;
+    session.taskFailed = outcome === "failed";
+    session.failedCloseRefused = false;
     return true;
   }
 
@@ -2119,7 +2151,7 @@ export class ChatSessionManager {
       "PER-TURN TOOL INVARIANT: every assistant turn you produce MUST contain at least one tool_use block, and the LAST step of the turn must be one of these — a lookup followed by narration does not count:",
       "  1. Invoke a tool that performs the next action (runExecutor, runInTerminal, spawnAgentSession, sendToAgentSession). After one of these succeeds your response ends by itself and the result wakes you as an event.",
       "  2. Invoke `wait` when work you started is still running and you have nothing to tell the user.",
-      "  3. Invoke `complete_task` to declare the user's overall goal achieved (only once nothing you started is still running).",
+      "  3. Invoke `complete_task` to declare the user's overall goal achieved — or, with outcome \"failed\", not achievable (only once nothing you started is still running).",
       "  4. Invoke `setPlan` to record a step as failed/skipped, or with `waitingOn` set because you genuinely need a user decision.",
       "  5. The user explicitly aborts.",
       "Pure text turns are invalid when nothing you started is still running — the system will detect the violation and inject a correction asking you to invoke a tool. Do not chat conversationally between turns; carry any explanation inside the same turn as a tool call. While work you started is still running, a text reply to the user is fine: its result will wake you.",
@@ -2136,6 +2168,7 @@ export class ChatSessionManager {
       "Broad goals or ambiguous scope requireConfirmation=true: the user reviews the task card before work starts. Explicit user-specified steps may use false. After a plan is rejected, ask what to change and wait for user feedback before resubmitting. This is an exception to the per-turn tool invariant: a text-only clarification is allowed while the plan is blocked. Never bypass rejection or execute it anyway.",
       "Use setPlan to update progress before actions and after actual completion events. Tool acceptance only means started, not completed. Include a short result explaining the evidence. Agent turn completion may still need tests. Skip unnecessary conditional steps with a reason. Never invent results.",
       "Keep the goal and steps stable during progress updates. Changes to scope require renewed confirmation. Do not call complete_task until required steps and completion criteria are satisfied.",
+      "When a step fails, record it as failed with what went wrong. Retry or try another way when that can still reach the goal; when it cannot, close the task with complete_task outcome \"failed\" and say why. Never relabel a failed step as skipped to get the task completed.",
       "A step whose executor run is still in flight cannot be marked completed; setPlan refuses it until the run's Process Finished event has arrived. If the next step needs a user decision, call setPlan with waitingOn describing what you need and stop; it clears when the user replies.",
       "When you run an executor for a plan step, pass that step's stepId. Its Process Finished event names the operationId and step it settles; use only such linked events as evidence for a step. An exit code is a fact, not acceptance — judge the step against its completion criteria. Events marked as not started by you never settle a step.",
       "</task-plans>",
@@ -2145,7 +2178,7 @@ export class ChatSessionManager {
 
     sections.push(
       "  <lifecycle-tools>",
-      "  - complete_task: call this when the user's overall task in this workspace is fully accomplished and no further work is needed. Marks the workspace dot 'main-completed' (cyan). Does NOT terminate the chat — the user can still send follow-up messages. Use this instead of ending a turn with bare text when you believe the task is done. Your completion summary and this call belong in the same turn — invoke complete_task in the very turn where you conclude the work is finished, not in a follow-up turn. Once it is accepted your response ends. Refused while work you started is still running.",
+      "  - complete_task: call this when the user's overall task in this workspace is fully accomplished and no further work is needed. Marks the workspace dot 'main-completed' (cyan). Does NOT terminate the chat — the user can still send follow-up messages. Use this instead of ending a turn with bare text when you believe the task is done. With outcome \"failed\" it closes a task whose goal cannot be reached (the dot turns amber instead). Your completion summary and this call belong in the same turn — invoke complete_task in the very turn where you conclude the work is finished, not in a follow-up turn. Once it is accepted your response ends. Refused while work you started is still running.",
       "  - wait: when work you started is still running and you have nothing to tell the user, call wait instead of replying. You are woken when any of it reports back, the user speaks, or the timeout passes. It does not stop anything.",
       "  </lifecycle-tools>",
     );
@@ -2300,18 +2333,21 @@ export class ChatSessionManager {
       }),
       complete_task: tool({
         description:
-          "Signal that the user's overall task in this workspace is fully accomplished. " +
-          "Call this when no further work is needed — every required action has been taken, verified, and any external events have arrived. " +
+          "Close the user's overall task in this workspace, as achieved (outcome \"completed\", the default) or as not achievable (outcome \"failed\"). " +
+          "Call it with \"completed\" when no further work is needed — every required action has been taken, verified, and any external events have arrived. " +
+          "Call it with \"failed\" when the goal cannot be reached (a step failed and retrying or another approach will not fix it, or something only the user can resolve blocks it): record the failed step with setPlan first, and say in summary what failed and why. Never mark a failed step skipped to complete the task. " +
           "Refused while work you started (a run, a coding agent, a terminal command) is still running: wait for its result first, and never call it in the response that starts such work. " +
           "Once it is accepted your response ends, so write your closing summary before calling it. " +
-          "This marks the workspace dot 'main-completed' (cyan). It does NOT terminate the chat — the user can still send follow-up messages, which will move the workspace back to 'main-running'.",
+          "This marks the workspace dot 'main-completed' (cyan), or amber for a failed task. It does NOT terminate the chat — the user can still send follow-up messages, which will move the workspace back to 'main-running'.",
         inputSchema: z.object({
+          outcome: z.enum(["completed", "failed"]).default("completed")
+            .describe("\"completed\" when the goal is achieved; \"failed\" when it cannot be reached."),
           summary: z
             .string()
             .optional()
-            .describe("Brief 1-sentence summary of what was accomplished. Shown to the user as your reply only if you have not written one in this response."),
+            .describe("Brief 1-sentence summary of what was accomplished, or for a failed task what failed and why (required then). Shown to the user as your reply only if you have not written one in this response."),
         }),
-        execute: async ({ summary }) => {
+        execute: async ({ outcome = "completed", summary }) => {
           if (!sessionId) {
             return { completed: false, message: "No session context available." };
           }
@@ -2328,17 +2364,29 @@ export class ChatSessionManager {
             return { completed: false, message: "New messages arrived that you have not read yet (results of your work, or the user). They follow this response; read them before completing." };
           }
           // Once per turn: the turn is already declared finished.
-          if (session?.taskCompleted) return { completed: true, message: "Task already marked complete." };
-          if (planState?.current?.steps.some((step) => step.status !== "completed" && step.status !== "skipped")) {
-            return { completed: false, message: "The plan still has unfinished steps. Update their results before completing the task." };
+          if (session?.taskCompleted) {
+            return session.taskFailed
+              ? { completed: true, outcome: "failed", message: "Task already closed as failed." }
+              : { completed: true, outcome: "completed", message: "Task already marked complete." };
           }
-          const ok = this.markCompleted(sessionId);
+          const verdict = planState ? checkTaskOutcome(planState, outcome, summary) : null;
+          if (verdict) {
+            if (session && outcome === "failed") session.failedCloseRefused = true;
+            return { completed: false, message: verdict };
+          }
+          // The plan this close settles; the UI marks only that plan failed.
+          const closedPlanId = planState?.current?.planId;
+          const ok = this.markCompleted(sessionId, outcome);
           if (!ok) {
             return { completed: false, message: "Session not found." };
           }
           if (planState) planState.current = null;
+          if (outcome === "failed") {
+            return { completed: true, outcome, ...(closedPlanId ? { planId: closedPlanId } : {}), message: `Task closed as failed: ${summary!.trim()}` };
+          }
           return {
             completed: true,
+            outcome,
             message: summary
               ? `Task marked complete: ${summary}`
               : "Task marked complete.",
@@ -3125,7 +3173,11 @@ export class ChatSessionManager {
     this.broadcastTurnState(session);
     // `complete_task` declares the turn finished, once. A new turn — or the
     // user asking for more — is fresh work again.
-    if (turn.streams === 1 || arrivals.some((arrival) => arrival.source === "user")) session.taskCompleted = false;
+    if (turn.streams === 1 || arrivals.some((arrival) => arrival.source === "user")) {
+      session.taskCompleted = false;
+      session.taskFailed = false;
+      session.failedCloseRefused = false;
+    }
     if (this.drivesDot(session)) this.emitChatActivity(session, "main-running");
 
     await this.runStream(session, [...this.historyPrefix(session), ...turn.messages]);
@@ -3230,7 +3282,10 @@ export class ChatSessionManager {
         this.endTurn(session, "stalled");
         return;
       case "pass":
-        this.endTurn(session, outcome.error ? "failed" : "completed");
+        // A task closed as failed ends its turn failed too: amber, not cyan.
+        // So does one the model tried to close as failed but never closed.
+        this.endTurn(session, outcome.error
+          || (session.taskCompleted ? session.taskFailed : session.failedCloseRefused) ? "failed" : "completed");
         return;
     }
   }
@@ -3778,6 +3833,8 @@ export class ChatSessionManager {
     session.store.nextIndex = 0;
     session.status = "stopped";
     session.taskCompleted = false;
+    session.taskFailed = false;
+    session.failedCloseRefused = false;
 
     // Broadcast clearAll + status to connected subscribers
     const clearPatch = ConversationPatch.clearAll();

@@ -37,7 +37,7 @@ describe("task plan cards", () => {
     const host = document.createElement("div");
     const root = createRoot(host);
     try {
-      await act(async () => root.render(<TaskPlanCard plan={stopped} cancelled />));
+      await act(async () => root.render(<TaskPlanCard plan={stopped} closed="cancelled" />));
       expect(host.textContent).toContain("Cancelled · 1/3");
       expect(host.textContent).not.toContain("Waiting for you");
       expect(host.querySelectorAll(".animate-spin")).toHaveLength(0);
