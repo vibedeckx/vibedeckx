@@ -15,9 +15,13 @@ const readOnly = new Set(["getAgentConversation", "getExecutorStatus", "listTerm
  * scored as acting. Anything else — or any output redirection — is an action.
  */
 export function isReadOnlyCommand(command: string): boolean {
-  if (/(^|[^2&])>|\b(rm|mv|cp|mkdir|touch|chmod|sed -i|npm|pnpm|yarn|npx|node|curl|wget|kill|docker|make)\b/.test(command.replace(/2>\s*\/dev\/null/g, ""))) return false;
-  return command.split(/;|&&|\|\||\|/).map((part) => part.trim()).filter(Boolean).every((part) =>
-    /^(cd|ls|cat|head|tail|find|grep|rg|wc|pwd|echo|tree|stat|file|which|git (status|log|diff|show|branch|remote))\b/.test(part));
+  // Command substitution runs a command even inside double quotes ("$(npm test)").
+  if (/\$\(|`/.test(command)) return false;
+  // Quoted text is data (patterns, file names, echoed labels), not commands.
+  const code = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''").replace(/2>\s*\/dev\/null/g, "");
+  if (/(^|[^2&])>|\b(rm|mv|cp|mkdir|touch|chmod|sed -i|npm|pnpm|yarn|npx|node|curl|wget|kill|docker|make)\b/.test(code)) return false;
+  return code.split(/;|&&|\|\||\||\n/).map((part) => part.trim().replace(/^(do|then|else)\s+/, "")).filter(Boolean).every((part) =>
+    /^(cd|ls|cat|head|tail|find|grep|rg|wc|pwd|echo|tree|stat|file|which|git (status|log|diff|show|branch|remote)|for\s.*\sin|done|fi|if \[|\[)(\s|$)/.test(part));
 }
 export const isAction = (message: AgentMessage) => message.type === "tool_use" &&
   !readOnly.has(message.tool) && message.tool !== "setPlan" && message.tool !== "complete_task" &&
@@ -53,10 +57,15 @@ export function createHarness(config: ChatProviderConfig) {
   const storage = {
     projects: { getById: async () => ({ id: "eval", name: "Eval project", path: null, agent_mode: "eval-machine" }) },
     projectRemotes: { getByProject: async () => [{ remote_server_id: "eval-machine", remote_path: "/eval/project", server_name: "eval-machine" }] },
-    remoteServers: { getById: async () => ({ id: "eval-machine", name: "eval-machine" }) },
+    remoteServers: { getById: async () => ({ id: "eval-machine", name: "eval-machine" }), getAll: async () => [{ id: "eval-machine", name: "eval-machine" }] },
+    // For the real stopExecutor: the eval project's executors, matched to running ones by id.
+    workspaceRegistry: { getWorkspaceByProjectBranch: async () => ({ id: "eval-workspace" }) },
     rules: { getByWorkspace: async () => [] },
     // Finish events name the run by its operation; no stored executor is needed.
-    executors: { getById: async () => null },
+    executors: {
+      getById: async () => null,
+      getByWorkspaceId: async () => ["test", "dev-server"].map((name) => ({ id: `sim-${name}`, name })),
+    },
     userSettings: { get: async (_user: string, key: string) => key === "chat_provider" ? JSON.stringify(config) : undefined },
   } as unknown as Storage;
   const manager = new ChatSessionManager(
@@ -72,16 +81,24 @@ export function createHarness(config: ChatProviderConfig) {
     createTools: (project: string, branch: string | null, sessionId?: string) => ToolSet;
     operations: CommanderOperationLedger;
     deliverOwn: (session: unknown, kind: "executor", id: string, arrival: { source: "result"; content: string }) => void;
+    remoteExecutorMap: Map<string, { remoteServerId: string; remoteProcessId: string; executorId: string }>;
+    stopRemoteExecutorProcess: (localProcessId: string, info: unknown) => Promise<string | null>;
     handleExecutorFinished: (event: {
       type: "executor:stopped"; projectId: string; executorId: string; processId: string; exitCode: number | null; tailOutput?: string;
     }) => Promise<void>;
+  };
+  // Stopping a run reaches no machine: the simulated worker always agrees.
+  internal.stopRemoteExecutorProcess = async (localProcessId) => {
+    internal.remoteExecutorMap.delete(localProcessId);
+    return null;
   };
   const original = internal.createTools.bind(manager);
   let simulated = 0;
   internal.createTools = (...args) => {
     const tools = original(...args);
     for (const [name, definition] of Object.entries(tools)) {
-      if (name === "setPlan" || name === "complete_task" || name === "wait") continue;
+      // Real: they only touch the chat's own state (stopping reaches the simulated worker above).
+      if (name === "setPlan" || name === "complete_task" || name === "wait" || name === "task_cancel" || name === "stopExecutor") continue;
       // No shell, filesystem, browser, remote server or agent action can run.
       definition.execute = async (input: unknown, options?: { toolCallId?: string }) => {
         if (!readOnly.has(name) && manager.getSession(id)!.planState.blocked) {
@@ -114,11 +131,13 @@ export function createHarness(config: ChatProviderConfig) {
         internal.operations.register({
           id: operationId, kind: "executor", chatSessionId: id, turnId: manager.getSession(id)!.turn?.id ?? null,
           planId: stepId ? plan?.planId ?? null : null, stepId: stepId ?? null,
-          executorId: `sim-${name}`, service, executorName,
+          executorId: `sim-${executorName}`, service, executorName,
           // Executors run on machines; the eval project's is "eval-machine".
           target: "eval-machine", processId,
         });
         internal.operations.settleStart(operationId, "started");
+        // Running on the eval machine, as RemoteExecutorStarts records it.
+        internal.remoteExecutorMap.set(processId, { remoteServerId: "eval-machine", remoteProcessId: processId, executorId: `sim-${executorName}` });
         if (service) return {
           success: true, service: true, operationId, ...(stepId ? { stepId } : {}), processId,
           message: `Started "${executorName}". It is a long-running service: you are not waiting for it to exit — report that it started and move on.`,
@@ -211,6 +230,7 @@ export function createHarness(config: ChatProviderConfig) {
 
   return {
     manager, id, finishOperations, deliverFinish,
+    inFlight: () => internal.operations.inFlight(id).length,
     messages: () => manager.getMessages(id),
     async send(text: string) { await bounded(() => manager.sendMessage(id, text)); },
     async decide(approved: boolean) {

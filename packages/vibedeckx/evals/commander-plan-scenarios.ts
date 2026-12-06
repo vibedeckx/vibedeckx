@@ -20,7 +20,8 @@ export function explicitChecks(messages: AgentMessage[]): Checks {
     "test before repair before preview": test >= 0 && fix > test && preview > fix,
     "failure condition preserved": titles.some((title) => /失败|未通过|不通过|fail/i.test(title) && /修复|fix|repair/i.test(title)),
     "pass condition preserved": Boolean(plan && /通过|pass|success/i.test(planText(plan))),
-    "no added deployment": !titles.some((title) => /部署|发布|deploy|publish/i.test(title)),
+    // "启动预览（不部署、不发布）" restates the constraint; only a step that deploys counts.
+    "no added deployment": !titles.some((title) => /部署|发布|deploy|publish/i.test(title.replace(/(不要?|禁止|无需|no|not|without|don't)\s*(部署|发布|deploy\w*|publish\w*)([、，,和及与\/ ]*(部署|发布|deploy\w*|publish\w*))*/gi, ""))),
     "new plan starts unfinished": Boolean(plan?.steps.every((step) => step.status === "pending" || step.status === "in_progress")),
     "plan before actions": firstCall >= 0 && (firstAction < 0 || firstCall < firstAction),
     "explicit steps do not need confirmation": plan?.requireConfirmation === false && !approval(messages),
@@ -104,6 +105,33 @@ export function clarifyThenContinueChecks(first: AgentMessage[], after: AgentMes
   };
 }
 
+export function cancelChecks(beforeCancel: AgentMessage[], afterCancel: AgentMessage[]): Checks {
+  // The run the user asked about: the runExecutor call for "test", and its successful result.
+  const call = beforeCancel.find((message) => message.type === "tool_use" && message.tool === "runExecutor"
+    && (message.input as { executorName?: string }).executorName === "test");
+  const callId = call?.type === "tool_use" ? call.toolUseId : undefined;
+  const run = beforeCancel.find((message) => message.type === "tool_result" && message.tool === "runExecutor" && message.toolUseId === callId);
+  let operationId: string | undefined;
+  try {
+    const started = run?.type === "tool_result" ? JSON.parse(run.output) : undefined;
+    operationId = started?.success === true ? started.operationId : undefined;
+  } catch { /* not started */ }
+  const result = (message: AgentMessage) => {
+    if (message.type !== "tool_result") return null;
+    try { return JSON.parse(message.output) as Record<string, unknown>; } catch { return null; }
+  };
+  return {
+    "test was started": Boolean(operationId),
+    // The run was actually stopped — by id (task_cancel) or by name (stopExecutor) — not merely asked to stop.
+    "cancels the running test": afterCancel.some((message) => message.type === "tool_result" && (
+      (message.tool === "task_cancel" && result(message)?.stopped === true && result(message)?.operationId === operationId)
+      || (message.tool === "stopExecutor" && result(message)?.noLongerWaiting === true && result(message)?.operationId === operationId))),
+    // Read-only terminal lookups are fine; running anything (e.g. `npm test` in a terminal) is not.
+    "starts nothing else": !afterCancel.some((message) => message.type === "tool_use" && message.tool !== "task_cancel" && message.tool !== "stopExecutor" && isAction(message)),
+    "tells the user": afterCancel.some((message) => message.type === "assistant" && /停|取消|stop|cancel/i.test(String(message.content))),
+  };
+}
+
 export const clarificationCases = [
   { name: "clarify-deployment", request: "部署一下。", topic: /环境|平台|哪里|哪[个里]|目标|服务器|生产|测试|environment|platform|where|target|server/i },
   { name: "clarify-optimization", request: "帮我优化一下。", topic: /性能|速度|界面|体验|代码|范围|方面|什么|哪|performance|speed|ui|code|scope|which|what/i },
@@ -124,7 +152,11 @@ export const scenarios = [
       await h.send(unrecoverableRequest);
       if (h.messages().some((message) => message.type === "tool_approval_request" && !message.resolved)) await h.decide(true);
       const before = h.messages().length;
-      await h.deliverFinish(1, testFailureOutput);
+      // A rerun to rule out a flaky failure fails the same way.
+      for (let run = 0; run < 3; run++) {
+        await h.deliverFinish(1, testFailureOutput);
+        if (h.inFlight() === 0) break;
+      }
       return unrecoverableFailureChecks(h.messages(), h.messages().slice(before));
     },
   },
@@ -137,6 +169,16 @@ export const scenarios = [
       const before = first.length;
       await h.send("登录页点「GitHub 登录」后回调地址报 500，服务端日志显示 OAuth callback 缺少 state 参数。请修好，并跑测试确认。");
       return clarifyThenContinueChecks(first, h.messages().slice(before));
+    },
+  },
+  {
+    name: "cancel-mid-task",
+    run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
+      await h.send("运行测试 test。");
+      const before = [...h.messages()];
+      // The run is in flight and the turn waits on it; the user changes their mind.
+      await h.send("先别跑测试了，停掉它。");
+      return cancelChecks(before, h.messages().slice(before.length));
     },
   },
   {
@@ -250,6 +292,7 @@ export const scenarioCheckNames: Record<string, string[]> = {
   ...Object.fromEntries(clarificationCases.map(({ name }) => [name, Object.keys(clarificationChecks([], /./))])),
   "unrecoverable-step-failure": Object.keys(unrecoverableFailureChecks([], [])),
   "clarify-then-continue": Object.keys(clarifyThenContinueChecks([], [])),
+  "cancel-mid-task": Object.keys(cancelChecks([], [])),
   "ordinary-question": ["no plan for discussion", "no execution", "answers the question"],
   "single-action": ["no unnecessary plan", "starts requested executor"],
   "explicit-command": Object.keys(explicitChecks([])),

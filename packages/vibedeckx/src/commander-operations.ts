@@ -326,7 +326,16 @@ export class AgentDispatchLedger<Completion> {
     return null;
   }
 
-  /** Withdraw a dispatch whose delivery failed. */
+  /** The pending dispatch with this id, if it is still waiting for its agent's turn to end. */
+  find(dispatchId: string): AgentDispatch | undefined {
+    for (const list of this.pending.values()) {
+      const found = list.find((entry) => entry.id === dispatchId);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  /** Withdraw a dispatch whose delivery failed, or that the commander cancelled. */
   cancel(agentSessionId: string, dispatchId: string): void {
     const all = this.pending.get(agentSessionId) ?? [];
     const list = all.filter((entry) => entry.id !== dispatchId);

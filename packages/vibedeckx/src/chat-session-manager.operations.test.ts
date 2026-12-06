@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ChatSessionManager } from "./chat-session-manager.js";
 import { openTurn as newTurn } from "./commander-turn.js";
+import { chatPlanSchema } from "./chat-plan.js";
 
 /** A turn whose first stream already took its opening message. */
 const openTurn = (...args: Parameters<typeof newTurn>) => ({ ...newTurn(...args), inbox: [] });
@@ -11,7 +12,7 @@ import type { RemotePatchCache } from "./remote-patch-cache.js";
 import type { RemoteExecutorStarts, RemoteStartOutcome, RemoteStartRequest } from "./remote-executor-starts.js";
 import type { Storage } from "./storage/types.js";
 import type { RemoteSessionLifecycleAdapter } from "./remote-session-lifecycle.js";
-import type { RemoteSessionInfo } from "./server-types.js";
+import type { RemoteExecutorInfo, RemoteSessionInfo } from "./server-types.js";
 import type { ProxyResult } from "./utils/remote-proxy.js";
 
 const proxy = vi.hoisted(() => ({
@@ -81,6 +82,7 @@ function setup(opts: {
       getById: vi.fn(async () => executor),
     },
     remoteServers: { getById: vi.fn(async () => ({ id: "srv" })), getAll: vi.fn(async () => []) },
+    remoteExecutorProcesses: { markFinished: vi.fn(async () => {}) },
     projectRemotes: {
       getByProjectAndServer: vi.fn(async () => ({ remote_path: "/remote/repo" })),
       getByProject: vi.fn(async () => [{ remote_server_id: "srv", remote_path: "/remote/repo" }]),
@@ -115,7 +117,8 @@ function setup(opts: {
       return { ok: true, status: 200, data: {} };
     };
   }
-  const manager = new ChatSessionManager(storage, agentSessionManager, remoteSessionMap, new Map(), {} as RemotePatchCache);
+  const remoteExecutorMap = new Map<string, RemoteExecutorInfo>();
+  const manager = new ChatSessionManager(storage, agentSessionManager, remoteSessionMap, remoteExecutorMap, {} as RemotePatchCache);
   const lifecycleStart = vi.fn(async () => opts.spawn?.(bus));
   manager.setSessionLifecycle({ start: lifecycleStart } as unknown as RemoteSessionLifecycleAdapter);
   manager.setEventBus(bus);
@@ -157,7 +160,15 @@ function setup(opts: {
     { prompt: "do it", agentType: "claude-code" },
     { toolCallId, messages: [], abortSignal: new AbortController().signal },
   ) as Promise<ToolResult>;
-  return { manager, chatId, bus, run, send, spawnAgent, stop, settle, delivered, start, remoteStart, sendUserMessage };
+  const cancel = (operationId: string) => tools.task_cancel.execute?.(
+    { operationId },
+    { toolCallId: `cancel-${operationId}`, messages: [], abortSignal: new AbortController().signal },
+  ) as Promise<ToolResult>;
+  const stopByName = (executorName: string) => tools.stopExecutor.execute?.(
+    { executorName },
+    { toolCallId: `stop-${executorName}`, messages: [], abortSignal: new AbortController().signal },
+  ) as Promise<ToolResult>;
+  return { manager, chatId, bus, run, send, spawnAgent, stop, settle, delivered, start, remoteStart, sendUserMessage, cancel, stopByName, remoteExecutorMap, remoteSessionMap, storage };
 }
 
 describe("commander executor operations", () => {
@@ -824,3 +835,158 @@ describe("work of a stopped turn", () => {
   });
 });
 
+
+describe("task_cancel", () => {
+  const completed = (sessionId: string, turnEndEntryIndex: number) => ({
+    type: "session:taskCompleted" as const, projectId: "p1", branch: "dev", sessionId, summaryText: "done", turnEndEntryIndex,
+  });
+  it("stops a run on its machine, stops waiting for it, and keeps its late exit out of the turn", async () => {
+    const { manager, chatId, run, stop, settle, delivered, cancel, remoteExecutorMap, storage } = setup({ remote: true });
+    const result = await run("call-1");
+    const processId = String(result.processId);
+    // What RemoteExecutorStarts records for a started process.
+    remoteExecutorMap.set(processId, { remoteServerId: "srv", remoteProcessId: "rp-1", executorId: "e1" });
+    const calls: string[] = [];
+    proxy.handler = async (method, path) => { calls.push(`${method} ${path}`); return { ok: true, status: 200, data: {} }; };
+    expect(manager.getSession(chatId)!.pending.isOpen("executor", "call-1")).toBe(true);
+
+    const cancelled = await cancel("call-1");
+    expect(cancelled).toMatchObject({ success: true, stopped: true, operationId: "call-1", kind: "executor", stillRunning: [] });
+    expect(calls).toEqual(["POST /api/executor-processes/rp-1/stop"]);
+    expect(remoteExecutorMap.has(processId)).toBe(false);
+    expect(storage.remoteExecutorProcesses.markFinished).toHaveBeenCalledWith(processId, 0, "killed");
+    expect(manager.getSession(chatId)!.pending.outcomeOf("executor", "call-1")).toBe("cancelled");
+
+    stop(processId, 143);
+    await settle();
+    expect(delivered).toEqual([]);
+  });
+
+  it("stopExecutor on a run this chat waits on ends the wait the same way", async () => {
+    const { manager, chatId, run, stop, settle, delivered, stopByName, remoteExecutorMap } = setup({ remote: true });
+    const result = await run("call-1");
+    const processId = String(result.processId);
+    remoteExecutorMap.set(processId, { remoteServerId: "srv", remoteProcessId: "rp-1", executorId: "e1" });
+    proxy.handler = async () => ({ ok: true, status: 200, data: {} });
+    expect(await stopByName("build")).toMatchObject({ success: true, operationId: "call-1", noLongerWaiting: true });
+    expect(manager.getSession(chatId)!.pending.outcomeOf("executor", "call-1")).toBe("cancelled");
+    stop(processId, 143);
+    await settle();
+    expect(delivered).toEqual([]);
+  });
+
+  it("keeps waiting when the machine refuses the stop, and does not ask to close the step", async () => {
+    const { manager, chatId, run, cancel, remoteExecutorMap } = setup({ remote: true });
+    manager.getSession(chatId)!.planState.apply(chatPlanSchema.parse({
+      goal: "Build", completionCriteria: ["Built"], requireConfirmation: false, steps: [{ id: "build", title: "Build" }],
+    }));
+    const result = await run("call-1", { stepId: "build" });
+    remoteExecutorMap.set(String(result.processId), { remoteServerId: "srv", remoteProcessId: "rp-1", executorId: "e1" });
+    proxy.handler = async () => ({ ok: false, status: 502, data: { error: "offline" } });
+    const refused = await cancel("call-1");
+    expect(refused).toMatchObject({ success: true, stopped: false, stepId: "build", message: expect.stringContaining("still waiting") });
+    expect(refused.message).not.toMatch(/Record plan step/);
+    expect(manager.getSession(chatId)!.pending.isOpen("executor", "call-1")).toBe(true);
+  });
+
+  it("a run that exits on its own while the stop is out is reported as finished, its result delivered once", async () => {
+    const { manager, chatId, run, stop, settle, delivered, cancel, remoteExecutorMap } = setup({ remote: true });
+    const result = await run("call-1");
+    const processId = String(result.processId);
+    remoteExecutorMap.set(processId, { remoteServerId: "srv", remoteProcessId: "rp-1", executorId: "e1" });
+    proxy.handler = async () => {
+      // The process exits on its own; by the time the stop reaches the worker there is nothing left to stop.
+      stop(processId, 0);
+      await settle();
+      await settle();
+      return { ok: false, status: 404, data: { error: "Process not running" } };
+    };
+    const raced = await cancel("call-1");
+    expect(raced).toMatchObject({ success: true, stopped: false, message: expect.stringContaining("finished before it could be stopped") });
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatch(/Process Finished/);
+    expect(manager.getSession(chatId)!.pending.outcomeOf("executor", "call-1")).toBe("completed");
+  });
+
+  it("the exit the stop itself causes, arriving before the stop's answer, is not the turn's answer", async () => {
+    const { manager, chatId, run, stop, settle, delivered, cancel, remoteExecutorMap } = setup({ remote: true });
+    const result = await run("call-1");
+    const processId = String(result.processId);
+    remoteExecutorMap.set(processId, { remoteServerId: "srv", remoteProcessId: "rp-1", executorId: "e1" });
+    proxy.handler = async () => {
+      // The worker kills the process; its monitor reports the exit before the stop's reply arrives.
+      stop(processId, 143);
+      await settle();
+      await settle();
+      return { ok: true, status: 200, data: {} };
+    };
+    expect(await cancel("call-1")).toMatchObject({ success: true, stopped: true });
+    expect(delivered).toEqual([]);
+    // Recorded as what it was: stopped by us, not a failed run.
+    expect(manager.getSession(chatId)!.pending.outcomeOf("executor", "call-1")).toBe("cancelled");
+    expect(await cancel("call-1")).toMatchObject({ stopped: false, message: expect.stringContaining("already ended (cancelled)") });
+  });
+
+  it("withdraws a just-spawned agent's first task the same way", async () => {
+    const { manager, chatId, spawnAgent, cancel } = setup({
+      spawn: async () => ({ kind: "activated", view: { sessionId: "new-agent", userEntryIndex: 0 } }),
+    });
+    await spawnAgent("call-1");
+    expect(manager.getSession(chatId)!.pending.isOpen("agent_dispatch", "call-1")).toBe(true);
+    const calls: string[] = [];
+    proxy.handler = async (method, path) => { calls.push(`${method} ${path}`); return { ok: true, status: 200, data: {} }; };
+    expect(await cancel("call-1")).toMatchObject({ success: true, stopped: false, kind: "agent_dispatch" });
+    expect(calls).toEqual([]);
+    expect(manager.getSession(chatId)!.pending.outcomeOf("agent_dispatch", "call-1")).toBe("cancelled");
+  });
+  it("does not cancel a start that is not confirmed yet: it stays owed", async () => {
+    const { manager, chatId, run, cancel } = setup({ remote: true, remoteStart: async () => ({ kind: "unknown", error: "Remote server unreachable" }) as RemoteStartOutcome });
+    await run("call-1");
+    expect(manager.getSession(chatId)!.pending.isOpen("executor", "call-1")).toBe(true);
+    expect(await cancel("call-1")).toMatchObject({ success: true, stopped: false, message: expect.stringContaining("has not been confirmed") });
+    expect(manager.getSession(chatId)!.pending.isOpen("executor", "call-1")).toBe(true);
+  });
+
+  it("answers \"not running\" for finished or unknown work, without failing", async () => {
+    const { run, stop, settle, cancel } = setup({ remote: true });
+    const result = await run("call-1");
+    stop(String(result.processId));
+    await settle();
+    expect(await cancel("call-1")).toMatchObject({ success: true, stopped: false, message: expect.stringContaining("already ended (completed)") });
+    expect(await cancel("nope")).toMatchObject({ success: true, stopped: false, message: expect.stringContaining('nothing you started has the id "nope"') });
+  });
+
+  it("withdraws an agent dispatch without stopping the agent, and no longer takes its turn end as the answer", async () => {
+    const agent = { id: AGENT, status: "stopped", entries: 2 };
+    const { manager, chatId, bus, send, settle, delivered, cancel } = setup({ agent });
+    await send("call-1");
+    agent.status = "running";
+    expect(manager.getSession(chatId)!.pending.isOpen("agent_dispatch", "call-1")).toBe(true);
+    const calls: string[] = [];
+    proxy.handler = async (method, path) => { calls.push(`${method} ${path}`); return { ok: true, status: 200, data: {} }; };
+
+    // Its current turn may already be a queued or new task, not this one: nothing is sent to it.
+    expect(await cancel("call-1")).toMatchObject({ success: true, stopped: false, kind: "agent_dispatch", message: expect.stringContaining("was not stopped") });
+    expect(calls).toEqual([]);
+    expect(manager.getSession(chatId)!.pending.outcomeOf("agent_dispatch", "call-1")).toBe("cancelled");
+
+    bus.emit(completed(AGENT, 5));
+    await settle();
+    expect(delivered).toEqual([]);
+  });
+  it("stops watching a terminal without calling it completed", async () => {
+    const { manager, chatId, cancel } = setup();
+    const pending = manager.getSession(chatId)!.pending;
+    pending.register({ kind: "terminal_watch", id: "term-1", label: "output of terminal term-1" });
+    expect(await cancel("term-1")).toMatchObject({ success: true, stopped: true, kind: "terminal_watch", message: expect.stringContaining("keeps running") });
+    expect(pending.outcomeOf("terminal_watch", "term-1")).toBe("cancelled");
+  });
+
+  it("does not cancel a coding agent that is still starting", async () => {
+    const { manager, chatId, cancel } = setup();
+    const pending = manager.getSession(chatId)!.pending;
+    pending.register({ kind: "spawn", id: "spawn-1", label: "a coding agent being started" });
+    expect(await cancel("spawn-1")).toMatchObject({ success: true, stopped: false });
+    expect(pending.isOpen("spawn", "spawn-1")).toBe(true);
+  });
+});

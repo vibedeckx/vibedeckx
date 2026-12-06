@@ -6,7 +6,7 @@ export const chatPlanSchema = z.object({
   goal: z.string().trim().min(1).max(500),
   completionCriteria: z.array(z.string().trim().min(1).max(500)).min(1).max(12),
   requireConfirmation: z.boolean().default(true).describe(
-    "False only when the user spelled out the steps themselves. If you worked out the steps or the completion criteria (a broad goal, \"you decide the steps\"), it must be true.",
+    "False only when the user spelled out the steps themselves. If you worked out the steps (a broad goal, \"you decide the steps\"), it must be true. Writing the completion criteria yourself does not count.",
   ),
   waitingOn: z.string().trim().min(1).max(300).optional().describe(
     "Set only when the next step cannot proceed without a user decision; say what you need. Cleared automatically when the user replies.",

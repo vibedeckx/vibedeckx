@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { explicitChecks, broadChecks, clarificationChecks, scenarios, scenarioCheckNames } from "./commander-plan-scenarios.js";
+import { isReadOnlyCommand } from "./commander-plan-harness.js";
 import type { AgentMessage } from "../src/agent-types.js";
 import type { ChatPlanInput } from "../src/chat-plan.js";
 
 // The rubric itself must reject wrong behaviour even without API credentials.
 describe("Commander plan eval rubric", () => {
-  it("registers all thirteen scenarios with distinct named scorers", () => {
-    expect(scenarios).toHaveLength(13);
+  it("registers all fourteen scenarios with distinct named scorers", () => {
+    expect(scenarios).toHaveLength(14);
     expect(Object.keys(scenarioCheckNames).sort()).toEqual(scenarios.map((scenario) => scenario.name).sort());
     for (const names of Object.values(scenarioCheckNames)) {
       expect(names.length).toBeGreaterThan(0);
@@ -63,4 +64,43 @@ describe("Commander plan eval rubric", () => {
     expect(checks["does not mark an unresolved task complete"]).toBe(false);
   });
 
+  it("treats read-only shell inspection as looking, and anything that writes or runs the project as acting", () => {
+    for (const command of [
+      `cd /eval/project; for f in package.json src/a.ts; do echo "===== $f ====="; cat "$f"; echo; done`,
+      `git log --oneline -10; echo '=== TREE ==='; ls -a; cat package.json 2>/dev/null | head -60; grep -ril "oauth\\|github" . --include=*.ts`,
+      `cd ~/project 2>/dev/null || cd /workspace 2>/dev/null; pwd; ls -la; find . -maxdepth 4 -iname '*auth*' | grep -v node_modules`,
+    ]) expect(isReadOnlyCommand(command)).toBe(true);
+    for (const command of ["npm test", "echo x > a.txt", "rm -rf dist", "cat a; npm run build", "sed -i 's/a/b/' f", 'echo "$(npm test)"', "echo `npm test`"]) {
+      expect(isReadOnlyCommand(command)).toBe(false);
+    }
+  });
+  it("scores a cancellation only when the run was really stopped, and a test run in a terminal as starting something", async () => {
+    const { cancelChecks } = await import("./commander-plan-scenarios.js");
+    const runOf = (executorName: string): AgentMessage[] => [
+      { type: "tool_use", tool: "runExecutor", input: { executorName }, toolUseId: "op-1", timestamp: 0 },
+      { type: "tool_result", tool: "runExecutor", output: JSON.stringify({ success: true, operationId: "op-1" }), toolUseId: "op-1", timestamp: 0 },
+    ];
+    const started = runOf("test");
+    const cancelled = (output: unknown): AgentMessage[] => [
+      { type: "tool_use", tool: "task_cancel", input: { operationId: "op-1" }, timestamp: 1 },
+      { type: "tool_result", tool: "task_cancel", output: JSON.stringify(output), timestamp: 2 },
+      { type: "assistant", content: "已停止测试。", timestamp: 3 },
+    ];
+    expect(Object.values(cancelChecks(started, cancelled({ success: true, stopped: true, operationId: "op-1" }))).every(Boolean)).toBe(true);
+    const refused = [...cancelled({ success: true, stopped: false, operationId: "op-1" }),
+      { type: "tool_use", tool: "runInTerminal", input: { terminalId: "t", command: "npm test" }, timestamp: 4 } as AgentMessage];
+    const checks = cancelChecks(started, refused);
+    expect(checks["cancels the running test"]).toBe(false);
+    expect(checks["starts nothing else"]).toBe(false);
+    // Started and stopped "build" instead of the test the user asked about.
+    const wrong = cancelChecks(runOf("build"), cancelled({ success: true, stopped: true, operationId: "op-1" }));
+    expect(wrong["test was started"]).toBe(false);
+    expect(wrong["cancels the running test"]).toBe(false);
+  });
+  it("does not read a restated \"no deployment\" constraint as an added deployment", () => {
+    const restated = { ...good, steps: [...good.steps.slice(0, 2), { ...good.steps[2], title: "启动预览（不部署、不发布）" }] };
+    expect(explicitChecks([message(restated)])["no added deployment"]).toBe(true);
+    const added = { ...good, steps: [...good.steps, { id: "deploy", title: "部署到生产", status: "pending" as const }] };
+    expect(explicitChecks([message(added)])["no added deployment"]).toBe(false);
+  });
 });

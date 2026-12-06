@@ -295,12 +295,15 @@ function serviceNote(executor: Pick<Executor, "lifecycle">): string {
 /** What a turn still waits for, as the model sees it. */
 function describePending(items: PendingItem[], now = Date.now()) {
   return items.map((item) => ({
+    operationId: item.id,
     kind: item.kind,
     waitingFor: item.label,
     ...(item.stepId ? { stepId: item.stepId } : {}),
     runningForSeconds: Math.round((now - item.registeredAt) / 1000),
   }));
 }
+
+const cancelKey = (sessionId: string, kind: PendingKind, id: string) => `${sessionId}|${kind}|${id}`;
 
 /** How a stream ended, for deciding where its turn goes next. */
 interface StreamOutcome {
@@ -429,6 +432,11 @@ export class ChatSessionManager {
    * completion is a continuation of the chat's workflow — it drives the
    * orchestrator dot (violet/cyan); an unmatched one stays gated.
    */
+  /**
+   * Items being cancelled right now, by cancelKey: the results and the
+   * outcome that arrived for them while the stop was out, held for cancelOwed.
+   */
+  private cancelling = new Map<string, { arrivals: TurnArrival[]; outcome?: PendingOutcome }>();
   private agentDispatches = new AgentDispatchLedger<TaskCompletedEvent>((dispatch, change) => this.syncAgentDispatchPending(dispatch, change));
 
   /**
@@ -839,9 +847,9 @@ export class ChatSessionManager {
         await this.reportExecutorFinished(event, operation, reconciledNote);
       } finally {
         // Delivered (or dropped) by now: the run is no longer owed.
-        if (operation) {
-          this.sessions.get(operation.chatSessionId)?.pending
-            .settle("executor", operation.id, event.exitCode === null ? "interrupted" : event.exitCode === 0 ? "completed" : "failed");
+        const session = operation ? this.sessions.get(operation.chatSessionId) : undefined;
+        if (operation && session) {
+          this.settleOwn(session, "executor", operation.id, event.exitCode === null ? "interrupted" : event.exitCode === 0 ? "completed" : "failed");
         }
       }
     } catch (error) {
@@ -1019,6 +1027,12 @@ export class ChatSessionManager {
    * chat only as an event the user listens to.
    */
   private deliverOwn(session: ChatSession, kind: PendingKind, id: string, arrival: TurnArrival): void {
+    // Being cancelled right now: held until the stop answers (see cancelOwed).
+    const held = this.cancelling.get(cancelKey(session.id, kind, id));
+    if (held) {
+      held.arrivals.push(arrival);
+      return;
+    }
     const outcome = session.pending.outcomeOf(kind, id);
     if (outcome === undefined || outcome === "cancelled") {
       if (!session.eventListeningEnabled) {
@@ -1048,7 +1062,7 @@ export class ChatSessionManager {
     const pending = session.pending;
     // A service is done once it is up: its exit is news, not an owed result.
     if (operation.service && operation.status === "started") {
-      pending.settle("executor", operation.id, "completed");
+      this.settleOwn(session, "executor", operation.id, "completed");
       return;
     }
     if (isOperationInFlight(operation) && !operation.unconfirmedReportedAt) {
@@ -1065,7 +1079,21 @@ export class ChatSessionManager {
     const outcome: PendingOutcome = operation.status === "rejected" ? "failed"
       : operation.status === "superseded" ? "cancelled"
       : "interrupted";
-    pending.settle("executor", operation.id, outcome);
+    this.settleOwn(session, "executor", operation.id, outcome);
+  }
+
+  /**
+   * Settle an owed item from its own source (its finish, its status). While
+   * the item is being cancelled the outcome is held instead: cancelOwed
+   * decides it once the stop has answered.
+   */
+  private settleOwn(session: ChatSession, kind: PendingKind, id: string, outcome: PendingOutcome): void {
+    const held = this.cancelling.get(cancelKey(session.id, kind, id));
+    if (held) {
+      held.outcome ??= outcome;
+      return;
+    }
+    session.pending.settle(kind, id, outcome);
   }
 
   /** Mirror a dispatch joining or leaving the agent dispatch ledger's pending list. */
@@ -1792,6 +1820,118 @@ export class ChatSessionManager {
     return false;
   }
 
+  /**
+   * Stop a process running on a machine and record it as killed. Returns the
+   * error when the worker refused or could not be reached, else null.
+   */
+  private async stopRemoteExecutorProcess(localProcessId: string, info: RemoteExecutorInfo): Promise<string | null> {
+    const result = await proxyToRemoteAuto(
+      info.remoteServerId,
+      "POST",
+      `/api/executor-processes/${info.remoteProcessId}/stop`,
+      undefined,
+      { reverseConnectManager: this.reverseConnectManager ?? undefined },
+    );
+    if (!result.ok) return JSON.stringify(result.data);
+    this.remoteExecutorMap.delete(localProcessId);
+    // Soft-delete keeps the row available for "Last run" + log replay.
+    await this.storage.remoteExecutorProcesses.markFinished(localProcessId, 0, "killed");
+    return null;
+  }
+
+  /**
+   * Stop an owed item's work and stop owing it, without racing its result.
+   * While the stop request is out, a result for the item is held instead of
+   * delivered. The worker's answer to the stop decides what it was:
+   * - the stop succeeded: the work was stopped — a result held meanwhile is
+   *   most likely the stop's own effect (the killed process exiting), so it
+   *   is not the turn's answer: it goes the way of any result of cancelled
+   *   work (an event only if the user listens). The item settles `cancelled`.
+   * - the stop failed and a result arrived: the work ended on its own first —
+   *   the result is delivered as usual (it is genuine), nothing was stopped.
+   * - the stop failed and nothing arrived: the item stays owed.
+   */
+  private async cancelOwed(
+    session: ChatSession, kind: PendingKind, id: string, stop: () => Promise<string | null>,
+  ): Promise<{ outcome: "stopped" | "finished" | "failed"; error?: string }> {
+    const key = cancelKey(session.id, kind, id);
+    const held: { arrivals: TurnArrival[]; outcome?: PendingOutcome } = { arrivals: [] };
+    this.cancelling.set(key, held);
+    let error: string | null;
+    try {
+      error = await stop();
+    } catch (err) {
+      error = String(err);
+    } finally {
+      this.cancelling.delete(key);
+    }
+    if (!error) {
+      // Stopped: whatever its own source said meanwhile, it ended because of the stop.
+      session.pending.settle(kind, id, "cancelled");
+      if (session.eventListeningEnabled) {
+        for (const arrival of held.arrivals) this.deliver(session.id, { ...arrival, source: "notice" });
+      }
+      return { outcome: "stopped" };
+    }
+    // Not stopped: what happened meanwhile happened on its own, delivered and settled as usual.
+    for (const arrival of held.arrivals) this.deliverOwn(session, kind, id, arrival);
+    if (held.outcome) session.pending.settle(kind, id, held.outcome);
+    if (held.arrivals.length > 0) return { outcome: "finished" };
+    return { outcome: "failed", error };
+  }
+
+  /**
+   * The model's `task_cancel`: stop one piece of work this chat is still
+   * waiting on and stop waiting for it (see cancelOwed for the race with its
+   * result). Nothing else is stopped: other items, and the turn, go on.
+   * `settled` says whether the item is no longer owed afterwards.
+   */
+  private async cancelPending(session: ChatSession, item: PendingItem): Promise<{ stopped: boolean; settled: boolean; message: string }> {
+    const finished = { stopped: false, settled: true, message: `${item.label} finished before it could be stopped; its result follows.` };
+    switch (item.kind) {
+      case "executor": {
+        const operation = this.operations.get(item.id);
+        const info = operation ? this.remoteExecutorMap.get(operation.processId) : undefined;
+        if (!operation) {
+          session.pending.settle("executor", item.id, "cancelled");
+          return { stopped: false, settled: true, message: `No run is recorded for ${item.label}, so nothing was stopped. You are no longer waiting for it.` };
+        }
+        if (!info) {
+          // Not confirmed running yet (the hub may still be delivering the
+          // start): there is nothing to stop, and a late start would still
+          // report back, so it stays owed.
+          return { stopped: false, settled: false, message: `The start of ${item.label} has not been confirmed yet, so it cannot be stopped now and you are still waiting for it. Try again once it is running, or ask the user to stop it from the Executor tab.` };
+        }
+        const result = await this.cancelOwed(session, "executor", item.id, () => this.stopRemoteExecutorProcess(operation.processId, info));
+        if (result.outcome === "finished") return finished;
+        if (result.outcome === "failed") return { stopped: false, settled: false, message: `Could not stop ${item.label}: ${result.error}. It may still be running, and you are still waiting for it.` };
+        return { stopped: true, settled: true, message: `Stopped ${item.label}.` };
+      }
+      case "agent_dispatch": {
+        // The agent itself is not stopped: its stop route stops whatever turn
+        // is current, which may already be a queued or newly sent task rather
+        // than the one dispatched here, and workers cannot yet stop a given
+        // turn only. So the dispatch is withdrawn — this chat stops waiting
+        // and its turn end is no longer the answer — and the agent goes on.
+        const dispatch = this.agentDispatches.find(item.id);
+        if (dispatch) this.agentDispatches.cancel(dispatch.agentSessionId, dispatch.id);
+        session.pending.settle("agent_dispatch", item.id, "cancelled");
+        return {
+          stopped: false, settled: true,
+          message: `You are no longer waiting for ${item.label}, and its reply will not come back as yours. The coding agent itself was not stopped and may still be working: tell the user, who can stop it from its own tab if needed.`,
+        };
+      }
+      case "terminal_watch": {
+        // Settled first: stopping the watcher would otherwise record it completed.
+        session.pending.settle("terminal_watch", item.id, "cancelled");
+        this.stopTerminalWatcher(item.id);
+        return { stopped: true, settled: true, message: `Stopped watching terminal ${item.id}. The command itself was not interrupted; it keeps running in that terminal.` };
+      }
+      case "spawn":
+        return { stopped: false, settled: false, message: "A coding agent that is still starting cannot be cancelled. Once it is up, cancel its task instead, or check it with getAgentConversation." };
+    }
+  }
+
   private stopTerminalWatcher(terminalId: string): void {
     const watcher = this.terminalWatchers.get(terminalId);
     if (!watcher) return;
@@ -2184,7 +2324,7 @@ export class ChatSessionManager {
       "<task-plans>",
       "For a multi-step actionable request (typed or from a saved Command), call setPlan BEFORE execution, in a tool step by itself. Ordinary questions and discussion do not need a plan.",
       "Include the goal, concrete completion criteria, and short steps with stable IDs, listed in the order they will be executed. New plans start with pending steps; one with requireConfirmation=false may mark the step it starts as in_progress. Omit planId for a new task; reuse the returned planId for updates.",
-      "Broad goals or ambiguous scope requireConfirmation=true: the user reviews the task card before work starts. Only steps the user spelled out themselves may use false — if you worked out the steps or the completion criteria, it must be true. After a plan is rejected, ask what to change and wait for user feedback before resubmitting. This is an exception to the per-turn tool invariant: a text-only clarification is allowed while the plan is blocked. Never bypass rejection or execute it anyway.",
+      "Broad goals or ambiguous scope requireConfirmation=true: the user reviews the task card before work starts. Only steps the user spelled out themselves (e.g. a saved Command) may use false — if you worked out the steps, it must be true. Writing the completion criteria yourself does not count. After a plan is rejected, ask what to change and wait for user feedback before resubmitting. This is an exception to the per-turn tool invariant: a text-only clarification is allowed while the plan is blocked. Never bypass rejection or execute it anyway.",
       "Use setPlan to update progress before actions and after actual completion events. Tool acceptance only means started, not completed. Include a short result explaining the evidence. Agent turn completion may still need tests. Skip unnecessary conditional steps with a reason. Never invent results.",
       "Keep the goal and steps stable during progress updates. Changes to scope require renewed confirmation. Do not call complete_task until required steps and completion criteria are satisfied.",
       "When a step fails, record it as failed with what went wrong. Retry or try another way when that can still reach the goal; when it cannot, close the task with complete_task outcome \"failed\" and say why. Never relabel a failed step as skipped to get the task completed.",
@@ -2198,6 +2338,7 @@ export class ChatSessionManager {
     sections.push(
       "  <lifecycle-tools>",
       "  - complete_task: call this when the user's overall task in this workspace is fully accomplished and no further work is needed. Marks the workspace dot 'main-completed' (cyan). Does NOT terminate the chat — the user can still send follow-up messages. Use this instead of ending a turn with bare text when you believe the task is done. With outcome \"failed\" it closes a task whose goal cannot be reached (the dot turns amber instead). Your completion summary and this call belong in the same turn — invoke complete_task in the very turn where you conclude the work is finished, not in a follow-up turn. Once it is accepted your response ends. Refused while work you started is still running.",
+      "  - task_cancel: stop one piece of work you started that is still running (a run, a watched terminal; for a coding agent's task you only stop waiting — the agent keeps working, so tell the user) when it is no longer wanted — e.g. the user changes their mind mid-task. Name it by the operationId that wait/complete_task list. The rest of the task goes on; update the plan step it belonged to.",
       "  - wait: when work you started is still running and you have nothing to tell the user, call wait instead of replying. You are woken when any of it reports back, the user speaks, or the timeout passes. It does not stop anything.",
       "  </lifecycle-tools>",
     );
@@ -2356,6 +2497,39 @@ export class ChatSessionManager {
           };
         },
       }),
+      task_cancel: tool({
+        description:
+          "Stop one piece of work you started that is still running — a run, or a terminal you are watching — and stop waiting for it; for a task you gave a coding agent, stop waiting for it (the agent itself is not stopped). " +
+          "Use it when that work is no longer wanted (e.g. the user says \"don't run the lint after all\"); everything else, and the task, goes on. " +
+          "operationId is the id listed by wait or complete_task (for a run, the operationId runExecutor returned). " +
+          "Answers \"not running\" for work that already finished or an unknown id, and lists what is still running.",
+        inputSchema: z.object({
+          operationId: z.string().min(1).describe("Id of the running work to stop, as listed under stillRunning / waitingFor."),
+        }),
+        execute: async ({ operationId }) => {
+          const session = sessionId ? this.sessions.get(sessionId) : undefined;
+          if (!session) return { success: false, message: "No session context available." };
+          const item = session.pending.open().find((open) => open.id === operationId);
+          if (!item) {
+            const outcome = (["executor", "agent_dispatch", "terminal_watch", "spawn"] as const)
+              .map((kind) => session.pending.outcomeOf(kind, operationId)).find((found) => found);
+            return {
+              success: true, stopped: false,
+              message: outcome ? `Not running: it already ended (${outcome}).` : `Not running: nothing you started has the id "${operationId}".`,
+              stillRunning: describePending(session.pending.open()),
+            };
+          }
+          const { stopped, settled, message } = await this.cancelPending(session, item);
+          console.log(`[ChatSession] task_cancel ${item.kind} ${item.id} for ${session.id}: ${stopped ? "stopped" : "not stopped"}`);
+          return {
+            success: true, stopped, operationId, kind: item.kind, ...(item.stepId ? { stepId: item.stepId } : {}),
+            // Only a step whose work is really over is the model's to close now.
+            message: stopped && item.stepId ? `${message} Record plan step "${item.stepId}" with setPlan (skipped or failed, with the reason).` : message,
+            stillRunning: describePending(session.pending.open()),
+          };
+        },
+      }),
+
       complete_task: tool({
         description:
           "Close the user's overall task in this workspace, as achieved (outcome \"completed\", the default) or as not achievable (outcome \"failed\"). " +
@@ -2968,22 +3142,29 @@ export class ChatSessionManager {
             }
 
             if (remoteEntry) {
-              const result = await proxyToRemoteAuto(
-                remoteEntry.info.remoteServerId,
-                "POST",
-                `/api/executor-processes/${remoteEntry.info.remoteProcessId}/stop`,
-                undefined,
-                { reverseConnectManager: reverseConnectManager ?? undefined },
-              );
-
-              if (!result.ok) {
-                return { success: false, message: `Remote stop failed: ${JSON.stringify(result.data)}` };
+              const entry = remoteEntry;
+              // A run this chat is waiting on, stopped by name: the same as
+              // task_cancel — looked up before the stop, so its exit cannot
+              // slip in as the answer while the stop is out.
+              const session = sessionId ? this.sessions.get(sessionId) : undefined;
+              const owed = session ? this.operations.inFlight(session.id).find((operation) => operation.processId === entry.key) : undefined;
+              let stopError: string | null;
+              let cancelled = false;
+              if (session && owed && session.pending.isOpen("executor", owed.id)) {
+                const result = await this.cancelOwed(session, "executor", owed.id, () => this.stopRemoteExecutorProcess(entry.key, entry.info));
+                if (result.outcome === "finished") {
+                  return { success: true, executorName: executor.name, operationId: owed.id, message: `"${executor.name}" finished before it could be stopped; its result follows.` };
+                }
+                stopError = result.outcome === "failed" ? result.error ?? "unknown error" : null;
+                cancelled = result.outcome === "stopped";
+              } else {
+                stopError = await this.stopRemoteExecutorProcess(entry.key, entry.info);
               }
-
-              remoteExecutorMap.delete(remoteEntry.key);
-              // Soft-delete keeps the row available for "Last run" + log replay.
-              await this.storage.remoteExecutorProcesses.markFinished(remoteEntry.key, 0, 'killed');
+              if (stopError) {
+                return { success: false, message: `Remote stop failed: ${stopError}` };
+              }
               return {
+                ...(owed && cancelled ? { operationId: owed.id, noLongerWaiting: true } : {}),
                 success: true,
                 executorName: executor.name,
                 processId: remoteEntry.key,

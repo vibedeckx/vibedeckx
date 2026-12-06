@@ -220,6 +220,31 @@ the timeout (default 600 s, max 3600 s, `[Wait Timeout]`) wakes the turn. It
 returns at once if an unread result is already in the inbox, and is refused
 when nothing is owed. It stops nothing.
 
+**`task_cancel({ operationId })`** is the model stopping one owed item
+inside the turn (the user says "don't run the lint after all"): a run is
+stopped on its machine (`/api/executor-processes/:id/stop`, an existing worker
+route), a watched terminal is no longer watched (the command keeps running).
+A task given to a coding agent is only withdrawn — the chat stops waiting and
+its turn end is no longer the answer — and the agent is **not** stopped: its
+stop route stops whatever turn is current, which may already be a queued or
+newly sent task, and workers cannot yet stop one given turn only (that needs a
+turn-conditional stop on the worker, a tunnel-contract change). A spawn still
+starting cannot be cancelled. Finished or unknown ids answer "not running"
+with what is still owed; `wait` and `complete_task` list owed items with their
+`operationId`. `stopExecutor` by name does the same for a run the chat is
+waiting on.
+
+- **Racing the result.** While a stop request is out, the item's result and
+  its own settlement are held (`cancelOwed` / `settleOwn`); the worker's
+  answer decides what they were. Stop succeeded: the item settles `cancelled`
+  — whatever its finish said meanwhile (most likely the killed process's own
+  exit) — and a held result is not the answer, only an event if the user
+  listens. Stop failed: what arrived meanwhile happened on its own, so it is
+  delivered and settled as usual; with nothing arrived the item stays owed.
+- **Unconfirmed starts are not cancelled.** A run with no confirmed process
+  (the hub may still be delivering its start) stays owed: a late start would
+  report back anyway.
+
 **Stop** ends the turn `cancelled` — a running stream, one parked on an
 approval, or a waiting turn. Everything still owed settles `cancelled`; the
 processes and agents keep running (they are the user's); the chat stops

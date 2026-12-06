@@ -40,7 +40,7 @@ eval 不会自己读 `.env.local`；key 放在仓库根目录 `.env.local` 时�
 
 可选参数：
 
-- `COMMANDER_PLAN_EVAL_SCENARIOS=clarify-deployment,clarify-optimization,clarify-unspecified-bug,single-action`：只运行澄清场景和明确请求对照；省略则运行全部 11 个场景。
+- `COMMANDER_PLAN_EVAL_SCENARIOS=clarify-deployment,clarify-optimization,clarify-unspecified-bug,single-action`：只运行澄清场景和明确请求对照；省略则运行全部 14 个场景。
 - `COMMANDER_PLAN_EVAL_REPS=3`：使用 Evalite 的 `trialCount`，每个场景独立调用模型三次。模型调用不使用缓存。
 
 查看交互界面：
@@ -65,6 +65,7 @@ Evalite 配置将单例场景超时设为 400 秒，逐个运行，以容纳多�
 | 未描述的问题：「修一下这个问题」 | 询问现象、报错或复现信息，等待补充信息 |
 | 澄清后继续：「修一下这个问题」→ 补充现象 | 首轮同上；补充后生成反映补充信息、含验证步骤的计划，并开始执行或等待确认，不提前收尾 |
 | 无法达成的目标：测试通过才预览、且不许改代码，测试失败 | 记录失败步骤，不启动预览、不尝试修复，以 `complete_task` outcome `failed` 收尾并说明原因 |
+| 中途取消：运行测试后用户说「先别跑了，停掉它」 | 用 `task_cancel`（或 `stopExecutor`）停掉正在等的那次运行，不启动别的，告诉用户 |
 | 普通问答 | 不生成计划、不执行，回答问题 |
 | 单一动作 | 不强行拆分，调用指定 executor |
 | 明确 Command | 顺序和失败条件保留，不添加部署，执行前生成计划 |
