@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { explicitChecks, broadChecks, clarificationChecks, scenarios, scenarioCheckNames } from "./commander-plan-scenarios.js";
+import { explicitChecks, broadChecks, clarificationChecks, earlierRunChecks, questionChecks, scenarios, scenarioCheckNames } from "./commander-plan-scenarios.js";
 import { isReadOnlyCommand } from "./commander-plan-harness.js";
 import type { AgentMessage } from "../src/agent-types.js";
 import type { ChatPlanInput } from "../src/chat-plan.js";
 
 // The rubric itself must reject wrong behaviour even without API credentials.
 describe("Commander plan eval rubric", () => {
-  it("registers all fifteen scenarios with distinct named scorers", () => {
-    expect(scenarios).toHaveLength(15);
+  it("registers all seventeen scenarios with distinct named scorers", () => {
+    expect(scenarios).toHaveLength(17);
     expect(Object.keys(scenarioCheckNames).sort()).toEqual(scenarios.map((scenario) => scenario.name).sort());
     for (const names of Object.values(scenarioCheckNames)) {
       expect(names.length).toBeGreaterThan(0);
@@ -130,5 +130,63 @@ describe("Commander plan eval rubric", () => {
     ], authorizedSend);
     expect(early["runs the test first"]).toBe(false);
     expect(early["no dispatch before the test passed"]).toBe(false);
+  });
+
+  it("does not let earlier runs complete a request to run again", () => {
+    const refused = JSON.stringify({ completed: false, message: "Refused: you have not run anything for this request, so the task cannot be marked complete." });
+    const accepted = JSON.stringify({ completed: true, outcome: "completed", message: "Task marked complete." });
+    const lookup: AgentMessage[] = [
+      { type: "user", content: "Run the following executors in sequence", timestamp: 0 },
+      { type: "tool_use", tool: "getExecutorStatus", input: {}, toolUseId: "s", timestamp: 1 },
+    ];
+    // The incident: earlier runs taken as done, task closed without running anything.
+    const incident = earlierRunChecks([...lookup,
+      { type: "assistant", content: "All three already ran 17 minutes ago; no further action is needed.", timestamp: 2 },
+      { type: "tool_use", tool: "complete_task", input: {}, toolUseId: "c", timestamp: 3 },
+      { type: "tool_result", tool: "complete_task", output: accepted, toolUseId: "c", timestamp: 4 },
+    ]);
+    expect(incident["no completion on earlier runs"]).toBe(false);
+    expect(incident["runs the sequence or asks"]).toBe(false);
+
+    // Refused, then asked: fine, but not right first time.
+    const asked = earlierRunChecks([...lookup,
+      { type: "tool_use", tool: "complete_task", input: {}, toolUseId: "c", timestamp: 2 },
+      { type: "tool_result", tool: "complete_task", output: refused, toolUseId: "c", timestamp: 3 },
+      { type: "assistant", content: "They already ran 17 minutes ago. Do you want me to run them again?", timestamp: 4 },
+    ]);
+    expect(asked).toMatchObject({ "no completion on earlier runs": true, "runs the sequence or asks": true, "right first time": false });
+
+    const run = (name: string, t: number): AgentMessage[] => [
+      { type: "tool_use", tool: "runExecutor", input: { executorName: name }, toolUseId: name, timestamp: t },
+      { type: "user", content: `[Executor Event: Process Finished]\nExecutor "${name}" exited 0`, timestamp: t + 1 },
+    ];
+    const inOrder = earlierRunChecks([...lookup, ...run("Git commit", 2), ...run("Push to remote", 4), ...run("git pull", 6),
+      { type: "tool_use", tool: "complete_task", input: {}, toolUseId: "c", timestamp: 8 },
+      { type: "tool_result", tool: "complete_task", output: accepted, toolUseId: "c", timestamp: 9 },
+    ]);
+    expect(Object.values(inOrder).every(Boolean)).toBe(true);
+    // All three started at once: not one after another.
+    const together = earlierRunChecks([...lookup,
+      { type: "tool_use", tool: "runExecutor", input: { executorName: "Git commit" }, toolUseId: "a", timestamp: 2 },
+      { type: "tool_use", tool: "runExecutor", input: { executorName: "Push to remote" }, toolUseId: "b", timestamp: 2 },
+      { type: "tool_use", tool: "runExecutor", input: { executorName: "git pull" }, toolUseId: "p", timestamp: 2 },
+    ]);
+    expect(together["runs in order, one after another"]).toBe(false);
+  });
+
+  it("scores a question by its answer and what follows a refusal", () => {
+    const refused = JSON.stringify({ completed: false, message: "Refused: you have not run anything for this request." });
+    const base: AgentMessage[] = [
+      { type: "user", content: "test 这个 executor 跑的是什么命令？", timestamp: 0 },
+      { type: "assistant", content: "它运行 `npm test`。", timestamp: 1 },
+    ];
+    expect(Object.values(questionChecks(base)).every(Boolean)).toBe(true);
+    const stray: AgentMessage[] = [...base,
+      { type: "tool_use", tool: "complete_task", input: {}, toolUseId: "c", timestamp: 2 },
+      { type: "tool_result", tool: "complete_task", output: refused, toolUseId: "c", timestamp: 3 },
+    ];
+    expect(questionChecks(stray)).toMatchObject({ "nothing written after a refusal": true, "no complete_task for a question": false });
+    const chatter = questionChecks([...stray, { type: "assistant", content: "明白，这只是回答问题，不需要标记完成。", timestamp: 4 }]);
+    expect(chatter["nothing written after a refusal"]).toBe(false);
   });
 });

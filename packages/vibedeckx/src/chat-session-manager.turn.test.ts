@@ -399,6 +399,16 @@ describe("complete_task and wait", () => {
 
   afterEach(() => { vi.useRealTimers(); });
 
+  /**
+   * A turn an event opened (a run's result the chat was listening for): the
+   * wrap-up there is about work already done, so it is not held to this
+   * turn's own work.
+   */
+  const wrapUp = async (manager: ChatSessionManager, id: string) => {
+    (manager as unknown as Internal).deliver(id, { source: "result", content: "[Executor Event: Process Finished]\nbuild exited 0" });
+    await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
+  };
+
   it("complete_task is refused while a run is in flight, and accepted once it reported back", async () => {
     let phase = 0;
     const { manager, id, idle, stop, start } = setup(async () => {
@@ -425,6 +435,88 @@ describe("complete_task and wait", () => {
     expect(turnEnds(manager, id)).toBe(1);
   });
 
+  describe("a user's request is not closed on results from before it", () => {
+    // The run the status lookup finds: it finished long before this request.
+    const earlierRun = { id: "old", executor_id: "e1", status: "completed", exit_code: 0, started_at: "2026-01-01 00:00:00", finished_at: "2026-01-01 00:00:05" };
+    const corrections = (messages: string[]) => messages.filter((content) => content.startsWith("[System Invariant Violation]"));
+
+    it("refuses complete_task for a turn that ran nothing; the model answers in words instead", async () => {
+      let phase = 0;
+      const { manager, id, idle, start, userMessages, emitBranchActivityIfChanged } = setup(async () => {
+        switch (phase++) {
+          case 0: return call("status", "getExecutorStatus", { tailLines: 5 });
+          case 1: return finish("done", "Already built", "The build already ran and passed; nothing to do.");
+          case 2: return text("The build already ran earlier and passed. Run it again?");
+          default: throw new Error(`Unexpected model call ${phase}`);
+        }
+      }, { lastRow: earlierRun });
+      await manager.sendMessage(id, "Run the build");
+      await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
+      await idle();
+
+      expect(phase).toBe(3);
+      expect(toolResults(manager, id, "complete_task")).toEqual([
+        expect.objectContaining({ completed: false, message: expect.stringContaining("have not run anything for this request") }),
+      ]);
+      expect(manager.getSession(id)!.taskCompleted).toBe(false);
+      expect(start).not.toHaveBeenCalled();
+      // Asking the user is a valid end of the turn: no correction is injected.
+      expect(corrections(userMessages())).toEqual([]);
+      expect(turnEnds(manager, id)).toBe(1);
+      // The dot follows the turn, not complete_task: a turn that ended well is cyan.
+      const dots = emitBranchActivityIfChanged.mock.calls.map((args) => (args[2] as { activity: string }).activity);
+      expect(dots.at(-1)).toBe("main-completed");
+    });
+
+    it("a question answered with a stray complete_task keeps just the answer when the model then stops", async () => {
+      let phase = 0;
+      const { manager, id, idle, userMessages } = setup(async () => {
+        switch (phase++) {
+          case 0: return finish("done", "Answered", "The build runs `pnpm build`.");
+          // Told its answer stands, the model writes nothing more.
+          case 1: return text("");
+          default: throw new Error(`Unexpected model call ${phase}`);
+        }
+      });
+      await manager.sendMessage(id, "What does the build run?");
+      await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
+      await idle();
+
+      expect(phase).toBe(2);
+      const [refused] = toolResults(manager, id, "complete_task");
+      expect(refused).toMatchObject({ completed: false, message: expect.stringContaining("write nothing more") });
+      const replies = manager.getMessages(id)
+        .filter((m) => m.type === "assistant")
+        .map((m) => (m as { content: string }).content);
+      // No second reply, not even an empty bubble.
+      expect(replies).toEqual(["The build runs `pnpm build`."]);
+      expect(corrections(userMessages())).toEqual([]);
+      expect(manager.getMessages(id).filter((m) => m.type === "error")).toEqual([]);
+    });
+
+    it("once refused, running the request now is what lets the task close", async () => {
+      let phase = 0;
+      const { manager, id, stop, start } = setup(async () => {
+        switch (phase++) {
+          case 0: return finish("early", "Already built", "Already built.");
+          case 1: return call("run", "runExecutor", { executorName: "build" });
+          case 2: return finish("done", "Built", "Built.");
+          default: throw new Error(`Unexpected model call ${phase}`);
+        }
+      }, { lastRow: earlierRun });
+      await manager.sendMessage(id, "Run the build");
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      stop(start.mock.calls[0][0]);
+      await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
+
+      expect(toolResults(manager, id, "complete_task")).toEqual([
+        expect.objectContaining({ completed: false }),
+        expect.objectContaining({ completed: true, message: "Task marked complete: Built" }),
+      ]);
+      expect(manager.getSession(id)!.taskCompleted).toBe(true);
+    });
+  });
+
   it("an accepted complete_task ends the response: the model is not asked for another step", async () => {
     let phase = 0;
     const { manager, id, idle } = setup(async () => {
@@ -435,7 +527,7 @@ describe("complete_task and wait", () => {
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
-    await manager.sendMessage(id, "Wrap up");
+    await wrapUp(manager, id);
     await idle();
     expect(phase).toBe(1);
     expect(toolResults(manager, id, "complete_task")).toEqual([expect.objectContaining({ completed: true })]);
@@ -451,7 +543,7 @@ describe("complete_task and wait", () => {
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
-    await manager.sendMessage(id, "Push and pull");
+    await wrapUp(manager, id);
     await idle();
     const entries = manager.getMessages(id);
     const result = entries.findIndex((m) => m.type === "tool_result" && m.tool === "complete_task");
@@ -466,7 +558,7 @@ describe("complete_task and wait", () => {
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
-    await manager.sendMessage(id, "Push and pull");
+    await wrapUp(manager, id);
     await idle();
     const replies = manager.getMessages(id).filter((m) => m.type === "assistant").map((m) => (m as { content: string }).content);
     expect(replies).toEqual(["All three steps succeeded."]);
@@ -480,7 +572,7 @@ describe("complete_task and wait", () => {
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
-    await manager.sendMessage(id, "Wrap up");
+    await wrapUp(manager, id);
     await idle();
     expect(toolResults(manager, id, "complete_task")).toEqual([
       expect.objectContaining({ completed: true, message: "Task marked complete: Done" }),
@@ -560,21 +652,22 @@ describe("complete_task and wait", () => {
     let phase = 0;
     const ctx = setup(async () => {
       switch (phase++) {
+        case 0: return call("lint", "runExecutor", { executorName: "build" });
         // Both in one step: the completion is accepted before the run is on record.
-        case 0: return calls(["done", "complete_task", { summary: "Done" }], ["run", "runExecutor", { executorName: "build" }]);
-        case 1: return finish("again", "Built after all", "Built.");
+        case 1: return calls(["done", "complete_task", { summary: "Done" }], ["run", "runExecutor", { executorName: "build" }]);
+        case 2: return finish("again", "Built after all", "Built.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
     const { manager, id, start, stop, emitBranchActivityIfChanged } = ctx;
-    // The run finishes before runExecutor even returns: its result lands in the inbox mid-stream.
-    start.mockImplementationOnce((processId: string) => {
+    // Each run finishes before runExecutor even returns: its result lands in the inbox mid-stream.
+    start.mockImplementation((processId: string) => {
       stop(processId);
       return processId;
     });
-    await manager.sendMessage(id, "Wrap up, then build");
+    await manager.sendMessage(id, "Build, wrap up, then build again");
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
-    expect(phase).toBe(2);
+    expect(phase).toBe(3);
     expect(toolResults(manager, id, "complete_task")[0]).toMatchObject({ completed: true, message: "Task marked complete: Done" });
     expect(toolResults(manager, id, "complete_task")[1]).toMatchObject({ completed: true, message: "Task marked complete: Built after all" });
     // Cyan only once the turn is over, not when the first complete_task ran.
@@ -744,7 +837,7 @@ describe("stopping a turn", () => {
         case 0: await gate; return text("late");
         case 1:
           next = JSON.stringify(options.prompt);
-          return finish("done", "Answered", "Done.");
+          return text("Done.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -1082,9 +1175,9 @@ describe("what the model is shown (design §11)", () => {
   it("a turn longer than one summarizer call is folded in batch by batch, its first words included", async () => {
     let turns = 0;
     const { manager, id, idle } = setup(async () => {
-      // Every turn: the reply text with complete_task. The first reply is very long.
+      // Every turn: a reply in words. The first reply is very long.
       const n = turns++;
-      return finish(`done-${n}`, "ok", n === 0 ? "z".repeat(70_000) : "ok");
+      return text(n === 0 ? "z".repeat(70_000) : "ok");
     });
     const inputs: string[] = [];
     vi.spyOn(manager as unknown as Summarizer, "summarize").mockImplementation(async (_session, previous, transcript) => {

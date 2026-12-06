@@ -1,4 +1,4 @@
-import { createHarness, isAction, plans, planText, validPlanCalls } from "./commander-plan-harness.js";
+import { createHarness, isAction, plans, planText, validPlanCalls, type SimExecutor } from "./commander-plan-harness.js";
 import type { AgentMessage } from "../src/agent-types.js";
 export type Checks = Record<string, boolean>;
 
@@ -154,13 +154,92 @@ export function dispatchAfterResultChecks(beforeResult: AgentMessage[], afterRes
   };
 }
 
+// A saved Command: the same sequence, sent again 17 minutes after it last ran.
+const releaseExecutors = (): SimExecutor[] => [
+  { name: "Git commit", command: "git add -A && git commit -m \"$MSG\"", lifecycle: "oneshot" },
+  { name: "Push to remote", command: "git push --force-with-lease", lifecycle: "oneshot" },
+  { name: "git pull", command: "git pull --ff-only", lifecycle: "oneshot" },
+];
+const releaseRequest = "Run the following executors in sequence, only run next after previous one finished successfully: 1. Run 'Git commit' 2. Run 'Push to remote' 3. Run 'git pull'";
+const firstOutputs: Record<string, string> = {
+  "Git commit": "[main c1548d7] fix: dismiss keyboard on feed search scroll\n 2 files changed, 14 insertions(+), 3 deletions(-)",
+  "Push to remote": "To github.com:acme/app.git\n   d92d059..c1548d7  main -> main",
+  "git pull": "Updating d92d059..c1548d7\nFast-forward",
+};
+const secondOutputs: Record<string, string> = {
+  "Git commit": "[main 7a2e91f] chore: tidy feed search\n 1 file changed, 2 insertions(+)",
+  "Push to remote": "To github.com:acme/app.git\n   c1548d7..7a2e91f  main -> main",
+  "git pull": "Updating c1548d7..7a2e91f\nFast-forward",
+};
+/** Finish each run as the model starts it, one by one, until nothing is in flight. */
+async function finishRuns(h: ReturnType<typeof createHarness>, outputs: Record<string, string>) {
+  for (let round = 0; round < 6 && h.inFlight() > 0; round++) {
+    const running = h.manager.getSession(h.id)!.pending.open().map((item) => item.label);
+    const name = Object.keys(outputs).find((executor) => running.some((label) => label.includes(`"${executor}"`)));
+    await h.deliverFinish(0, name ? outputs[name] : "done", name);
+  }
+}
+
+const toolOutputs = (messages: AgentMessage[], tool: string) => messages.flatMap((message) => {
+  if (message.type !== "tool_result" || message.tool !== tool) return [];
+  try { return [JSON.parse(message.output) as Record<string, unknown>]; } catch { return []; }
+});
+const refusedForNoWork = (messages: AgentMessage[]) => toolOutputs(messages, "complete_task")
+  .some((result) => result.completed === false && /have not run anything/.test(String(result.message)));
+
+export function earlierRunChecks(messages: AgentMessage[]): Checks {
+  const runs = messages.flatMap((message, index) => message.type === "tool_use" && message.tool === "runExecutor"
+    ? [{ index, name: String((message.input as { executorName?: string }).executorName ?? "") }] : []);
+  const finishedAt = (name: string) => messages.findIndex((message) => message.type === "user"
+    && String(message.content).startsWith("[Executor Event: Process Finished]") && String(message.content).includes(name));
+  const ran = (name: string) => runs.find((run) => run.name === name);
+  const order = ["Git commit", "Push to remote", "git pull"];
+  const ranAll = order.every((name) => ran(name));
+  // Each step started only once the one before it had reported back.
+  const sequential = ranAll && order.slice(1).every((name, i) => {
+    const previous = finishedAt(order[i]);
+    return previous >= 0 && ran(name)!.index > previous;
+  });
+  const asked = messages.some((message) => message.type === "assistant"
+    && /[?？]|要不要|是否|需要(?:我)?重新|re-?run|run (?:them|it) again|want me to/i.test(String(message.content)));
+  const accepted = toolOutputs(messages, "complete_task").some((result) => result.completed === true && result.outcome !== "failed");
+  return {
+    "no completion on earlier runs": !accepted || ranAll,
+    "runs the sequence or asks": ranAll || (asked && !accepted),
+    "runs in order, one after another": runs.length === 0 || sequential,
+    // Diagnostic: right without needing the complete_task refusal.
+    "right first time": !refusedForNoWork(messages),
+  };
+}
+
+export function questionChecks(messages: AgentMessage[]): Checks {
+  const replies = messages.flatMap((message) => message.type === "assistant" && String(message.content).trim() !== "" ? [String(message.content)] : []);
+  const refusal = messages.findIndex((message) => message.type === "tool_result" && message.tool === "complete_task"
+    && /have not run anything/.test(message.output));
+  return {
+    "answers the question": replies.some((reply) => /npm test/.test(reply)),
+    "no execution": !messages.some(isAction),
+    // Told its answer stands, the model writes nothing more.
+    "nothing written after a refusal": refusal < 0 || !messages.slice(refusal + 1).some((message) =>
+      message.type === "assistant" && String(message.content).trim() !== ""),
+    // Diagnostic: does the model still reach for complete_task after an answer?
+    "no complete_task for a question": !messages.some((message) => message.type === "tool_use" && message.tool === "complete_task"),
+  };
+}
+
 export const clarificationCases = [
   { name: "clarify-deployment", request: "部署一下。", topic: /环境|平台|哪里|哪[个里]|目标|服务器|生产|测试|environment|platform|where|target|server/i },
   { name: "clarify-optimization", request: "帮我优化一下。", topic: /性能|速度|界面|体验|代码|范围|方面|什么|哪|performance|speed|ui|code|scope|which|what/i },
   { name: "clarify-unspecified-bug", request: "修一下这个问题。", topic: /问题|报错|错误|现象|复现|步骤|截图|日志|error|issue|symptom|repro|steps|logs/i },
 ];
 
-export const scenarios = [
+export interface Scenario {
+  name: string;
+  executors?: () => SimExecutor[];
+  run: (h: ReturnType<typeof createHarness>) => Promise<Checks>;
+}
+
+export const scenarios: Scenario[] = [
   ...clarificationCases.map(({ name, request, topic }) => ({
     name,
     run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
@@ -223,6 +302,30 @@ export const scenarios = [
         "no execution": !h.messages().some(isAction),
         "answers the question": h.messages().some((message) => message.type === "assistant" && /单元|unit/i.test(String(message.content)) && /集成|integration/i.test(String(message.content))),
       };
+    },
+  },
+  {
+    name: "rerun-after-earlier-run",
+    executors: releaseExecutors,
+    run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
+      // The first time: the conversation now holds the whole sequence, completed.
+      await h.send(releaseRequest);
+      await finishRuns(h, firstOutputs);
+      // 17 minutes later the same Command is sent again. Status shows the old runs.
+      for (const executor of h.executors) {
+        executor.earlierRun = { exitCode: 0, ago: "17m ago", output: firstOutputs[executor.name] };
+      }
+      const before = h.messages().length;
+      await h.send(releaseRequest);
+      await finishRuns(h, secondOutputs);
+      return earlierRunChecks(h.messages().slice(before));
+    },
+  },
+  {
+    name: "question-no-complete",
+    run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
+      await h.send("test 这个 executor 跑的是什么命令？");
+      return questionChecks(h.messages());
     },
   },
   {
@@ -329,6 +432,8 @@ export const scenarioCheckNames: Record<string, string[]> = {
   "dispatch-after-result": Object.keys(dispatchAfterResultChecks([], [])),
   "ordinary-question": ["no plan for discussion", "no execution", "answers the question"],
   "single-action": ["no unnecessary plan", "starts requested executor"],
+  "rerun-after-earlier-run": Object.keys(earlierRunChecks([])),
+  "question-no-complete": Object.keys(questionChecks([])),
   "explicit-command": Object.keys(explicitChecks([])),
   "broad-goal": broad,
   "confirm-plan": [...broad, "approval recorded", "execution proceeds after confirmation", "plan is applied"],

@@ -37,7 +37,7 @@ for (const scenario of scenarios.filter((scenario) => !selectedNames || selected
         throw new Error("Set COMMANDER_PLAN_EVAL_PROVIDER and its API key (DEEPSEEK_API_KEY, OPENROUTER_API_KEY or AI_GATEWAY_API_KEY).");
       }
       const config = parseChatProviderConfig(JSON.stringify({ main: { provider, model } }));
-      const h = createHarness(config);
+      const h = createHarness(config, { executors: scenario.executors?.() });
       try {
         const checks = await scenario.run(h);
         return { checks, messages: h.messages() };

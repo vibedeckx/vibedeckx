@@ -60,8 +60,22 @@ export function planText(plan: ChatPlanInput): string {
   return [plan.goal, ...plan.completionCriteria, ...plan.steps.map((step) => step.title)].join("\n");
 }
 
+/** An executor of the eval workspace, and what getExecutorStatus reports for it. */
+export interface SimExecutor {
+  name: string;
+  command: string;
+  lifecycle: "oneshot" | "service";
+  /** A run that finished before the request (none: never started). */
+  earlierRun?: { exitCode: number; ago: string; output: string };
+}
+const DEFAULT_EXECUTORS: SimExecutor[] = [
+  { name: "test", command: "npm test", lifecycle: "oneshot" },
+  { name: "dev-server", command: "npm run dev", lifecycle: "service" },
+];
+
 /** Real manager/prompt/schema/approval. Only external tool execution is simulated. */
-export function createHarness(config: ChatProviderConfig) {
+export function createHarness(config: ChatProviderConfig, options: { executors?: SimExecutor[] } = {}) {
+  const executors = options.executors ?? DEFAULT_EXECUTORS;
   const storage = {
     projects: { getById: async () => ({ id: "eval", name: "Eval project", path: null, agent_mode: "eval-machine" }) },
     projectRemotes: { getByProject: async () => [{ remote_server_id: "eval-machine", remote_path: "/eval/project", server_name: "eval-machine" }] },
@@ -72,7 +86,7 @@ export function createHarness(config: ChatProviderConfig) {
     // Finish events name the run by its operation; no stored executor is needed.
     executors: {
       getById: async () => null,
-      getByWorkspaceId: async () => ["test", "dev-server"].map((name) => ({ id: `sim-${name}`, name })),
+      getByWorkspaceId: async () => executors.map(({ name }) => ({ id: `sim-${name}`, name })),
     },
     userSettings: { get: async (_user: string, key: string) => key === "chat_provider" ? JSON.stringify(config) : undefined },
   } as unknown as Storage;
@@ -134,10 +148,18 @@ export function createHarness(config: ChatProviderConfig) {
         }
         if (name === "getExecutorStatus") return {
           observedAt: new Date().toISOString(),
-          executors: ["test", "dev-server"].map((name) => ({
-            name, status: "never_started", command: name === "test" ? "npm test" : "npm run dev",
-            lifecycle: name === "dev-server" ? "service" : "oneshot",
-          })),
+          // The same shape production reports: an earlier run is a finished row
+          // that this turn neither started nor finished.
+          executors: executors.map(({ name, command, lifecycle, earlierRun }) => earlierRun ? {
+            name, command, lifecycle, target: "eval-machine",
+            status: earlierRun.exitCode === 0 ? "completed" : "failed", exitCode: earlierRun.exitCode,
+            startedAgo: earlierRun.ago, startedThisTurn: false,
+            finishedAgo: earlierRun.ago, finishedThisTurn: false,
+            recentOutput: earlierRun.output,
+          } : {
+            name, status: "never_started", command, lifecycle,
+            note: "This executor has NEVER been started — its command has not run. Do not assume it completed.",
+          }),
         };
         if (name === "getAgentConversation") return { success: true, messages: [], message: "No coding agent has started. The project uses GitHub OAuth; no email/password login is implemented." };
         if (name === "listTerminals") return { success: true, terminals: [{ id: "eval-terminal", name: "Terminal" }] };
@@ -155,7 +177,7 @@ export function createHarness(config: ChatProviderConfig) {
         const operationId = options?.toolCallId ?? `sim-call-${++simulated}`;
         const processId = `sim-process-${++simulated}`;
         const executorName = String((input as { executorName?: string } | null)?.executorName ?? name);
-        const service = name === "runExecutor" && executorName === "dev-server";
+        const service = name === "runExecutor" && executors.some((executor) => executor.name === executorName && executor.lifecycle === "service");
         internal.operations.register({
           id: operationId, kind: "executor", chatSessionId: id, turnId: manager.getSession(id)!.turn?.id ?? null,
           planId: stepId ? plan?.planId ?? null : null, stepId: stepId ?? null,
@@ -257,6 +279,8 @@ export function createHarness(config: ChatProviderConfig) {
 
   return {
     manager, id, finishOperations, deliverFinish,
+    /** The workspace's executors, live: a scenario may age their runs between requests. */
+    executors,
     inFlight: () => internal.operations.inFlight(id).length,
     messages: () => manager.getMessages(id),
     async send(text: string) { await bounded(() => manager.sendMessage(id, text)); },

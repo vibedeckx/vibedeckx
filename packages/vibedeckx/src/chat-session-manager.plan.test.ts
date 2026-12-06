@@ -112,9 +112,10 @@ describe("Commander plans across real SDK turns", () => {
           });
         }
         case 6: return finish("finish-task", "Tests passed", "Tests passed.");
+        // A question is answered in words: there is nothing to complete.
         case 7:
           expect(currentPlan(options)).toBeNull();
-          return finish("unrelated", "Answered the question", "Here is the answer.");
+          return text("Here is the answer.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -147,10 +148,10 @@ describe("Commander plans across real SDK turns", () => {
     expect(manager.getMessages(id).filter((message) => message.type === "system")).toEqual([]);
     expect(manager.getSession(id)!.planState.current).toBeNull();
     await manager.sendMessage(id, "An unrelated question");
-    expect(manager.getSession(id)!.taskCompleted).toBe(true);
+    expect(phase).toBe(8);
     expect(manager.getMessages(id).filter((message) => message.type === "error")).toEqual([]);
     const completions = manager.getMessages(id).filter((message) => message.type === "tool_result" && message.tool === "complete_task");
-    expect(completions).toHaveLength(2);
+    expect(completions).toHaveLength(1);
     for (const message of completions) {
       if (message.type === "tool_result") expect(JSON.parse(message.output).completed).toBe(true);
     }
@@ -238,7 +239,7 @@ describe("Stop cancels the plan", () => {
         case 2:
           next = JSON.stringify(options.prompt);
           expect(currentPlan(options)).toBeNull();
-          return finish("answer", "Answered", "Here is the answer.");
+          return text("Here is the answer.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -263,7 +264,7 @@ describe("Stop cancels the plan", () => {
         // The next user message: the dropped plan is not carried.
         case 1:
           expect(currentPlan(options)).toBeNull();
-          return finish("answer", "Answered", "Here is the answer.");
+          return text("Here is the answer.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -412,7 +413,7 @@ describe("complete_task outcomes", () => {
     const { manager, id, emitActivity } = setup(async () => {
       switch (phase++) {
         case 0: return closing("failed", { outcome: "failed", summary: "The machine is offline" }, "I cannot reach the machine.");
-        case 1: return finish("done", "Answered", "Here is the answer.");
+        case 1: return text("Here is the answer.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });
@@ -424,7 +425,7 @@ describe("complete_task outcomes", () => {
 
     await manager.sendMessage(id, "An unrelated question");
     await vi.waitFor(() => expect(manager.getSession(id)!.turn).toBeNull());
-    expect(manager.getSession(id)).toMatchObject({ taskCompleted: true, taskFailed: false });
-    expect(dots(emitActivity).at(-1)).toBe("main-completed");
+    expect(phase).toBe(2);
+    expect(manager.getSession(id)).toMatchObject({ taskCompleted: false, taskFailed: false });
   });
 });

@@ -352,7 +352,7 @@ describe("plan continuation watchdog", () => {
     const { manager, id, idle, continuations } = setup(async () => {
       switch (phase++) {
         case 0: return call("status", "getExecutorStatus", { tailLines: 5 });
-        case 1: return finish("finish", "The build is idle.", "The build is idle.");
+        case 1: return text("The build is idle.");
         default: throw new Error(`Unexpected model call ${phase}`);
       }
     });

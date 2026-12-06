@@ -198,6 +198,18 @@ const MAX_TURN_NUDGES = 3;
  */
 const LOOKUP_TOOLS = new Set(["getAgentConversation", "getExecutorStatus", "listTerminals"]);
 
+/**
+ * complete_task's answer when the turn started no work and has no plan: the
+ * task cannot be closed on results that predate the request.
+ */
+const NOTHING_DONE_REFUSAL = [
+  "Refused: you have not run anything for this request, so the task cannot be marked complete.",
+  "Results from before the user's message (status rows with startedThisTurn=false) do not fulfil it: the user asked after those runs.",
+  "- If the user asked you to run something, run it now; its own result is the evidence.",
+  "- If you believe it does not need running (it already ran, nothing changed), reply to the user in words: say what you found and ask whether to run it anyway. Do not call complete_task for it.",
+  "- If your reply already answered the user's question, stop now: write nothing more — your answer stands as written.",
+].join("\n");
+
 /** Prefix of the synthetic user message that corrects a turn with no tool call. */
 const NO_TOOL_CORRECTION_PREFIX = "[System Invariant Violation]";
 
@@ -2312,6 +2324,7 @@ export class ChatSessionManager {
       "  5. The user explicitly aborts.",
       "  6. Reply in text only, before you have started any work, to answer a question or to ask the user for information the task needs (see <clarification>).",
       "Otherwise pure text turns are invalid when nothing you started is still running — the system will detect the violation and inject a correction asking you to invoke a tool. Do not chat conversationally between turns; carry any explanation inside the same turn as a tool call. While work you started is still running, a text reply to the user is fine: its result will wake you.",
+      "A request to run something is fulfilled only by running it now. An earlier run you find in a status lookup (startedThisTurn=false) is background, not the result: run it again, or — if you believe that is unnecessary — tell the user what you found and ask, in words. complete_task is refused for a turn that ran nothing.",
       "\"Now I'll start X\" is not starting X. Checking status (getExecutorStatus, getAgentConversation, listTerminals) is preparation, never the last step: once you know what to do, do it in the same turn. While a plan has unfinished steps and nothing you started is running, the system re-drives you with a [Plan Continuation] message; after a few of those it declares the plan stalled and hands it to the user.",
       "WRAP-UP RULE: when the work is done and you want to summarize, the summary text and the `complete_task` call MUST go in the SAME turn — write your closing summary and invoke `complete_task` together. Never emit a standalone 'all done / 任务已完成' text turn and stop, expecting to call `complete_task` afterwards; that text-only turn is itself a violation and will trigger a correction. Deciding you are finished and calling `complete_task` are one action, not two. Write the summary BEFORE the call: once `complete_task` is accepted your response ends, so nothing after it is sent.",
       "</critical-rules>",
@@ -2558,6 +2571,8 @@ export class ChatSessionManager {
           "Call it with \"completed\" when no further work is needed — every required action has been taken, verified, and any external events have arrived. " +
           "Call it with \"failed\" when the goal cannot be reached (a step failed and retrying or another approach will not fix it, or something only the user can resolve blocks it): record the failed step with setPlan first, and say in summary what failed and why. Never mark a failed step skipped to complete the task. " +
           "Refused while work you started (a run, a coding agent, a terminal command) is still running: wait for its result first, and never call it in the response that starts such work. " +
+          "Also refused when this turn has run nothing and there is no plan: results from before the user's request (an earlier run) do not complete it. " +
+          "Do not call it after answering a question: a question ends with your answer. " +
           "Once it is accepted your response ends, so write your closing summary before calling it. " +
           "This marks the workspace dot 'main-completed' (cyan), or amber for a failed task. It does NOT terminate the chat — the user can still send follow-up messages, which will move the workspace back to 'main-running'.",
         inputSchema: z.object({
@@ -2589,6 +2604,16 @@ export class ChatSessionManager {
             return session.taskFailed
               ? { completed: true, outcome: "failed", message: "Task already closed as failed." }
               : { completed: true, outcome: "completed", message: "Task already marked complete." };
+          }
+          // Closing a user's request must rest on work this turn did, or on a
+          // plan whose steps carry their own evidence. Without either, the only
+          // grounds are results from before the request (an earlier run's
+          // status row) — and the user asked after those. Whether they still
+          // suffice is the user's call, so the model has to say so, not close.
+          // A turn an event opened is about work already done: not gated.
+          const turn = session?.turn;
+          if (outcome === "completed" && turn?.openedBy === "user" && !turn.startedWork && !planState?.current) {
+            return { completed: false, message: NOTHING_DONE_REFUSAL };
           }
           const verdict = planState ? checkTaskOutcome(planState, outcome, summary) : null;
           if (verdict) {
@@ -2839,7 +2864,9 @@ export class ChatSessionManager {
           "`running` means in progress, and `completed`/`failed`/`killed` are finished outcomes with an `exitCode`. " +
           "The status row is per-executor, not per-turn: a `completed` may be left over from an earlier turn. " +
           "Use `startedThisTurn`/`finishedThisTurn` to tell what actually happened in the CURRENT turn — " +
-          "if both are false, you have NOT run this executor this turn, regardless of `status`.",
+          "if both are false, you have NOT run this executor this turn, regardless of `status`. " +
+          "A run from before the user's request never fulfils a request to run it: run it again. " +
+          "If you think running it again is unnecessary, say so to the user and ask — do not close the task on the old result.",
         inputSchema: z.object({
           tailLines: z
             .number()
