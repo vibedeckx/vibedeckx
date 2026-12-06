@@ -16,6 +16,7 @@ import { useFocusRegion } from "@/components/locate/focus-region";
 import type { Worktree, Project, Schedule, Task } from "@/lib/api";
 import type { WorkspaceStatus } from "@/app/page";
 import type { ResidentSidebarSession } from "@/hooks/use-resident-sessions";
+import { useMaxVisibleRows } from "@/hooks/use-max-visible-rows";
 import { effectiveTarget, type BranchMergeInfo } from "@/hooks/use-merge-status";
 import { coverageTooltipLead, machinesFromTargets, workspaceCoverage } from "@/lib/worktree-target-results";
 
@@ -185,6 +186,8 @@ function ScheduleDot({ schedule }: { schedule: Schedule }) {
 }
 
 // Section grouping — design's `.sidebar-section` with hairline divider between
+const SIDEBAR_LIST_MAX_ROWS = 5;
+
 function SidebarSection({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
     <div className={cn("px-2 pt-2.5 pb-1.5 border-t border-border/50 first:border-t-0", className)}>
@@ -280,6 +283,10 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const selectedProjectRef = useRef<HTMLButtonElement | null>(null);
   const selectedScheduleRef = useRef<HTMLButtonElement | null>(null);
+  // Projects / Tasks / Schedule lists each show at most this many rows, then scroll.
+  const projectListRef = useMaxVisibleRows<HTMLDivElement>(SIDEBAR_LIST_MAX_ROWS);
+  const taskListRef = useMaxVisibleRows<HTMLDivElement>(SIDEBAR_LIST_MAX_ROWS);
+  const scheduleListRef = useMaxVisibleRows<HTMLDivElement>(SIDEBAR_LIST_MAX_ROWS);
 
   // Only in-progress tasks get rows; the backlog lives in the Tasks view.
   const { inProgressTasks, openTaskCount } = useMemo(() => {
@@ -360,7 +367,7 @@ export function AppSidebar({
         </SectionLabel>
         {projects && projects.length > 0 ? (
           <TooltipProvider delayDuration={300}>
-            <div className="flex flex-col gap-0.5 max-h-40 overflow-y-auto mt-0.5">
+            <div ref={projectListRef} className="flex flex-col gap-0.5 overflow-y-auto mt-0.5">
               {projects.map((project) => {
                 const isSelected = currentProject?.id === project.id;
                 const isActiveInfo = isSelected && (activeView === "project-info" || activeView === "project-chat");
@@ -374,7 +381,7 @@ export function AppSidebar({
                           onViewChange("project-info");
                         }}
                         className={cn(
-                          "relative w-full flex items-center gap-1.5 rounded-md px-2 py-[5px] text-[12.5px] transition-colors min-w-0",
+                          "relative w-full shrink-0 flex items-center gap-1.5 rounded-md px-2 py-[5px] text-[12.5px] transition-colors min-w-0",
                           "hover:bg-muted hover:text-foreground",
                           isSelected ? "text-foreground font-medium" : "text-foreground/75"
                         )}
@@ -419,7 +426,7 @@ export function AppSidebar({
           Tasks
         </SectionLabel>
         {hasProject && inProgressTasks.length > 0 && (
-          <div className="flex flex-col gap-px max-h-40 overflow-y-auto">
+          <div ref={taskListRef} className="flex flex-col gap-px overflow-y-auto">
             {inProgressTasks.map((t) => {
               const isActive = activeView === "tasks" && selectedTaskId === t.id;
               return (
@@ -489,7 +496,7 @@ export function AppSidebar({
           Schedule
         </SectionLabel>
         {currentProject && schedules && schedules.length > 0 && (
-          <div className="flex flex-col gap-px max-h-40 overflow-y-auto">
+          <div ref={scheduleListRef} className="flex flex-col gap-px overflow-y-auto">
             {schedules.map((s) => {
               const isActive = activeView === "schedules" && selectedScheduleId === s.id;
               return (
