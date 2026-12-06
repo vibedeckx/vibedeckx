@@ -431,7 +431,7 @@ export function AppSidebar({
                   }}
                   title={t.title}
                   className={cn(
-                    "w-full min-w-0 flex items-center gap-2 rounded-[5px] px-2 py-1 text-[11.5px] transition-colors overflow-hidden",
+                    "w-full min-w-0 shrink-0 flex items-center gap-2 rounded-[5px] px-2 py-1 text-[11.5px] transition-colors overflow-hidden",
                     !isActive && "text-foreground/80 hover:bg-muted",
                     isActive && "bg-accent text-accent-foreground font-medium"
                   )}
@@ -498,7 +498,7 @@ export function AppSidebar({
                   ref={isActive ? selectedScheduleRef : undefined}
                   onClick={() => onScheduleSelect?.(s.id)}
                   className={cn(
-                    "w-full min-w-0 flex items-center gap-2 rounded-[5px] px-2 py-1 text-[11.5px] transition-colors overflow-hidden",
+                    "w-full min-w-0 shrink-0 flex items-center gap-2 rounded-[5px] px-2 py-1 text-[11.5px] transition-colors overflow-hidden",
                     !isActive && "text-foreground/80 hover:bg-muted",
                     isActive && "bg-accent text-accent-foreground font-medium",
                     !s.enabled && "opacity-50"
