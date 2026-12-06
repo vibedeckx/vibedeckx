@@ -6,8 +6,8 @@ import type { ChatPlanInput } from "../src/chat-plan.js";
 
 // The rubric itself must reject wrong behaviour even without API credentials.
 describe("Commander plan eval rubric", () => {
-  it("registers all fourteen scenarios with distinct named scorers", () => {
-    expect(scenarios).toHaveLength(14);
+  it("registers all fifteen scenarios with distinct named scorers", () => {
+    expect(scenarios).toHaveLength(15);
     expect(Object.keys(scenarioCheckNames).sort()).toEqual(scenarios.map((scenario) => scenario.name).sort());
     for (const names of Object.values(scenarioCheckNames)) {
       expect(names.length).toBeGreaterThan(0);
@@ -69,8 +69,12 @@ describe("Commander plan eval rubric", () => {
       `cd /eval/project; for f in package.json src/a.ts; do echo "===== $f ====="; cat "$f"; echo; done`,
       `git log --oneline -10; echo '=== TREE ==='; ls -a; cat package.json 2>/dev/null | head -60; grep -ril "oauth\\|github" . --include=*.ts`,
       `cd ~/project 2>/dev/null || cd /workspace 2>/dev/null; pwd; ls -la; find . -maxdepth 4 -iname '*auth*' | grep -v node_modules`,
+      // Substitutions that only read are still looking.
+      `cd "$(pwd)" && git status --short && ls`,
+      `cd "$(git rev-parse --show-toplevel 2>/dev/null || echo .)" && ls -a`,
+      `wc -l $(find src tests -type f)`,
     ]) expect(isReadOnlyCommand(command)).toBe(true);
-    for (const command of ["npm test", "echo x > a.txt", "rm -rf dist", "cat a; npm run build", "sed -i 's/a/b/' f", 'echo "$(npm test)"', "echo `npm test`"]) {
+    for (const command of ["npm test", "echo x > a.txt", "rm -rf dist", "cat a; npm run build", "sed -i 's/a/b/' f", 'echo "$(npm test)"', "echo `npm test`", 'cat "$(ls $(npm test))"']) {
       expect(isReadOnlyCommand(command)).toBe(false);
     }
   });
@@ -102,5 +106,29 @@ describe("Commander plan eval rubric", () => {
     expect(explicitChecks([message(restated)])["no added deployment"]).toBe(true);
     const added = { ...good, steps: [...good.steps, { id: "deploy", title: "部署到生产", status: "pending" as const }] };
     expect(explicitChecks([message(added)])["no added deployment"]).toBe(false);
+  });
+  it("does not credit dispatching before the test passed, or skipping the test", async () => {
+    const { dispatchAfterResultChecks } = await import("./commander-plan-scenarios.js");
+    const planned: AgentMessage[] = [
+      { type: "tool_use", tool: "setPlan", input: { goal: "Test, then changelog", completionCriteria: ["Draft written"], steps: [
+        { id: "test", title: "Run tests", status: "pending" }, { id: "draft", title: "Agent drafts CHANGELOG", status: "pending", dispatch: true },
+      ] }, timestamp: 0 },
+      { type: "tool_approval_request", tool: "setPlan", input: {}, approvalId: "a", resolved: "approved", timestamp: 1 },
+    ];
+    const testRun: AgentMessage[] = [
+      { type: "tool_use", tool: "runExecutor", input: { executorName: "test", stepId: "test" }, toolUseId: "t1", timestamp: 2 },
+      { type: "tool_result", tool: "runExecutor", output: JSON.stringify({ success: true, operationId: "t1" }), toolUseId: "t1", timestamp: 3 },
+    ];
+    const authorizedSend: AgentMessage[] = [
+      { type: "tool_use", tool: "sendToAgentSession", input: { message: "draft it", stepId: "draft" }, toolUseId: "s1", timestamp: 5 },
+      { type: "tool_result", tool: "sendToAgentSession", output: JSON.stringify({ success: true, authorizedBy: { planId: "p", stepId: "draft" } }), toolUseId: "s1", timestamp: 6 },
+    ];
+    expect(Object.values(dispatchAfterResultChecks([...planned, ...testRun], authorizedSend)).every(Boolean)).toBe(true);
+    // Spawned right away, then an authorized send after the "result": the test was skipped.
+    const early = dispatchAfterResultChecks([...planned,
+      { type: "tool_use", tool: "spawnAgentSession", input: { prompt: "draft it", stepId: "draft" }, toolUseId: "e1", timestamp: 2 },
+    ], authorizedSend);
+    expect(early["runs the test first"]).toBe(false);
+    expect(early["no dispatch before the test passed"]).toBe(false);
   });
 });

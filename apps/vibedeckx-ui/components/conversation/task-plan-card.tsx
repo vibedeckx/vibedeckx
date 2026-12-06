@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Circle, CircleSlash, Loader2, XCircle, MinusCircle } from "lucide-react";
+import { Bot, CheckCircle2, Circle, CircleSlash, Loader2, XCircle, MinusCircle } from "lucide-react";
 
 export interface TaskPlan {
   planId?: string;
@@ -8,7 +8,8 @@ export interface TaskPlan {
   /** What the commander needs from the user before the next step; cleared when they reply. */
   waitingOn?: string;
   completionCriteria: string[];
-  steps: { id: string; title: string; status: "pending" | "in_progress" | "completed" | "failed" | "skipped"; result?: string }[];
+  /** `dispatch`: the step hands work to a coding agent; confirming the plan lets it go out without asking again. */
+  steps: { id: string; title: string; status: "pending" | "in_progress" | "completed" | "failed" | "skipped"; result?: string; dispatch?: boolean }[];
 }
 
 export function parseTaskPlan(value: unknown): TaskPlan | null {
@@ -19,7 +20,8 @@ export function parseTaskPlan(value: unknown): TaskPlan | null {
       !Array.isArray(plan.steps) || !plan.steps.every((step) => step &&
         typeof step.id === "string" && typeof step.title === "string" &&
         ["pending", "in_progress", "completed", "failed", "skipped"].includes(step.status) &&
-        (step.result === undefined || typeof step.result === "string")) ||
+        (step.result === undefined || typeof step.result === "string") &&
+        (step.dispatch === undefined || typeof step.dispatch === "boolean")) ||
       (plan.planId !== undefined && typeof plan.planId !== "string") ||
       (plan.waitingOn !== undefined && typeof plan.waitingOn !== "string")) return null;
   return plan;
@@ -81,13 +83,23 @@ export function TaskPlanCard({ plan, draft = false, closed }: { plan: TaskPlan; 
             <li key={step.id} className="flex gap-2">
               <Icon aria-label={labels[step.status]} className={`mt-0.5 h-4 w-4 shrink-0 ${step.status === "in_progress" ? "animate-spin text-primary" : step.status === "completed" ? "text-emerald-600" : step.status === "failed" ? "text-destructive" : "text-muted-foreground"}`} />
               <div className="min-w-0">
-                <div className="break-words">{step.title}</div>
+                <div className="break-words">
+                  {step.title}
+                  {step.dispatch && (
+                    <span className="ml-1.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded border px-1 align-middle text-[10px] text-muted-foreground" title="Hands work to a coding agent. Confirming the plan lets this go out without asking again.">
+                      <Bot className="h-3 w-3" aria-hidden />Coding agent
+                    </span>
+                  )}
+                </div>
                 {step.result && <div className="text-xs text-muted-foreground whitespace-pre-wrap break-words">{step.result}</div>}
               </div>
             </li>
           );
         })}
       </ol>
+      {draft && plan.steps.some((step) => step.dispatch) && (
+        <p className="text-xs text-muted-foreground">Confirming also lets each step marked Coding agent start or message a coding agent without asking again, up to 3 times per step.</p>
+      )}
       {draft && <p className="text-xs text-muted-foreground">To change this plan, decline it and describe the changes in chat.</p>}
     </div>
   );

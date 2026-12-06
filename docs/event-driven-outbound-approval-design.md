@@ -3,6 +3,10 @@
 > **状态（2026-10-29）：机制已被取代，目标不变。** 下文的 `wokenByEvent` / `eventDrivenTurn` 内容嗅探已随 Main Chat 的 turn 层删除。
 > 现在 spawn/send 的审批看 `turn.userPresent`：这一段流由用户消息开启则不审批，由结果、事件或超时叫醒则审批——
 > 拦住的仍是本文描述的自激链。见 [`chat-session-orchestrator-state.md`](./chat-session-orchestrator-state.md) §8。
+>
+> **例外（2026-12-06）：用户确认过的计划即授权。** 计划里标了 `dispatch: true` 的步骤，在用户通过确认卡片确认该计划后，
+> 带该步骤 `stepId` 的 spawn/send 不再弹卡（每步至多 3 次、步骤未结束、计划未被改动）；计划外的派发照常审批。
+> 自激链只在用户事先看过并确认的范围内放行。细则见同一节 §8。
 
 ## 1. 背景与问题
 

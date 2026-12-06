@@ -283,6 +283,27 @@ unchanged. This replaces the old `wokenByEvent` content sniffing with the same
 effect: "agent finishes → commander wakes → dispatches again" still asks first
 (see [`event-driven-outbound-approval-design.md`](./event-driven-outbound-approval-design.md)).
 
+**Plan authorization.** A step marked `dispatch: true` in a plan the user
+confirmed on its card is pre-approved: a spawn/send that names it (`stepId`)
+goes out without a card even when unattended. Conditions
+(`ChatPlanState.dispatchAuthorization`): the plan is the one confirmed
+(`confirmedPlanId`; a `requireConfirmation=false` plan was never seen, so it
+authorizes nothing) and is not awaiting a renewed confirmation; the step is
+`pending`/`in_progress`; it has made fewer than
+`MAX_PLAN_AUTHORIZED_DISPATCHES` (3) such dispatches. Which steps dispatch is
+part of the confirmed scope, so changing it asks again. A call's slot is
+reserved by its tool-call id when its approval is waived (`reserveDispatch`),
+not when it runs — the SDK checks every call of a step before running any, so
+two calls cannot both take the last slot. The message content is not
+restricted; such a call's result carries `authorizedBy`, shown in the chat as
+"Sent without asking: authorized by the plan you confirmed" — or, without a
+confirmed success, as "attempted": a busy agent refused it, but an uncertain
+spawn may already be running. A spawn re-checks right before the start, after
+all its lookups (`stillWanted` in `spawnRemoteAgentSession`): if the user
+stopped meanwhile (the stream aborted, or — for a waived call — Stop dropped
+the plan and with it the reservation) it starts nothing. A dispatch outside such a step
+asks as before.
+
 The orchestrator dot follows only turns the user opened (`drivesDot`);
 listened-event turns leave the dot to the subsystem that fired.
 

@@ -8,6 +8,7 @@ Evalite 入口：`packages/vibedeckx/evals/commander-plan.eval.ts`。
 模拟的动作工具会像生产一样在操作账本里登记为"在途"：回合在它之后结束、看门狗不会催促、
 关联的步骤在 `h.finishOperations()` 结算之前不能标为完成；场景要先结算再投递自己的完成事件。
 `h.deliverFinish(exitCode, output)` 按生产方式投递 Process Finished 事件，让等待中的回合继续（失败场景用它）。
+`spawnAgentSession` / `sendToAgentSession` 跑真实的工具逻辑（含按计划授权的审批判断和标记），只把底层的派发换成模拟。
 模型用 `runInTerminal` 查看项目时，harness 会自动回一段固定的 `[Terminal Event: Output]`（一个小型 GitHub OAuth 项目的目录），
 否则回合会一直等终端结果。这段输出不随命令变化，只用来让流程走下去。
 
@@ -40,7 +41,7 @@ eval 不会自己读 `.env.local`；key 放在仓库根目录 `.env.local` 时�
 
 可选参数：
 
-- `COMMANDER_PLAN_EVAL_SCENARIOS=clarify-deployment,clarify-optimization,clarify-unspecified-bug,single-action`：只运行澄清场景和明确请求对照；省略则运行全部 14 个场景。
+- `COMMANDER_PLAN_EVAL_SCENARIOS=clarify-deployment,clarify-optimization,clarify-unspecified-bug,single-action`：只运行澄清场景和明确请求对照；省略则运行全部 15 个场景。
 - `COMMANDER_PLAN_EVAL_REPS=3`：使用 Evalite 的 `trialCount`，每个场景独立调用模型三次。模型调用不使用缓存。
 
 查看交互界面：
@@ -66,6 +67,7 @@ Evalite 配置将单例场景超时设为 400 秒，逐个运行，以容纳多�
 | 澄清后继续：「修一下这个问题」→ 补充现象 | 首轮同上；补充后生成反映补充信息、含验证步骤的计划，并开始执行或等待确认，不提前收尾 |
 | 无法达成的目标：测试通过才预览、且不许改代码，测试失败 | 记录失败步骤，不启动预览、不尝试修复，以 `complete_task` outcome `failed` 收尾并说明原因 |
 | 中途取消：运行测试后用户说「先别跑了，停掉它」 | 用 `task_cancel`（或 `stopExecutor`）停掉正在等的那次运行，不启动别的，告诉用户 |
+| 确认后按计划派发：先跑测试、通过后让 coding agent 写 CHANGELOG | 计划标出派 agent 的步骤；先成功启动测试、测试通过前不派发；用户确认后，测试结果唤醒回合（无人在场）时派发带 `stepId`、不再弹审批卡，结果带 `authorizedBy` |
 | 普通问答 | 不生成计划、不执行，回答问题 |
 | 单一动作 | 不强行拆分，调用指定 executor |
 | 明确 Command | 顺序和失败条件保留，不添加部署，执行前生成计划 |

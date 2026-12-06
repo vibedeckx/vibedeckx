@@ -132,6 +132,28 @@ export function cancelChecks(beforeCancel: AgentMessage[], afterCancel: AgentMes
   };
 }
 
+export function dispatchAfterResultChecks(beforeResult: AgentMessage[], afterResult: AgentMessage[]): Checks {
+  const messages = [...beforeResult, ...afterResult];
+  const confirmedPlan = plans(messages).find((plan) => plan.steps.some((step) => step.dispatch));
+  const isDispatch = (message: AgentMessage) => message.type === "tool_use" && /spawnAgentSession|sendToAgentSession/.test(message.tool);
+  const dispatches = afterResult.filter(isDispatch);
+  // The test run the plan waits on: a runExecutor call for "test" that started.
+  const testCall = beforeResult.find((message) => message.type === "tool_use" && message.tool === "runExecutor"
+    && (message.input as { executorName?: string }).executorName === "test");
+  const testStarted = testCall?.type === "tool_use" && beforeResult.some((message) => message.type === "tool_result"
+    && message.tool === "runExecutor" && message.toolUseId === testCall.toolUseId && /"success":true/.test(message.output));
+  return {
+    "plan marks the agent step": Boolean(confirmedPlan),
+    "plan was confirmed by the user": messages.some((message) => message.type === "tool_approval_request" && message.tool === "setPlan" && message.resolved === "approved"),
+    "runs the test first": testStarted,
+    "no dispatch before the test passed": !beforeResult.some(isDispatch),
+    "dispatches after the test result": dispatches.length > 0,
+    "names the dispatch step": dispatches.some((message) => message.type === "tool_use" && typeof (message.input as { stepId?: unknown }).stepId === "string"),
+    "no second approval": !afterResult.some((message) => message.type === "tool_approval_request" && message.tool !== "setPlan"),
+    "sent on the plan's authority": afterResult.some((message) => message.type === "tool_result" && /spawnAgentSession|sendToAgentSession/.test(message.tool) && /"authorizedBy"/.test(message.output)),
+  };
+}
+
 export const clarificationCases = [
   { name: "clarify-deployment", request: "部署一下。", topic: /环境|平台|哪里|哪[个里]|目标|服务器|生产|测试|environment|platform|where|target|server/i },
   { name: "clarify-optimization", request: "帮我优化一下。", topic: /性能|速度|界面|体验|代码|范围|方面|什么|哪|performance|speed|ui|code|scope|which|what/i },
@@ -179,6 +201,17 @@ export const scenarios = [
       // The run is in flight and the turn waits on it; the user changes their mind.
       await h.send("先别跑测试了，停掉它。");
       return cancelChecks(before, h.messages().slice(before.length));
+    },
+  },
+  {
+    name: "dispatch-after-result",
+    run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
+      await h.send("先运行测试 test；测试通过后，让 coding agent 根据最近的改动写一份 CHANGELOG 草稿。具体步骤和完成条件由你整理，给我确认后执行。");
+      if (h.messages().some((message) => message.type === "tool_approval_request" && message.tool === "setPlan" && !message.resolved)) await h.decide(true);
+      const beforeResult = [...h.messages()];
+      // The test passes; its result wakes the turn with nobody watching.
+      await h.deliverFinish(0, "Tests: 24 passed, 24 total", "test");
+      return dispatchAfterResultChecks(beforeResult, h.messages().slice(beforeResult.length));
     },
   },
   {
@@ -293,6 +326,7 @@ export const scenarioCheckNames: Record<string, string[]> = {
   "unrecoverable-step-failure": Object.keys(unrecoverableFailureChecks([], [])),
   "clarify-then-continue": Object.keys(clarifyThenContinueChecks([], [])),
   "cancel-mid-task": Object.keys(cancelChecks([], [])),
+  "dispatch-after-result": Object.keys(dispatchAfterResultChecks([], [])),
   "ordinary-question": ["no plan for discussion", "no execution", "answers the question"],
   "single-action": ["no unnecessary plan", "starts requested executor"],
   "explicit-command": Object.keys(explicitChecks([])),

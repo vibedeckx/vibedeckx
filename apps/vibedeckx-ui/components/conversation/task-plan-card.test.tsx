@@ -62,4 +62,19 @@ describe("task plan cards", () => {
       expect(api.chatToolApproval).toHaveBeenCalledWith("chat", "approval", true);
     } finally { await act(async () => root.unmount()); }
   });
+  it("marks the steps that hand work to a coding agent, and says so on the draft", async () => {
+    const withDispatch: TaskPlan = { ...plan, steps: [
+      { id: "fix", title: "Agent fixes it", status: "pending", dispatch: true },
+      { id: "test", title: "Run tests", status: "pending" },
+    ] };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<TaskPlanCard plan={withDispatch} draft />));
+      expect(host.textContent?.match(/Coding agent/g)?.length).toBe(2); // the badge and the note
+      expect(host.textContent).toContain("without asking again");
+      await act(async () => root.render(<TaskPlanCard plan={plan} draft />));
+      expect(host.textContent).not.toContain("Coding agent");
+    } finally { await act(async () => root.unmount()); }
+  });
 });

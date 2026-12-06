@@ -1445,8 +1445,14 @@ export class ChatSessionManager {
     chatSessionId: string;
     turnId: string | null;
     operationId: string;
+    /**
+     * Asked right before the agent is started, after every lookup: a refusal
+     * message when the call is no longer wanted (the user stopped meanwhile),
+     * else null. Nothing has started when it refuses.
+     */
+    stillWanted?: () => string | null;
   }): Promise<{ success: boolean; agentSessionId?: string; message: string }> {
-    const { projectId, branch, agentMode, prompt, agentType, chatSessionId, turnId, operationId } = params;
+    const { projectId, branch, agentMode, prompt, agentType, chatSessionId, turnId, operationId, stillWanted } = params;
     const lifecycle = this.remoteSessionLifecycle;
     if (!lifecycle) return { success: false, message: "Remote session lifecycle is not available." };
 
@@ -1488,6 +1494,8 @@ export class ChatSessionManager {
     // only once the worker reports the session active. A legacy worker gets
     // the old `/new` → `/message` sequence behind the same call.
     let started: Awaited<ReturnType<RemoteSessionLifecycleAdapter["start"]>>;
+    const refusal = stillWanted?.() ?? null;
+    if (refusal) return { success: false, message: refusal };
     try {
       started = await lifecycle.start({
         projectId, remoteServerId: agentMode, remotePath: remoteConfig.remote_path, branch,
@@ -2329,6 +2337,7 @@ export class ChatSessionManager {
       "Keep the goal and steps stable during progress updates. Changes to scope require renewed confirmation. Do not call complete_task until required steps and completion criteria are satisfied.",
       "When a step fails, record it as failed with what went wrong. Retry or try another way when that can still reach the goal; when it cannot, close the task with complete_task outcome \"failed\" and say why. Never relabel a failed step as skipped to get the task completed.",
       "A step whose executor run is still in flight cannot be marked completed; setPlan refuses it until the run's Process Finished event has arrived. If the next step needs a user decision, call setPlan with waitingOn describing what you need and stop; it clears when the user replies.",
+      "Mark a step that hands work to a coding agent with dispatch: true, and pass its stepId to spawnAgentSession / sendToAgentSession. When the user confirms the plan they also confirm those dispatches: they then go out without another approval, even when a result woke you. A dispatch outside such a step, or once the plan has changed, still asks the user.",
       "When you run an executor for a plan step, pass that step's stepId. Its Process Finished event names the operationId and step it settles; use only such linked events as evidence for a step. An exit code is a fact, not acceptance — judge the step against its completion criteria. Events marked as not started by you never settle a step.",
       "</task-plans>",
     );
@@ -2423,6 +2432,19 @@ export class ChatSessionManager {
     const reverseConnectManager = this.reverseConnectManager;
 
     const planState = sessionId ? this.sessions.get(sessionId)?.planState : undefined;
+    // An outbound agent action needs approval in an unattended stream —
+    // unless it carries out a dispatch step of the plan the user confirmed.
+    // The step's slot is reserved for this call right here, when approval is
+    // waived, so two calls cannot both take its last slot.
+    const dispatchNeedsApproval = ({ stepId }: { stepId?: string }, { toolCallId }: { toolCallId: string }) =>
+      unattended && !planState?.reserveDispatch(stepId, toolCallId);
+    // What let this call through without asking, for its result's label. A
+    // call with none in an unattended stream ran because the user approved it.
+    const planAuthorized = (toolCallId: string | undefined) =>
+      unattended && planState && toolCallId ? planState.reservation(toolCallId) : null;
+    const stepIdParam = z.string().optional().describe(
+      "The id of the plan step this dispatch carries out, when it is a step marked dispatch: true. A dispatch step of a plan the user confirmed goes out without asking again.",
+    );
     const tools: ToolSet = {
       setPlan: tool({
         description: "Create or update the task card. Call alone before execution. Broad goals need user confirmation; progress-only updates do not. Reuse planId to update a task.",
@@ -2749,21 +2771,34 @@ export class ChatSessionManager {
             .enum(AGENT_TYPES)
             .optional()
             .describe(`Which agent to spawn. Defaults to ${DEFAULT_AGENT_TYPE}. Available: ${AGENT_TYPES.join(", ")}.`),
+          stepId: stepIdParam,
         }),
-        needsApproval: unattended,
-        execute: async ({ prompt, agentType }, toolOptions?: { toolCallId?: string }) => {
+        needsApproval: dispatchNeedsApproval,
+        execute: async ({ prompt, agentType }, toolOptions?: { toolCallId?: string; abortSignal?: AbortSignal }) => {
           if (!sessionId) {
             return { success: false, message: "No session context available." };
           }
+          // Let through on the plan's authority (not on the user's click).
+          const waived = planAuthorized(toolOptions?.toolCallId) !== null;
           const project = await storage.projects.getById(projectId);
           if (!project) return { success: false, message: "Project not found." };
           // Every project runs on a machine; a legacy agent_mode means the primary one.
           const agentMode = await resolveProjectAgentMachine(storage, project);
+          // The lookups before the start take time: the user may stop meanwhile,
+          // which also drops the plan whose authority let this call through.
+          // Checked right before the start (in spawnRemoteAgentSession); a call
+          // the user approved does not depend on the plan, only on the abort.
+          const stillWanted = () =>
+            toolOptions?.abortSignal?.aborted || (waived && !planAuthorized(toolOptions?.toolCallId))
+              ? "Stopped by the user before the coding agent was started; nothing was started."
+              : null;
           // The tool call id is the commander's natural operation key (design
           // §10.2): a retried call replays the same session instead of
           // starting a second one.
           const operationId = toolOptions?.toolCallId ?? randomUUID();
-          return await this.spawnRemoteAgentSession({ projectId, branch, agentMode, prompt, agentType, chatSessionId: sessionId, turnId: owningTurnId, operationId });
+          const authorizedBy = planAuthorized(toolOptions?.toolCallId);
+          const result = await this.spawnRemoteAgentSession({ projectId, branch, agentMode, prompt, agentType, chatSessionId: sessionId, turnId: owningTurnId, operationId, stillWanted });
+          return authorizedBy ? { ...result, authorizedBy } : result;
         },
       }),
 
@@ -2780,14 +2815,17 @@ export class ChatSessionManager {
             .describe(
               "The message to send to the coding agent. Write it in the user's original language, and describe what you want clearly without over-prescribing the steps — let the agent work out the how.",
             ),
+          stepId: stepIdParam,
         }),
-        needsApproval: unattended,
+        needsApproval: dispatchNeedsApproval,
         execute: async ({ message }, toolOptions?: { toolCallId?: string }) => {
           if (!sessionId) {
             return { success: false, message: "No session context available." };
           }
           const operationId = toolOptions?.toolCallId ?? randomUUID();
-          return await this.sendToRemoteAgentSession({ projectId, branch, message, chatSessionId: sessionId, turnId: owningTurnId, operationId });
+          const authorizedBy = planAuthorized(toolOptions?.toolCallId);
+          const result = await this.sendToRemoteAgentSession({ projectId, branch, message, chatSessionId: sessionId, turnId: owningTurnId, operationId });
+          return authorizedBy ? { ...result, authorizedBy } : result;
         },
       }),
 

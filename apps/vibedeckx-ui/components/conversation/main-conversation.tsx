@@ -113,6 +113,21 @@ function getToolLabel(tool: string): string {
   }
 }
 
+/**
+ * A spawn/send the commander made without an approval card (a result woke it
+ * and the user had confirmed that step): the authorizing step, and whether it
+ * is known to have gone out. `success: false` is not "it did not go out": a
+ * busy agent refused it, but an uncertain spawn may already be running.
+ */
+export function planAuthorizedDispatch(message: AgentMessage): { stepId: string; sent: boolean } | null {
+  if (message.type !== "tool_result" || (message.tool !== "spawnAgentSession" && message.tool !== "sendToAgentSession")) return null;
+  try {
+    const result = JSON.parse(message.output);
+    const stepId = result?.authorizedBy?.stepId;
+    return typeof stepId === "string" ? { stepId, sent: result.success === true } : null;
+  } catch { return null; }
+}
+
 export interface MainConversationHandle {
   sendMessage: (text: string) => Promise<void>;
 }
@@ -444,8 +459,16 @@ export const MainConversation = forwardRef<MainConversationHandle, MainConversat
                   return <div key={index} className="mx-4 my-2"><TaskPlanCard plan={saved.plan} closed={taskPlans.cancelled.has(original.planId) ? "cancelled" : taskPlans.failed.has(original.planId) ? "failed" : undefined} /></div>;
                 }
               }
+              const authorized = planAuthorizedDispatch(msg);
               return (
                 <div key={index} className="px-4 py-2">
+                  {authorized && (
+                    <div className="mb-1 text-xs text-muted-foreground" data-testid="plan-authorized-dispatch">
+                      {authorized.sent
+                        ? `Sent without asking: authorized by the plan you confirmed (step ${authorized.stepId}).`
+                        : `Dispatch was attempted without asking, under the plan you confirmed (step ${authorized.stepId}). See the result for whether it went through.`}
+                    </div>
+                  )}
                   <details className="text-xs text-muted-foreground">
                     <summary className="cursor-pointer hover:text-foreground">
                       Tool result

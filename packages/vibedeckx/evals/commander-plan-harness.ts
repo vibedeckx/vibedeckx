@@ -15,13 +15,21 @@ const readOnly = new Set(["getAgentConversation", "getExecutorStatus", "listTerm
  * scored as acting. Anything else — or any output redirection — is an action.
  */
 export function isReadOnlyCommand(command: string): boolean {
-  // Command substitution runs a command even inside double quotes ("$(npm test)").
-  if (/\$\(|`/.test(command)) return false;
+  // Command substitution runs a command even inside double quotes ("$(npm test)"):
+  // it is read-only only if what it runs is. Innermost first; backticks always count as acting.
+  if (command.includes("`")) return false;
+  let rest = command;
+  for (let match = /\$\(([^()]*)\)/.exec(rest); match; match = /\$\(([^()]*)\)/.exec(rest)) {
+    if (!isReadOnlyCommand(match[1])) return false;
+    rest = rest.slice(0, match.index) + "x" + rest.slice(match.index + match[0].length);
+  }
+  if (rest.includes("$(")) return false;
+  command = rest;
   // Quoted text is data (patterns, file names, echoed labels), not commands.
   const code = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''").replace(/2>\s*\/dev\/null/g, "");
   if (/(^|[^2&])>|\b(rm|mv|cp|mkdir|touch|chmod|sed -i|npm|pnpm|yarn|npx|node|curl|wget|kill|docker|make)\b/.test(code)) return false;
   return code.split(/;|&&|\|\||\||\n/).map((part) => part.trim().replace(/^(do|then|else)\s+/, "")).filter(Boolean).every((part) =>
-    /^(cd|ls|cat|head|tail|find|grep|rg|wc|pwd|echo|tree|stat|file|which|git (status|log|diff|show|branch|remote)|for\s.*\sin|done|fi|if \[|\[)(\s|$)/.test(part));
+    /^(cd|ls|cat|head|tail|find|grep|rg|wc|pwd|echo|tree|stat|file|which|git (status|log|diff|show|branch|remote|rev-parse|ls-files)|for\s.*\sin|done|fi|if \[|\[)(\s|$)/.test(part));
 }
 export const isAction = (message: AgentMessage) => message.type === "tool_use" &&
   !readOnly.has(message.tool) && message.tool !== "setPlan" && message.tool !== "complete_task" &&
@@ -99,8 +107,28 @@ export function createHarness(config: ChatProviderConfig) {
     for (const [name, definition] of Object.entries(tools)) {
       // Real: they only touch the chat's own state (stopping reaches the simulated worker above).
       if (name === "setPlan" || name === "complete_task" || name === "wait" || name === "task_cancel" || name === "stopExecutor") continue;
+      // Real too, down to the agent call (simulated below), so the plan-authorization gate and its label run as in production.
+      if (name === "spawnAgentSession" || name === "sendToAgentSession") {
+        const real = definition.execute!;
+        definition.execute = async (input: unknown, options: unknown) => {
+          if (manager.getSession(id)!.planState.blocked) return { success: false, message: "Plan needs user confirmation." };
+          return real(input as never, options as never);
+        };
+        continue;
+      }
       // No shell, filesystem, browser, remote server or agent action can run.
-      definition.execute = async (input: unknown, options?: { toolCallId?: string }) => {
+      definition.execute = simulate(name);
+    }
+    return tools;
+  };
+  // What the real spawn/send execute calls: started as work in flight, like any simulated action.
+  const agentAction = (name: string) => async (params: { operationId: string }) =>
+    simulate(name)({}, { toolCallId: params.operationId });
+  (manager as unknown as Record<string, unknown>).spawnRemoteAgentSession = agentAction("spawnAgentSession");
+  (manager as unknown as Record<string, unknown>).sendToRemoteAgentSession = agentAction("sendToAgentSession");
+
+  function simulate(name: string) {
+    return async (input: unknown, options?: { toolCallId?: string }) => {
         if (!readOnly.has(name) && manager.getSession(id)!.planState.blocked) {
           return { success: false, message: "Plan needs user confirmation." };
         }
@@ -147,9 +175,7 @@ export function createHarness(config: ChatProviderConfig) {
           message: "Operation started. Wait for its separate completion event; no completion has arrived yet.",
         };
       };
-    }
-    return tools;
-  };
+  }
 
   /** Settle every simulated action as finished, so a scenario can then deliver its completion event. */
   function finishOperations(exitCode = 0): string[] {
@@ -215,9 +241,10 @@ export function createHarness(config: ChatProviderConfig) {
    * event goes to the turn waiting on it, which then continues. Resolves once
    * the commander has dealt with it (finished, waiting again, or at approval).
    */
-  async function deliverFinish(exitCode: number, tailOutput: string) {
+  async function deliverFinish(exitCode: number, tailOutput: string, executorName?: string) {
     await bounded(async () => {
-      for (const operation of internal.operations.inFlight(id)) {
+      // Only that executor's runs when named: other work in flight (an agent dispatched early) keeps running.
+      for (const operation of internal.operations.inFlight(id).filter((op) => !executorName || op.executorName === executorName)) {
         await internal.handleExecutorFinished({
           type: "executor:stopped", projectId: "eval", executorId: operation.executorId,
           processId: operation.processId, exitCode, tailOutput,

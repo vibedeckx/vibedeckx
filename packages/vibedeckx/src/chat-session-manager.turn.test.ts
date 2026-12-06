@@ -266,7 +266,11 @@ describe("commander turns", () => {
       }
     });
     const internal = manager as unknown as Internal;
-    const approvalNeeded = () => internal.createTools("p1", "dev", id).sendToAgentSession.needsApproval;
+    let calls = 0;
+    const approvalNeeded = (input: { stepId?: string } = {}, toolCallId = `call-${++calls}`) =>
+      (internal.createTools("p1", "dev", id).sendToAgentSession.needsApproval as (input: { message: string; stepId?: string }, options: { toolCallId: string }) => boolean)(
+        { message: "next", ...input }, { toolCallId },
+      );
     await manager.sendMessage(id, "Build it");
     await idle();
     expect(manager.getSession(id)!.turn!.userPresent).toBe(true);
@@ -277,6 +281,24 @@ describe("commander turns", () => {
     await idle();
     expect(manager.getSession(id)!.turn!.userPresent).toBe(false);
     expect(approvalNeeded()).toBe(true);
+
+    // A dispatch step of a plan the user confirmed goes out without asking; anything else still asks.
+    const planState = manager.getSession(id)!.planState;
+    const draft = chatPlanSchema.parse({
+      goal: "Fix and test", completionCriteria: ["Tests pass"],
+      steps: [{ id: "fix", title: "Have the agent fix it", dispatch: true }, { id: "test", title: "Run tests" }],
+    });
+    expect(planState.needsConfirmation(draft)).toBe(true);
+    planState.apply(draft);
+    expect(approvalNeeded({ stepId: "fix" })).toBe(false);
+    expect(approvalNeeded({ stepId: "test" })).toBe(true);
+    expect(approvalNeeded()).toBe(true);
+    // Two calls of one step checked before either runs compete for the last slot: the second asks.
+    expect(approvalNeeded({ stepId: "fix" }, "x")).toBe(false);
+    expect(approvalNeeded({ stepId: "fix" }, "a")).toBe(false);
+    expect(approvalNeeded({ stepId: "fix" }, "b")).toBe(true);
+    expect(planState.reservation("a")).not.toBeNull();
+    expect(planState.reservation("b")).toBeNull();
 
     await manager.sendMessage(id, "carry on");
     await idle();

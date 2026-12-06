@@ -152,13 +152,13 @@ function setup(opts: {
     type: "executor:stopped", projectId: "p1", executorId: "e1", processId, exitCode, tailOutput: "done",
   });
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-  const send = (toolCallId: string) => tools.sendToAgentSession.execute?.(
-    { message: "next task" },
+  const send = (toolCallId: string, stepId?: string) => tools.sendToAgentSession.execute?.(
+    { message: "next task", ...(stepId ? { stepId } : {}) },
     { toolCallId, messages: [], abortSignal: new AbortController().signal },
   ) as Promise<ToolResult>;
-  const spawnAgent = (toolCallId: string) => tools.spawnAgentSession.execute?.(
-    { prompt: "do it", agentType: "claude-code" },
-    { toolCallId, messages: [], abortSignal: new AbortController().signal },
+  const spawnAgent = (toolCallId: string, extra: { stepId?: string; abortSignal?: AbortSignal } = {}) => tools.spawnAgentSession.execute?.(
+    { prompt: "do it", agentType: "claude-code", ...(extra.stepId ? { stepId: extra.stepId } : {}) },
+    { toolCallId, messages: [], abortSignal: extra.abortSignal ?? new AbortController().signal },
   ) as Promise<ToolResult>;
   const cancel = (operationId: string) => tools.task_cancel.execute?.(
     { operationId },
@@ -988,5 +988,88 @@ describe("task_cancel", () => {
     pending.register({ kind: "spawn", id: "spawn-1", label: "a coding agent being started" });
     expect(await cancel("spawn-1")).toMatchObject({ success: true, stopped: false });
     expect(pending.isOpen("spawn", "spawn-1")).toBe(true);
+  });
+});
+
+describe("plan-authorized dispatch", () => {
+  it("a send for a confirmed dispatch step in an unattended stream is labelled and counted", async () => {
+    const { manager, chatId, send } = setup({ agent: { id: AGENT, status: "stopped", entries: 2 } });
+    // Opened in setup by a turn nobody is watching (its stream was not started by the user).
+    expect(manager.getSession(chatId)!.turn!.userPresent).toBe(false);
+    const planState = manager.getSession(chatId)!.planState;
+    const plan = chatPlanSchema.parse({
+      goal: "Fix", completionCriteria: ["Fixed"], steps: [{ id: "fix", title: "Agent fixes it", dispatch: true }],
+    });
+    planState.needsConfirmation(plan);
+    const applied = planState.apply(plan);
+    // Its approval was waived on the plan's authority (what needsApproval does).
+    planState.reserveDispatch("fix", "call-1");
+
+    expect(await send("call-1", "fix")).toMatchObject({ success: true, authorizedBy: { planId: applied.planId, stepId: "fix" } });
+    // Not waived (the user approved it, or there was nothing to waive): no label.
+    expect(await send("call-2", "fix")).not.toHaveProperty("authorizedBy");
+  });
+});
+
+describe("plan-authorized spawn and Stop", () => {
+  const confirm = (manager: ChatSessionManager, chatId: string) => {
+    const planState = manager.getSession(chatId)!.planState;
+    const plan = chatPlanSchema.parse({
+      goal: "Fix", completionCriteria: ["Fixed"], steps: [{ id: "fix", title: "Agent fixes it", dispatch: true }],
+    });
+    planState.needsConfirmation(plan);
+    planState.apply(plan);
+    planState.reserveDispatch("fix", "call-1");
+    return planState;
+  };
+  // Pause one of the lookups the spawn makes before starting the agent.
+  const lookups = {
+    project: (storage: Storage) => vi.mocked(storage.projects.getById),
+    "remote config": (storage: Storage) => vi.mocked(storage.projectRemotes.getByProjectAndServer),
+  } as const;
+  const hold = (storage: Storage, lookup: keyof typeof lookups) => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const mock = lookups[lookup](storage) as unknown as ReturnType<typeof vi.fn>;
+    const answer = mock.getMockImplementation()! as (...args: unknown[]) => unknown;
+    mock.mockImplementationOnce(async (...args: unknown[]) => { await gate; return answer(...args); });
+    return () => release();
+  };
+
+  for (const lookup of Object.keys(lookups) as Array<keyof typeof lookups>) {
+    it(`a waived spawn whose plan the user stopped during the ${lookup} lookup starts nothing`, async () => {
+      const spawn = vi.fn(async () => ({ kind: "activated", view: { sessionId: "new-agent", userEntryIndex: 0 } }));
+      const { manager, chatId, spawnAgent, storage } = setup({ spawn });
+      const planState = confirm(manager, chatId);
+      const release = hold(storage, lookup);
+      const pending = spawnAgent("call-1", { stepId: "fix" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Stop drops the plan (cancelPlan → discard) while the lookup is still out.
+      planState.discard();
+      release();
+      expect(await pending).toMatchObject({ success: false, message: expect.stringContaining("nothing was started") });
+      expect(spawn).not.toHaveBeenCalled();
+    });
+
+    it(`a spawn whose stream was stopped during the ${lookup} lookup starts nothing`, async () => {
+      const spawn = vi.fn(async () => ({ kind: "activated", view: { sessionId: "new-agent", userEntryIndex: 0 } }));
+      const { spawnAgent, storage } = setup({ spawn });
+      const release = hold(storage, lookup);
+      const abort = new AbortController();
+      const pending = spawnAgent("call-1", { abortSignal: abort.signal });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      abort.abort();
+      release();
+      expect(await pending).toMatchObject({ success: false });
+      expect(spawn).not.toHaveBeenCalled();
+    });
+  }
+
+  it("a waived spawn whose plan still stands starts, labelled", async () => {
+    const spawn = vi.fn(async () => ({ kind: "activated", view: { sessionId: "new-agent", userEntryIndex: 0 } }));
+    const { manager, chatId, spawnAgent } = setup({ spawn });
+    confirm(manager, chatId);
+    expect(await spawnAgent("call-1", { stepId: "fix" })).toMatchObject({ success: true, authorizedBy: { stepId: "fix" } });
+    expect(spawn).toHaveBeenCalledTimes(1);
   });
 });

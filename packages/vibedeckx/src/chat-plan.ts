@@ -16,6 +16,9 @@ export const chatPlanSchema = z.object({
     title: z.string().trim().min(1).max(300),
     status: z.enum(["pending", "in_progress", "completed", "failed", "skipped"]).default("pending"),
     result: z.string().max(2000).optional(),
+    dispatch: z.boolean().optional().describe(
+      "True for a step that hands work to a coding agent (spawnAgentSession / sendToAgentSession). The user confirms it with the plan.",
+    ),
   })).min(1).max(20),
 }).refine((plan) => new Set(plan.steps.map((step) => step.id)).size === plan.steps.length, {
   message: "Step IDs must be unique", path: ["steps"],
@@ -35,10 +38,24 @@ export type ChatPlanInput = z.infer<typeof chatPlanSchema>;
 export type TaskOutcome = "completed" | "failed";
 export type ChatPlan = ChatPlanInput & { planId: string };
 
+/** How many agent dispatches one confirmed `dispatch` step may make without asking again. */
+export const MAX_PLAN_AUTHORIZED_DISPATCHES = 3;
+
 /** Session-local MVP. Conversation tool results are the reconnect snapshot. */
 export class ChatPlanState {
   current: ChatPlan | null = null;
   blocked = false;
+  /**
+   * The plan whose current scope the user confirmed on its card. A plan that
+   * never needed confirmation (requireConfirmation=false) is not confirmed:
+   * the user never saw it. Cleared by a new plan; a scope change re-blocks it
+   * until the user confirms again.
+   */
+  confirmedPlanId: string | null = null;
+  /** Tool calls let through without asking on the confirmed plan's authority, by step id. */
+  private dispatches = new Map<string, Set<string>>();
+  /** The same, by tool call id: what a waived call was authorized by. */
+  private reservations = new Map<string, { planId: string; stepId: string }>();
   /**
    * Turn-contract nudges (plan continuations and no-tool corrections) sent
    * since the last compliant turn, async start, or user message. The watchdog
@@ -54,8 +71,9 @@ export class ChatPlanState {
     // Invalid IDs must reach execute as a recoverable tool result, not throw
     // inside the SDK approval predicate (which emits an unhandled stream error).
     if (input.planId && !samePlan) return false;
+    // Which steps dispatch coding agents is part of what the user confirms.
     const scope = (plan: ChatPlanInput) => JSON.stringify([
-      plan.goal, plan.completionCriteria, plan.steps.map(({ id, title }) => ({ id, title })),
+      plan.goal, plan.completionCriteria, plan.steps.map(({ id, title, dispatch }) => ({ id, title, dispatch: dispatch === true })),
     ]);
     const changed = samePlan && this.current && scope(input) !== scope(this.current);
     const needsApproval = this.blocked || Boolean(changed) || (!samePlan && input.requireConfirmation);
@@ -67,11 +85,65 @@ export class ChatPlanState {
     // Called only after the SDK's approval boundary has been satisfied.
     if (input.planId && input.planId !== this.current?.planId) throw new Error("Unknown plan ID.");
     const samePlan = Boolean(input.planId) && input.planId === this.current?.planId;
+    const confirmed = this.blocked;
     this.current = { ...input, planId: input.planId || randomUUID() };
+    if (confirmed) {
+      // The user just confirmed this scope: its dispatch steps start fresh.
+      this.confirmedPlanId = this.current.planId;
+      this.clearDispatches();
+    } else if (!samePlan) {
+      this.confirmedPlanId = null;
+      this.clearDispatches();
+    }
     this.blocked = false;
     this.stalled = false;
     if (!samePlan) this.nudges = 0;
     return this.current;
+  }
+
+  /**
+   * Whether a spawn/send for this step goes out without asking, because the
+   * user confirmed it as part of the plan: the plan is the one they confirmed
+   * and is not awaiting a renewed confirmation, the step is marked `dispatch`
+   * and not finished, and its budget of dispatches is not used up. Returns
+   * the authorizing step, or null.
+   */
+  dispatchAuthorization(stepId: string | undefined): { planId: string; stepId: string } | null {
+    const plan = this.current;
+    if (!stepId || !plan || this.blocked || plan.planId !== this.confirmedPlanId) return null;
+    const step = plan.steps.find((candidate) => candidate.id === stepId);
+    if (!step?.dispatch || (step.status !== "pending" && step.status !== "in_progress")) return null;
+    if ((this.dispatches.get(stepId)?.size ?? 0) >= MAX_PLAN_AUTHORIZED_DISPATCHES) return null;
+    return { planId: plan.planId, stepId };
+  }
+
+  /**
+   * Take one of the step's slots for this tool call, at the moment its
+   * approval is waived — not when it runs: calls of one step are all checked
+   * before any runs, so counting later would let them all through. Asking
+   * again for the same call returns its reservation. Null when not
+   * authorized (the call then asks the user).
+   */
+  reserveDispatch(stepId: string | undefined, toolCallId: string): { planId: string; stepId: string } | null {
+    const held = this.reservations.get(toolCallId);
+    if (held) return held;
+    const authority = this.dispatchAuthorization(stepId);
+    if (!authority) return null;
+    const calls = this.dispatches.get(authority.stepId) ?? new Set<string>();
+    calls.add(toolCallId);
+    this.dispatches.set(authority.stepId, calls);
+    this.reservations.set(toolCallId, authority);
+    return authority;
+  }
+
+  /** What let this tool call through without asking, if anything. */
+  reservation(toolCallId: string): { planId: string; stepId: string } | null {
+    return this.reservations.get(toolCallId) ?? null;
+  }
+
+  private clearDispatches(): void {
+    this.dispatches.clear();
+    this.reservations.clear();
   }
 
   /** Steps the plan still owes before complete_task may be called. */
@@ -102,6 +174,8 @@ export class ChatPlanState {
     if (goal === null) return null;
     this.current = null;
     this.blocked = false;
+    this.confirmedPlanId = null;
+    this.clearDispatches();
     this.stalled = false;
     this.nudges = 0;
     return goal;

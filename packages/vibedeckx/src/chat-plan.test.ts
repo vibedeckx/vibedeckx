@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ChatPlanState, chatPlanSchema, checkTaskOutcome, type ChatPlanInput } from "./chat-plan.js";
+import { ChatPlanState, MAX_PLAN_AUTHORIZED_DISPATCHES, chatPlanSchema, checkTaskOutcome, type ChatPlanInput } from "./chat-plan.js";
 import { ChatSessionManager } from "./chat-session-manager.js";
 import type { Storage } from "./storage/types.js";
 import type { ProcessManager } from "./process-manager.js";
@@ -137,5 +137,78 @@ describe("new plan step statuses", () => {
     expect(plan(false, "in_progress")).toBe(true);
     expect(plan(true, "in_progress")).toBe(false);
     expect(plan(false, "completed")).toBe(false);
+  });
+});
+
+describe("plan-authorized agent dispatches", () => {
+  const draft = (overrides: Partial<ChatPlanInput> = {}) => chatPlanSchema.parse({
+    goal: "Fix and test", completionCriteria: ["Tests pass"],
+    steps: [{ id: "fix", title: "Have the agent fix it", dispatch: true }, { id: "test", title: "Run tests" }],
+    ...overrides,
+  });
+  const confirmed = () => {
+    const state = new ChatPlanState();
+    expect(state.needsConfirmation(draft())).toBe(true);
+    return { state, plan: state.apply(draft()) };
+  };
+
+  it("authorizes only the dispatch steps of the plan the user confirmed", () => {
+    const { state, plan } = confirmed();
+    expect(state.dispatchAuthorization("fix")).toEqual({ planId: plan.planId, stepId: "fix" });
+    expect(state.dispatchAuthorization("test")).toBeNull();
+    expect(state.dispatchAuthorization("nope")).toBeNull();
+    expect(state.dispatchAuthorization(undefined)).toBeNull();
+  });
+
+  it("a plan the user never saw authorizes nothing", () => {
+    const state = new ChatPlanState();
+    const plan = draft({ requireConfirmation: false });
+    expect(state.needsConfirmation(plan)).toBe(false);
+    state.apply(plan);
+    expect(state.dispatchAuthorization("fix")).toBeNull();
+  });
+
+  it("is limited per step, and ends when the step is finished", () => {
+    const { state, plan } = confirmed();
+    for (let i = 0; i < MAX_PLAN_AUTHORIZED_DISPATCHES; i++) {
+      expect(state.reserveDispatch("fix", `call-${i}`)).not.toBeNull();
+    }
+    expect(state.dispatchAuthorization("fix")).toBeNull();
+    expect(state.reserveDispatch("fix", "one-more")).toBeNull();
+    // A reserved call keeps its reservation when asked again.
+    expect(state.reserveDispatch("fix", "call-0")).toEqual({ planId: plan.planId, stepId: "fix" });
+    expect(state.reservation("call-1")).toEqual({ planId: plan.planId, stepId: "fix" });
+    expect(state.reservation("one-more")).toBeNull();
+
+    const fresh = confirmed();
+    const done = chatPlanSchema.parse({ ...fresh.plan, steps: [{ ...fresh.plan.steps[0], status: "completed", result: "Fixed" }, fresh.plan.steps[1]] });
+    expect(fresh.state.needsConfirmation(done)).toBe(false);
+    fresh.state.apply(done);
+    expect(fresh.state.dispatchAuthorization("fix")).toBeNull();
+    void plan;
+  });
+
+  it("a progress update keeps the authorization; changing which steps dispatch needs a new confirmation", () => {
+    const { state, plan } = confirmed();
+    const progress = chatPlanSchema.parse({ ...plan, steps: [{ ...plan.steps[0], status: "in_progress" }, plan.steps[1]] });
+    expect(state.needsConfirmation(progress)).toBe(false);
+    state.apply(progress);
+    expect(state.dispatchAuthorization("fix")).not.toBeNull();
+
+    const widened = chatPlanSchema.parse({ ...plan, steps: [plan.steps[0], { ...plan.steps[1], dispatch: true }] });
+    expect(state.needsConfirmation(widened)).toBe(true);
+    // Awaiting the renewed confirmation: nothing goes out on the old authority.
+    expect(state.dispatchAuthorization("fix")).toBeNull();
+    state.apply(widened);
+    expect(state.dispatchAuthorization("test")).not.toBeNull();
+  });
+
+  it("a new plan or a discarded one ends the authorization", () => {
+    const { state } = confirmed();
+    state.apply(draft({ requireConfirmation: false }));
+    expect(state.dispatchAuthorization("fix")).toBeNull();
+    const again = confirmed();
+    again.state.discard();
+    expect(again.state.dispatchAuthorization("fix")).toBeNull();
   });
 });

@@ -80,3 +80,21 @@ describe("Main Chat pinned plan layout", () => {
   });
 
 });
+
+describe("plan-authorized dispatch label", () => {
+  it("says sent only when it went out, and names the step either way", async () => {
+    const { planAuthorizedDispatch } = await import("./main-conversation");
+    const result = (tool: string, output: unknown) => ({ type: "tool_result" as const, tool, output: JSON.stringify(output), timestamp: 0 });
+    expect(planAuthorizedDispatch(result("sendToAgentSession", { success: true, authorizedBy: { planId: "p", stepId: "fix" } }))).toEqual({ stepId: "fix", sent: true });
+    // The agent was busy: authorized, but nothing was sent.
+    expect(planAuthorizedDispatch(result("sendToAgentSession", {
+      success: false, message: "The coding agent is busy mid-turn.", authorizedBy: { planId: "p", stepId: "fix" },
+    }))).toEqual({ stepId: "fix", sent: false });
+    // An uncertain spawn: not confirmed, but the agent may be running — still only "attempted".
+    expect(planAuthorizedDispatch(result("spawnAgentSession", {
+      success: false, agentSessionId: "remote-a", message: "It may have started.", authorizedBy: { planId: "p", stepId: "fix" },
+    }))).toEqual({ stepId: "fix", sent: false });
+    expect(planAuthorizedDispatch(result("spawnAgentSession", { success: true }))).toBeNull();
+    expect(planAuthorizedDispatch(result("runExecutor", { authorizedBy: { stepId: "fix" } }))).toBeNull();
+  });
+});
