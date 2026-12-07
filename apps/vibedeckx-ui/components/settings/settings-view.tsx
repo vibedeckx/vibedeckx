@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Archive, Bot, Info, Network, Palette, Sparkles, TerminalSquare, Volume2 } from "lucide-react";
 import { PageHeader } from "@/components/layout";
 import { useAppConfig } from "@/hooks/use-app-config";
+import { useConnectionStatus } from "@/hooks/global-event-stream";
 import { getPersistedConfig } from "@/lib/api";
 import { AboutSettings } from "./about-settings";
 import { AppearanceSettings } from "./appearance-settings";
@@ -20,15 +21,17 @@ import {
 } from "./settings-shell";
 
 const NAV: SettingsNavItem[] = [
-  { id: "appearance", label: "Appearance", Icon: Palette },
-  { id: "ai-chat", label: "AI Chat", Icon: Sparkles },
-  { id: "speech", label: "Speech", Icon: Volume2 },
-  { id: "agents", label: "Agents", Icon: Bot },
-  { id: "retention", label: "History", Icon: Archive },
-  { id: "terminal", label: "Terminal", Icon: TerminalSquare },
-  { id: "proxy", label: "Proxy", Icon: Network },
+  { id: "appearance", label: "Appearance", Icon: Palette, group: "Workspace" },
+  { id: "terminal", label: "Terminal", Icon: TerminalSquare, group: "Workspace" },
+  { id: "ai-chat", label: "AI Chat", Icon: Sparkles, group: "AI" },
+  { id: "speech", label: "Speech", Icon: Volume2, group: "AI" },
+  { id: "agents", label: "Agents", Icon: Bot, group: "AI" },
+  { id: "retention", label: "History", Icon: Archive, group: "Data & network" },
+  { id: "proxy", label: "Proxy", Icon: Network, group: "Data & network" },
   { id: "about", label: "About", Icon: Info },
 ];
+
+const ICONS = Object.fromEntries(NAV.map((item) => [item.id, item.Icon]));
 
 export function SettingsView() {
   // In hosted/SaaS mode (--auth) the outbound proxy knob is inert: sessions run
@@ -47,7 +50,14 @@ export function SettingsView() {
   const { config } = useAppConfig();
   const [seededConfig] = useState(getPersistedConfig);
   const proxyHidden = (config ?? seededConfig)?.authEnabled !== false;
-  const nav = proxyHidden ? NAV.filter((item) => item.id !== "proxy") : NAV;
+  const { updateAvailable } = useConnectionStatus();
+  const nav = useMemo(
+    () =>
+      NAV.filter((item) => !(proxyHidden && item.id === "proxy")).map((item) =>
+        item.id === "about" && updateAvailable ? { ...item, badge: "Update" } : item,
+      ),
+    [proxyHidden, updateAvailable],
+  );
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -59,6 +69,7 @@ export function SettingsView() {
       <SettingsLayout nav={nav}>
         <SettingsSection
           id="appearance"
+          Icon={ICONS["appearance"]}
           label="Appearance"
           description="Visual surface for the workspace. Affects every view."
         >
@@ -66,7 +77,17 @@ export function SettingsView() {
         </SettingsSection>
 
         <SettingsSection
+          id="terminal"
+          Icon={ICONS["terminal"]}
+          label="Terminal"
+          description="Buffer size and typography for the executor terminal."
+        >
+          <TerminalSettingsSection />
+        </SettingsSection>
+
+        <SettingsSection
           id="ai-chat"
+          Icon={ICONS["ai-chat"]}
           label="AI Chat"
           description="Provider, credentials, and default model used for the orchestrator chat."
         >
@@ -75,6 +96,7 @@ export function SettingsView() {
 
         <SettingsSection
           id="speech"
+          Icon={ICONS["speech"]}
           label="Speech"
           description="Text-to-speech provider and voice used to read agent replies aloud."
         >
@@ -83,6 +105,7 @@ export function SettingsView() {
 
         <SettingsSection
           id="agents"
+          Icon={ICONS["agents"]}
           label="Agents"
           description="Resident coding-agent process limits per workspace branch."
         >
@@ -91,23 +114,17 @@ export function SettingsView() {
 
         <SettingsSection
           id="retention"
+          Icon={ICONS["retention"]}
           label="History"
           description="How long finished sessions are kept before they are deleted."
         >
           <SessionRetentionSettingsSection />
         </SettingsSection>
 
-        <SettingsSection
-          id="terminal"
-          label="Terminal"
-          description="Buffer size and typography for the executor terminal."
-        >
-          <TerminalSettingsSection />
-        </SettingsSection>
-
         {!proxyHidden && (
           <SettingsSection
             id="proxy"
+          Icon={ICONS["proxy"]}
             label="Proxy"
             description="Outbound network routing for AI providers and remote servers."
           >
@@ -117,6 +134,7 @@ export function SettingsView() {
 
         <SettingsSection
           id="about"
+          Icon={ICONS["about"]}
           label="About"
           description="Build fingerprints of this tab and the server, for update checks and bug reports."
         >

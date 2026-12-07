@@ -24,7 +24,14 @@ import {
 import { cn } from "@/lib/utils";
 import { api, TtsRequestError, type TtsSettings, type TtsVoice } from "@/lib/api";
 import { ttsPlayer, useTtsState } from "@/lib/tts/tts-player";
-import { SettingsActions, SettingsField, SettingsStatus } from "./settings-shell";
+import {
+  SettingsActions,
+  SettingsCard,
+  SettingsCardBlock,
+  SettingsCardHeading,
+  SettingsRow,
+  SettingsStatus,
+} from "./settings-shell";
 
 const PREVIEW_OWNER = "settings:tts-preview";
 const PREVIEW_TEXT = "你好，这是语音朗读的试听。Hello, this is a preview of the selected voice.";
@@ -162,11 +169,11 @@ export function TtsSettings() {
   const unsavedCredentials = Object.values(dirty[provider] ?? {}).some(Boolean);
 
   return (
-    <div className="space-y-6">
+    <SettingsCard title={settings.providers.length > 1 ? "Provider" : providerInfo.label}>
       {settings.providers.length > 1 && (
-        <SettingsField label="Provider">
+        <SettingsRow label="Provider" hint="Service that synthesizes the speech.">
           <Select value={provider} onValueChange={handleProviderChange}>
-            <SelectTrigger className="w-full text-[12.5px]">
+            <SelectTrigger aria-label="Provider" className="w-full text-[12.5px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -177,36 +184,37 @@ export function TtsSettings() {
               ))}
             </SelectContent>
           </Select>
-        </SettingsField>
+        </SettingsRow>
       )}
 
-      <div className="space-y-4">
-        <p className="text-[12px] font-medium text-foreground/70">{providerInfo.label}</p>
-        {providerInfo.credentialFields.map((field) => {
-          const value = drafts[provider]?.[field.key] ?? "";
-          const isDirty = dirty[provider]?.[field.key] ?? false;
-          return (
-            <SettingsField
-              key={field.key}
-              label={field.label}
-              mono
-              hint={field.fromEnv ? "Leave empty to use the server's default." : undefined}
-            >
-              <Input
-                type={field.secret ? "password" : "text"}
-                className="font-mono text-[12px]"
-                // Secrets show their stored mask as a placeholder; typing replaces them.
-                placeholder={field.secret && value && !isDirty ? value : field.placeholder}
-                value={field.secret && !isDirty ? "" : value}
-                onChange={(e) => setField(field.key, e.target.value)}
-                autoComplete="off"
-              />
-            </SettingsField>
-          );
-        })}
-      </div>
+      {providerInfo.credentialFields.map((field) => {
+        const value = drafts[provider]?.[field.key] ?? "";
+        const isDirty = dirty[provider]?.[field.key] ?? false;
+        return (
+          <SettingsRow
+            key={field.key}
+            label={field.label}
+            htmlFor={`tts-${provider}-${field.key}`}
+            mono
+            hint={field.fromEnv ? "Leave empty to use the server's default." : undefined}
+          >
+            <Input
+              id={`tts-${provider}-${field.key}`}
+              type={field.secret ? "password" : "text"}
+              className="font-mono text-[12px]"
+              // Secrets show their stored mask as a placeholder; typing replaces them.
+              placeholder={field.secret && value && !isDirty ? value : field.placeholder}
+              value={field.secret && !isDirty ? "" : value}
+              onChange={(e) => setField(field.key, e.target.value)}
+              autoComplete="off"
+            />
+          </SettingsRow>
+        );
+      })}
 
-      <SettingsField
+      <SettingsCardHeading>Voice</SettingsCardHeading>
+
+      <SettingsRow
         label="Voice"
         hint={
           voicesError ??
@@ -216,46 +224,55 @@ export function TtsSettings() {
         }
       >
         <VoicePicker value={voice} voices={voices} loading={voicesLoading} disabled={!savedConfigured} onChange={(v) => { setVoice(v); setStatus(null); }} />
-      </SettingsField>
+      </SettingsRow>
 
-      <div>
-        <div className="flex items-baseline justify-between mb-1.5">
-          <span className="text-[12px] font-medium text-foreground/90">Speed</span>
-          <span className="font-mono text-[11.5px] text-foreground/80 tabular-nums">{rate.toFixed(2)}×</span>
+      <SettingsRow
+        label="Speed"
+        hint="Applied during playback, so it works with every voice and takes effect without re-synthesizing."
+      >
+        <div className="flex w-full items-center gap-3">
+          <span className="font-mono text-[10.5px] text-muted-foreground/80 tabular-nums">
+            {settings.rateRange.min}×
+          </span>
+          <Slider
+            aria-label="Speed"
+            className="flex-1"
+            min={settings.rateRange.min}
+            max={settings.rateRange.max}
+            step={0.05}
+            value={[rate]}
+            onValueChange={(v) => {
+              setRate(Math.round(v[0] * 100) / 100);
+              setStatus(null);
+            }}
+          />
+          <span className="font-mono text-[10.5px] text-muted-foreground/80 tabular-nums">
+            {settings.rateRange.max}×
+          </span>
+          <span className="w-[42px] shrink-0 text-right font-mono text-[11.5px] text-foreground/85 tabular-nums">
+            {rate.toFixed(2)}×
+          </span>
         </div>
-        <Slider
-          min={settings.rateRange.min}
-          max={settings.rateRange.max}
-          step={0.05}
-          value={[rate]}
-          onValueChange={(v) => {
-            setRate(Math.round(v[0] * 100) / 100);
-            setStatus(null);
-          }}
-        />
-        <div className="flex justify-between mt-1 text-[10.5px] text-muted-foreground/80 font-mono">
-          <span>{settings.rateRange.min}×</span>
-          <span>{settings.rateRange.max}×</span>
-        </div>
-        <p className="mt-1.5 text-[11px] text-muted-foreground/85 leading-relaxed">
-          Applied during playback, so it works with every voice and takes effect without re-synthesizing.
+      </SettingsRow>
+
+      <SettingsCardBlock className="py-3">
+        <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+          When you read a message aloud, its text is sent to {providerInfo.label} for synthesis.
         </p>
-      </div>
+      </SettingsCardBlock>
 
-      <p className="text-[11px] text-muted-foreground/85 leading-relaxed">
-        When you read a message aloud, its text is sent to {providerInfo.label} for synthesis.
-      </p>
-
-      {(status || previewError) && (
-        <SettingsStatus
-          variant={status?.kind === "success" ? "success" : "error"}
-          icon={status?.kind === "success" ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-        >
-          {status?.text ?? previewError}
-        </SettingsStatus>
-      )}
-
-      <SettingsActions>
+      <SettingsActions
+        status={
+          (status || previewError) && (
+            <SettingsStatus
+              variant={status?.kind === "success" ? "success" : "error"}
+              icon={status?.kind === "success" ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+            >
+              {status?.text ?? previewError}
+            </SettingsStatus>
+          )
+        }
+      >
         <Button
           size="sm"
           variant="outline"
@@ -272,7 +289,7 @@ export function TtsSettings() {
           Save
         </Button>
       </SettingsActions>
-    </div>
+    </SettingsCard>
   );
 }
 

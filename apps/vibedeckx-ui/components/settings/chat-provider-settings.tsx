@@ -31,10 +31,11 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
-  RadioOption,
   SettingsActions,
-  SettingsField,
-  SettingsRadioCards,
+  SettingsCard,
+  SettingsCardHeading,
+  SettingsCode,
+  SettingsRow,
   SettingsStatus,
 } from "./settings-shell";
 
@@ -44,14 +45,7 @@ const PROVIDER_ICONS: Record<ProviderId, LucideIcon> = {
   gateway: Triangle,
 };
 
-const PROVIDER_OPTIONS: ReadonlyArray<RadioOption<ProviderId>> = PROVIDER_IDS.map((id) => ({
-  value: id,
-  label: PROVIDERS[id].label,
-  description: PROVIDERS[id].description,
-  Icon: PROVIDER_ICONS[id],
-}));
-
-/** Provider radio + model selector for one model slot (main or fast). */
+/** Provider + model selectors for one model slot (main or fast). */
 function ModelSlot({
   name,
   value,
@@ -63,17 +57,29 @@ function ModelSlot({
 }) {
   const def = PROVIDERS[value.provider];
   return (
-    <div className="space-y-3">
-      <SettingsRadioCards
-        name={name}
+    <div className="flex w-full flex-col gap-2">
+      <Select
         value={value.provider}
-        options={PROVIDER_OPTIONS}
-        onChange={(provider) => onChange(defaultModelChoice(provider))}
-        columns={2}
-      />
+        onValueChange={(provider) => onChange(defaultModelChoice(provider as ProviderId))}
+      >
+        <SelectTrigger aria-label={`${name} provider`} className="w-full text-[12.5px]">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {PROVIDER_IDS.map((id) => {
+            const Icon = PROVIDER_ICONS[id];
+            return (
+              <SelectItem key={id} value={id} className="text-[12.5px]">
+                <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                {PROVIDERS[id].label}
+              </SelectItem>
+            );
+          })}
+        </SelectContent>
+      </Select>
       {def.models ? (
         <Select value={value.model} onValueChange={(model) => onChange({ ...value, model })}>
-          <SelectTrigger className="w-full font-mono text-[12.5px]">
+          <SelectTrigger aria-label={`${name} model`} className="w-full font-mono text-[12.5px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -86,6 +92,7 @@ function ModelSlot({
         </Select>
       ) : (
         <Input
+          aria-label={`${name} model`}
           className="font-mono text-[12.5px]"
           placeholder={def.placeholder}
           value={value.model}
@@ -166,89 +173,95 @@ export function ChatProviderSettings() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-4">
-        <p className="text-[12px] font-medium text-foreground/70">API keys</p>
+    <SettingsCard title="API keys">
         {PROVIDER_IDS.map((id) => {
           const def = PROVIDERS[id];
           const dirty = keyDirty[id];
           const stored = apiKeys[id];
+          const Icon = PROVIDER_ICONS[id];
           return (
-            <SettingsField
+            <SettingsRow
               key={id}
-              label={`${def.label} API key`}
-              mono
+              htmlFor={`chat-api-key-${id}`}
+              label={
+                <>
+                  <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                  {def.label}
+                  {stored && !dirty && (
+                    <span className="rounded-full bg-[color-mix(in_oklch,var(--chart-2)_14%,transparent)] px-1.5 py-px text-[10px] font-medium text-[color:var(--chart-2)]">
+                      Set
+                    </span>
+                  )}
+                </>
+              }
               hint={
                 <>
-                  Leave empty to fall back to the{" "}
-                  <code className="font-mono text-[10.5px] bg-muted/60 border border-border/60 rounded px-1 py-px">
-                    {def.envKey}
-                  </code>{" "}
-                  environment variable.
+                  Leave empty to fall back to the <SettingsCode>{def.envKey}</SettingsCode> environment
+                  variable.
                 </>
               }
             >
               <Input
+                id={`chat-api-key-${id}`}
                 type="password"
                 className="font-mono text-[12px]"
                 placeholder={stored && !dirty ? stored : (def.keyPlaceholder ?? "sk-...")}
                 value={dirty ? stored : ""}
                 onChange={(e) => handleKeyChange(id, e.target.value)}
               />
-            </SettingsField>
+            </SettingsRow>
           );
         })}
-      </div>
 
-      <SettingsField
-        label="Main model"
-        hint="Powers the chat session."
-      >
-        <ModelSlot
-          name="main-provider"
-          value={main}
-          onChange={(next) => {
-            setMain(next);
-            clearMessage();
-          }}
-        />
-      </SettingsField>
+        <SettingsCardHeading>Models</SettingsCardHeading>
+        <SettingsRow label="Main model" hint={`Powers the chat session. ${PROVIDERS[main.provider].description}.`}>
+          <ModelSlot
+            name="Main"
+            value={main}
+            onChange={(next) => {
+              setMain(next);
+              clearMessage();
+            }}
+          />
+        </SettingsRow>
 
-      <SettingsField
-        label="Fast model"
-        hint="Powers translate and agent session titles. Can use a different provider than the main model."
-      >
-        <ModelSlot
-          name="fast-provider"
-          value={fast}
-          onChange={(next) => {
-            setFast(next);
-            clearMessage();
-          }}
-        />
-      </SettingsField>
+        <SettingsRow
+          label="Fast model"
+          hint="Powers translate and agent session titles. Can use a different provider than the main model."
+        >
+          <ModelSlot
+            name="Fast"
+            value={fast}
+            onChange={(next) => {
+              setFast(next);
+              clearMessage();
+            }}
+          />
+        </SettingsRow>
 
-      {saveMessage && (
-        <SettingsStatus
-          variant={saveMessage === "Settings saved" ? "success" : "error"}
-          icon={
-            saveMessage === "Settings saved" ? (
-              <CheckCircle2 className="h-3.5 w-3.5" />
-            ) : (
-              <XCircle className="h-3.5 w-3.5" />
+        <SettingsActions
+          status={
+            saveMessage && (
+              <SettingsStatus
+                variant={saveMessage === "Settings saved" ? "success" : "error"}
+                icon={
+                  saveMessage === "Settings saved" ? (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <XCircle className="h-3.5 w-3.5" />
+                  )
+                }
+              >
+                {saveMessage}
+              </SettingsStatus>
             )
           }
         >
-          {saveMessage}
-        </SettingsStatus>
-      )}
-
-      <SettingsActions>
-        <Button size="sm" onClick={handleSave} disabled={saving}>
-          {saving && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
-          Save
-        </Button>
-      </SettingsActions>
-    </div>
+          <Button size="sm" onClick={handleSave} disabled={saving}>
+            {saving && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
+            Save
+          </Button>
+        </SettingsActions>
+    </SettingsCard>
   );
 }

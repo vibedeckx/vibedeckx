@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CalendarClock, CheckCircle2, Infinity as InfinityIcon, Loader2, XCircle } from "lucide-react";
+import { CheckCircle2, Loader2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -12,9 +12,10 @@ import {
 } from "@/lib/api";
 import {
   SettingsActions,
-  SettingsField,
-  SettingsRadioCards,
+  SettingsCard,
+  SettingsRow,
   SettingsStatus,
+  SettingsToggle,
   SettingsWorkerIssues,
 } from "./settings-shell";
 
@@ -107,37 +108,33 @@ export function SessionRetentionSettingsSection() {
   const problemWorkers = workers.filter((w) => w.status !== "applied");
 
   return (
-    <div className="space-y-4">
-      <SettingsRadioCards<Mode>
-        name="session-retention-mode"
-        value={mode}
-        columns={2}
-        onChange={(next) => {
-          setMode(next);
-          setMessage(null);
-          if (next === "on" && !days) setDays(String(limits.suggestedDays));
-        }}
-        options={[
-          {
-            value: "off",
-            label: "Keep everything",
-            description: "Sessions are never deleted automatically.",
-            Icon: InfinityIcon,
-            meta: "default",
-          },
-          {
-            value: "on",
-            label: "Delete old sessions",
-            description: "Inactive, unfavorited sessions are removed.",
-            Icon: CalendarClock,
-          },
-        ]}
-      />
+    <SettingsCard>
+      <SettingsRow
+        label="Delete old sessions"
+        htmlFor="session-retention-enabled"
+        control="fit"
+        hint={
+          mode === "off"
+            ? "Off — sessions are kept indefinitely."
+            : "Inactive, unfavorited sessions are removed permanently."
+        }
+      >
+        <SettingsToggle
+          id="session-retention-enabled"
+          label="Delete old sessions"
+          checked={mode === "on"}
+          onCheckedChange={(on) => {
+            setMode(on ? "on" : "off");
+            setMessage(null);
+            if (on && !days) setDays(String(limits.suggestedDays));
+          }}
+        />
+      </SettingsRow>
 
       {mode === "on" && (
-        <SettingsField
+        <SettingsRow
           label="Keep for"
-          mono
+          htmlFor="session-retention-days"
           hint={
             <span>
               Counted from a session&apos;s last activity, not its creation date. Favorited sessions
@@ -150,9 +147,9 @@ export function SessionRetentionSettingsSection() {
             </span>
           }
         >
-          <div className="flex items-center gap-2 max-w-[220px]">
-            <CalendarClock className="h-4 w-4 text-muted-foreground" />
+          <div className="flex w-full items-center gap-2 @min-[720px]/settings:max-w-[200px]">
             <Input
+              id="session-retention-days"
               type="number"
               min={limits.minDays}
               max={limits.maxDays}
@@ -163,43 +160,46 @@ export function SessionRetentionSettingsSection() {
                 setMessage(null);
               }}
             />
-            <span className="text-[12px] text-muted-foreground">days</span>
+            <span className="text-[11.5px] text-muted-foreground">days</span>
           </div>
-        </SettingsField>
+        </SettingsRow>
       )}
 
-      {message && (
-        <SettingsStatus
-          variant={message.ok ? "success" : "error"}
-          icon={message.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-        >
-          {message.text}
-        </SettingsStatus>
-      )}
-
-      {/* Workers that did not take the value. A worker predating this feature
-          keeps its own sessions forever until it is updated — say so rather
-          than letting the setting look global when it isn't yet. */}
-      <SettingsWorkerIssues
-        issues={problemWorkers.map((worker) => ({
-          id: worker.remoteServerId,
-          name: worker.name,
-          message:
-            worker.status === "needs_upgrade"
-              ? "update this worker to apply the retention window"
-              : worker.status === "unreachable"
-                ? "offline — it will pick this up when it reconnects"
-                : worker.detail ?? "could not apply the retention window",
-        }))}
-        summary={summarizeProblemWorkers(problemWorkers)}
-      />
-
-      <SettingsActions>
+      <SettingsActions
+        status={
+          <>
+            {message && (
+              <SettingsStatus
+                variant={message.ok ? "success" : "error"}
+                icon={message.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+              >
+                {message.text}
+              </SettingsStatus>
+            )}
+            {/* Workers that did not take the value. A worker predating this feature
+                keeps its own sessions forever until it is updated — say so rather
+                than letting the setting look global when it isn't yet. */}
+            <SettingsWorkerIssues
+              issues={problemWorkers.map((worker) => ({
+                id: worker.remoteServerId,
+                name: worker.name,
+                message:
+                  worker.status === "needs_upgrade"
+                    ? "update this worker to apply the retention window"
+                    : worker.status === "unreachable"
+                      ? "offline — it will pick this up when it reconnects"
+                      : worker.detail ?? "could not apply the retention window",
+              }))}
+              summary={summarizeProblemWorkers(problemWorkers)}
+            />
+          </>
+        }
+      >
         <Button size="sm" onClick={handleSave} disabled={saving || !valid}>
           {saving && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
           Save
         </Button>
       </SettingsActions>
-    </div>
+    </SettingsCard>
   );
 }

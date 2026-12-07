@@ -57,6 +57,7 @@ vi.mock("./settings-shell", () => ({
   }) => <section data-section={id}>{children}</section>,
 }));
 
+vi.mock("./about-settings", () => ({ AboutSettings: () => <div /> }));
 vi.mock("./appearance-settings", () => ({ AppearanceSettings: () => <div /> }));
 vi.mock("./chat-provider-settings", () => ({ ChatProviderSettings: () => <div /> }));
 vi.mock("./tts-settings", () => ({ TtsSettings: () => <div /> }));

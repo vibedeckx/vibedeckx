@@ -13,19 +13,24 @@ import {
   XCircle,
 } from "lucide-react";
 import {
-  RadioOption,
   SettingsActions,
-  SettingsField,
-  SettingsRadioCards,
+  SettingsCard,
+  SettingsRow,
+  SettingsSegmented,
   SettingsStatus,
 } from "./settings-shell";
 
 type ProxyType = ProxyConfig["type"];
 
-const PROXY_OPTIONS: ReadonlyArray<RadioOption<ProxyType>> = [
-  { value: "none", label: "Direct", description: "No proxy — connect directly to the internet", Icon: ShieldOff },
-  { value: "http", label: "HTTP / HTTPS", description: "Route through an HTTP CONNECT proxy", Icon: Network },
-  { value: "socks5", label: "SOCKS5", description: "Route through a SOCKS5 proxy server", Icon: Waypoints },
+const PROXY_OPTIONS: ReadonlyArray<{
+  value: ProxyType;
+  label: string;
+  description: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { value: "none", label: "Direct", description: "No proxy — connect directly to the internet.", Icon: ShieldOff },
+  { value: "http", label: "HTTP / HTTPS", description: "Route through an HTTP CONNECT proxy.", Icon: Network },
+  { value: "socks5", label: "SOCKS5", description: "Route through a SOCKS5 proxy server.", Icon: Waypoints },
 ];
 
 export function ProxySettings() {
@@ -94,11 +99,40 @@ export function ProxySettings() {
     );
   }
 
+  const mode = PROXY_OPTIONS.find((o) => o.value === proxyType) ?? PROXY_OPTIONS[0];
+  const status = testResult ? (
+    <SettingsStatus
+      variant={testResult.success ? "success" : "error"}
+      icon={
+        testResult.success ? (
+          <CheckCircle2 className="h-3.5 w-3.5" />
+        ) : (
+          <XCircle className="h-3.5 w-3.5" />
+        )
+      }
+    >
+      {testResult.message ?? (testResult.success ? "Connection succeeded" : "Connection failed")}
+    </SettingsStatus>
+  ) : saveMessage ? (
+    <SettingsStatus
+      variant={saveMessage === "Settings saved" ? "success" : "error"}
+      icon={
+        saveMessage === "Settings saved" ? (
+          <CheckCircle2 className="h-3.5 w-3.5" />
+        ) : (
+          <XCircle className="h-3.5 w-3.5" />
+        )
+      }
+    >
+      {saveMessage}
+    </SettingsStatus>
+  ) : null;
+
   return (
-    <div className="space-y-4">
-      <SettingsField label="Connection mode">
-        <SettingsRadioCards
-          name="proxyType"
+    <SettingsCard>
+      <SettingsRow label="Connection mode" hint={mode.description} control="fit">
+        <SettingsSegmented
+          label="Connection mode"
           value={proxyType}
           options={PROXY_OPTIONS}
           onChange={(v) => {
@@ -107,71 +141,44 @@ export function ProxySettings() {
             setSaveMessage(null);
           }}
         />
-      </SettingsField>
+      </SettingsRow>
 
       {proxyEnabled && (
-        <div className="grid grid-cols-[1fr_120px] gap-3">
-          <SettingsField label="Host" mono>
-            <Input
-              placeholder="127.0.0.1"
-              value={host}
-              className="font-mono text-[12.5px]"
-              onChange={(e) => {
-                setHost(e.target.value);
-                setTestResult(null);
-                setSaveMessage(null);
-              }}
-            />
-          </SettingsField>
-          <SettingsField label="Port" mono>
-            <Input
-              type="number"
-              placeholder="1080"
-              value={port}
-              className="font-mono text-[12.5px]"
-              onChange={(e) => {
-                setPort(e.target.value);
-                setTestResult(null);
-                setSaveMessage(null);
-              }}
-              min={1}
-              max={65535}
-            />
-          </SettingsField>
-        </div>
+        <SettingsRow label="Host" htmlFor="proxy-host" hint="Hostname or IP of the proxy server.">
+          <Input
+            id="proxy-host"
+            placeholder="127.0.0.1"
+            value={host}
+            className="font-mono text-[12.5px]"
+            onChange={(e) => {
+              setHost(e.target.value);
+              setTestResult(null);
+              setSaveMessage(null);
+            }}
+          />
+        </SettingsRow>
       )}
 
-      {testResult && (
-        <SettingsStatus
-          variant={testResult.success ? "success" : "error"}
-          icon={
-            testResult.success ? (
-              <CheckCircle2 className="h-3.5 w-3.5" />
-            ) : (
-              <XCircle className="h-3.5 w-3.5" />
-            )
-          }
-        >
-          {testResult.message ?? (testResult.success ? "Connection succeeded" : "Connection failed")}
-        </SettingsStatus>
+      {proxyEnabled && (
+        <SettingsRow label="Port" htmlFor="proxy-port">
+          <Input
+            id="proxy-port"
+            type="number"
+            placeholder="1080"
+            value={port}
+            className="font-mono text-[12.5px] @min-[720px]/settings:max-w-[140px]"
+            onChange={(e) => {
+              setPort(e.target.value);
+              setTestResult(null);
+              setSaveMessage(null);
+            }}
+            min={1}
+            max={65535}
+          />
+        </SettingsRow>
       )}
 
-      {saveMessage && !testResult && (
-        <SettingsStatus
-          variant={saveMessage === "Settings saved" ? "success" : "error"}
-          icon={
-            saveMessage === "Settings saved" ? (
-              <CheckCircle2 className="h-3.5 w-3.5" />
-            ) : (
-              <XCircle className="h-3.5 w-3.5" />
-            )
-          }
-        >
-          {saveMessage}
-        </SettingsStatus>
-      )}
-
-      <SettingsActions>
+      <SettingsActions status={status}>
         {proxyEnabled && (
           <Button
             variant="outline"
@@ -188,6 +195,6 @@ export function ProxySettings() {
           Save
         </Button>
       </SettingsActions>
-    </div>
+    </SettingsCard>
   );
 }

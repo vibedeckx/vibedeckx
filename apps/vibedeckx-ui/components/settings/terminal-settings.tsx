@@ -13,7 +13,8 @@ import { CheckCircle2, Loader2, XCircle } from "lucide-react";
 import { useTerminalSettings } from "@/hooks/use-terminal-settings";
 import {
   SettingsActions,
-  SettingsField,
+  SettingsCard,
+  SettingsRow,
   SettingsStatus,
 } from "./settings-shell";
 
@@ -79,24 +80,26 @@ export function TerminalSettingsSection() {
     );
   }
 
+  const range = (min: number, max: number, def: number) => (
+    <>
+      <span className="font-mono text-foreground/70">
+        {min}–{max}
+      </span>
+      {" · default "}
+      <span className="font-mono text-foreground/70">{def}</span>
+    </>
+  );
+
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3">
-        <SettingsField
-          label="Scrollback"
-          mono
-          hint={
-            <span>
-              Lines kept in buffer.{" "}
-              <span className="font-mono text-foreground/70">
-                {scrollbackMin}–{scrollbackMax}
-              </span>
-              {" · default "}
-              <span className="font-mono text-foreground/70">{DEFAULT_TERMINAL_SETTINGS.scrollback}</span>
-            </span>
-          }
-        >
+    <SettingsCard>
+      <SettingsRow
+        label="Scrollback"
+        htmlFor="terminal-scrollback"
+        hint={<>Lines kept in buffer. {range(scrollbackMin, scrollbackMax, DEFAULT_TERMINAL_SETTINGS.scrollback)}</>}
+      >
+        <div className="flex w-full items-center gap-2 @min-[720px]/settings:max-w-[200px]">
           <Input
+            id="terminal-scrollback"
             type="number"
             min={scrollbackMin}
             max={scrollbackMax}
@@ -107,23 +110,18 @@ export function TerminalSettingsSection() {
               setSaveMessage(null);
             }}
           />
-        </SettingsField>
+          <span className="text-[11.5px] text-muted-foreground">lines</span>
+        </div>
+      </SettingsRow>
 
-        <SettingsField
-          label="Font size"
-          mono
-          hint={
-            <span>
-              Pixels.{" "}
-              <span className="font-mono text-foreground/70">
-                {fontSizeMin}–{fontSizeMax}
-              </span>
-              {" · default "}
-              <span className="font-mono text-foreground/70">{DEFAULT_TERMINAL_SETTINGS.fontSize}</span>
-            </span>
-          }
-        >
+      <SettingsRow
+        label="Font size"
+        htmlFor="terminal-font-size"
+        hint={<>{range(fontSizeMin, fontSizeMax, DEFAULT_TERMINAL_SETTINGS.fontSize)}</>}
+      >
+        <div className="flex w-full items-center gap-2 @min-[720px]/settings:max-w-[200px]">
           <Input
+            id="terminal-font-size"
             type="number"
             min={fontSizeMin}
             max={fontSizeMax}
@@ -134,15 +132,17 @@ export function TerminalSettingsSection() {
               setSaveMessage(null);
             }}
           />
-        </SettingsField>
-      </div>
+          <span className="text-[11.5px] text-muted-foreground">px</span>
+        </div>
+      </SettingsRow>
 
-      <SettingsField
+      <SettingsRow
         label="Font family"
-        mono
+        htmlFor="terminal-font-family"
         hint="CSS font-family list. Use monospace fonts for column alignment."
       >
         <Input
+          id="terminal-font-family"
           value={fontFamily}
           className="font-mono text-[12px]"
           onChange={(e) => {
@@ -151,24 +151,26 @@ export function TerminalSettingsSection() {
           }}
           placeholder={DEFAULT_TERMINAL_SETTINGS.fontFamily}
         />
-      </SettingsField>
+      </SettingsRow>
 
-      {saveMessage && (
-        <SettingsStatus
-          variant={saveMessage === "Settings saved" ? "success" : "error"}
-          icon={
-            saveMessage === "Settings saved" ? (
-              <CheckCircle2 className="h-3.5 w-3.5" />
-            ) : (
-              <XCircle className="h-3.5 w-3.5" />
-            )
-          }
-        >
-          {saveMessage}
-        </SettingsStatus>
-      )}
-
-      <SettingsActions>
+      <SettingsActions
+        status={
+          saveMessage && (
+            <SettingsStatus
+              variant={saveMessage === "Settings saved" ? "success" : "error"}
+              icon={
+                saveMessage === "Settings saved" ? (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                ) : (
+                  <XCircle className="h-3.5 w-3.5" />
+                )
+              }
+            >
+              {saveMessage}
+            </SettingsStatus>
+          )
+        }
+      >
         <Button variant="outline" size="sm" onClick={handleReset} disabled={saving}>
           Reset
         </Button>
@@ -177,6 +179,6 @@ export function TerminalSettingsSection() {
           Save
         </Button>
       </SettingsActions>
-    </div>
+    </SettingsCard>
   );
 }
