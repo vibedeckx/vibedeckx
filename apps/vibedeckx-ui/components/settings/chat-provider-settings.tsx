@@ -22,12 +22,10 @@ import {
   type ProviderId,
 } from "@/lib/api";
 import {
-  CheckCircle2,
   Loader2,
   Sparkles,
   Triangle,
   Waypoints,
-  XCircle,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -36,8 +34,10 @@ import {
   SettingsCardHeading,
   SettingsCode,
   SettingsRow,
-  SettingsStatus,
 } from "./settings-shell";
+import { toast } from "sonner";
+
+const TOAST_ID = "settings-ai-chat";
 
 const PROVIDER_ICONS: Record<ProviderId, LucideIcon> = {
   deepseek: Sparkles,
@@ -114,7 +114,6 @@ export function ChatProviderSettings() {
   const [fast, setFast] = useState<ModelChoice>(() => defaultModelChoice());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -129,17 +128,13 @@ export function ChatProviderSettings() {
       .finally(() => setLoading(false));
   }, []);
 
-  const clearMessage = () => setSaveMessage(null);
-
   const handleKeyChange = (provider: ProviderId, value: string) => {
     setApiKeys((prev) => ({ ...prev, [provider]: value }));
     setKeyDirty((prev) => ({ ...prev, [provider]: true }));
-    clearMessage();
   };
 
   const handleSave = async () => {
     setSaving(true);
-    setSaveMessage(null);
     try {
       const dirtyKeys: Partial<Record<ProviderId, string>> = {};
       for (const id of PROVIDER_IDS) {
@@ -155,10 +150,9 @@ export function ChatProviderSettings() {
       setMain(updated.main);
       setFast(updated.fast);
       setKeyDirty(emptyByProvider(false));
-      setSaveMessage("Settings saved");
-      setTimeout(() => setSaveMessage(null), 2000);
+      toast.success("AI Chat settings saved", { id: TOAST_ID });
     } catch (e) {
-      setSaveMessage(e instanceof Error ? e.message : "Failed to save");
+      toast.error(e instanceof Error ? e.message : "Failed to save AI Chat settings", { id: TOAST_ID });
     } finally {
       setSaving(false);
     }
@@ -220,7 +214,6 @@ export function ChatProviderSettings() {
             value={main}
             onChange={(next) => {
               setMain(next);
-              clearMessage();
             }}
           />
         </SettingsRow>
@@ -234,29 +227,11 @@ export function ChatProviderSettings() {
             value={fast}
             onChange={(next) => {
               setFast(next);
-              clearMessage();
             }}
           />
         </SettingsRow>
 
-        <SettingsActions
-          status={
-            saveMessage && (
-              <SettingsStatus
-                variant={saveMessage === "Settings saved" ? "success" : "error"}
-                icon={
-                  saveMessage === "Settings saved" ? (
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <XCircle className="h-3.5 w-3.5" />
-                  )
-                }
-              >
-                {saveMessage}
-              </SettingsStatus>
-            )
-          }
-        >
+        <SettingsActions>
           <Button size="sm" onClick={handleSave} disabled={saving}>
             {saving && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
             Save

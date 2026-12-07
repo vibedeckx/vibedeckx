@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Loader2, XCircle } from "lucide-react";
+import { Loader2, XCircle } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -19,6 +20,8 @@ import {
   SettingsWorkerIssues,
 } from "./settings-shell";
 
+const TOAST_ID = "settings-agents";
+
 const { min, max } = AGENT_PROCESS_SETTINGS_LIMITS;
 
 function summarizeProblemWorkers(workers: AgentProcessWorkerResult[]): string {
@@ -33,7 +36,7 @@ export function AgentProcessSettingsSection() {
   const [value, setValue] = useState(String(DEFAULT_AGENT_PROCESS_SETTINGS.maxResidentAgentProcesses));
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [workers, setWorkers] = useState<AgentProcessWorkerResult[]>([]);
 
   useEffect(() => {
@@ -46,7 +49,7 @@ export function AgentProcessSettingsSection() {
       })
       .catch((error) => {
         if (cancelled) return;
-        setSaveMessage(error instanceof Error ? error.message : "Failed to load settings");
+        setLoadError(error instanceof Error ? error.message : "Failed to load settings");
         setLoaded(true);
       });
     return () => {
@@ -60,7 +63,6 @@ export function AgentProcessSettingsSection() {
   const handleSave = async () => {
     if (!valid) return;
     setSaving(true);
-    setSaveMessage(null);
     setWorkers([]);
     try {
       const saved = await updateAgentProcessSettings({
@@ -68,10 +70,9 @@ export function AgentProcessSettingsSection() {
       });
       setValue(String(saved.maxResidentAgentProcesses));
       setWorkers(saved.workers ?? []);
-      setSaveMessage("Settings saved");
-      setTimeout(() => setSaveMessage(null), 2000);
+      toast.success("Agent settings saved", { id: TOAST_ID });
     } catch (error) {
-      setSaveMessage(error instanceof Error ? error.message : "Failed to save");
+      toast.error(error instanceof Error ? error.message : "Failed to save agent settings", { id: TOAST_ID });
     } finally {
       setSaving(false);
     }
@@ -113,7 +114,6 @@ export function AgentProcessSettingsSection() {
             className="font-mono text-[12.5px]"
             onChange={(event) => {
               setValue(event.target.value);
-              setSaveMessage(null);
             }}
           />
           <span className="text-[11.5px] text-muted-foreground">processes</span>
@@ -123,18 +123,9 @@ export function AgentProcessSettingsSection() {
       <SettingsActions
         status={
           <>
-            {saveMessage && (
-              <SettingsStatus
-                variant={saveMessage === "Settings saved" ? "success" : "error"}
-                icon={
-                  saveMessage === "Settings saved" ? (
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <XCircle className="h-3.5 w-3.5" />
-                  )
-                }
-              >
-                {saveMessage}
+            {loadError && (
+              <SettingsStatus variant="error" icon={<XCircle className="h-3.5 w-3.5" />}>
+                {loadError}
               </SettingsStatus>
             )}
             {/* Machines that did not take the value. The limit is enforced on each
@@ -160,7 +151,6 @@ export function AgentProcessSettingsSection() {
           size="sm"
           onClick={() => {
             setValue(String(DEFAULT_AGENT_PROCESS_SETTINGS.maxResidentAgentProcesses));
-            setSaveMessage(null);
           }}
           disabled={saving}
         >

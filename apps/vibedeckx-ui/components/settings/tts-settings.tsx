@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Check, CheckCircle2, ChevronsUpDown, Loader2, Square, Volume2, XCircle } from "lucide-react";
+import { Check, ChevronsUpDown, Loader2, Square, Volume2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
@@ -21,6 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { api, TtsRequestError, type TtsSettings, type TtsVoice } from "@/lib/api";
 import { ttsPlayer, useTtsState } from "@/lib/tts/tts-player";
@@ -34,6 +35,7 @@ import {
 } from "./settings-shell";
 
 const PREVIEW_OWNER = "settings:tts-preview";
+const TOAST_ID = "settings-speech";
 const PREVIEW_TEXT = "你好，这是语音朗读的试听。Hello, this is a preview of the selected voice.";
 
 type Drafts = Record<string, Record<string, string>>;
@@ -56,7 +58,6 @@ export function TtsSettings() {
   const [voicesError, setVoicesError] = useState<string | null>(null);
   const [voicesLoading, setVoicesLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState<{ kind: "success" | "error"; text: string } | null>(null);
 
   const apply = (next: TtsSettings) => {
     setSettings(next);
@@ -105,7 +106,6 @@ export function TtsSettings() {
   const setField = (key: string, value: string) => {
     setDrafts((prev) => ({ ...prev, [provider]: { ...prev[provider], [key]: value } }));
     setDirty((prev) => ({ ...prev, [provider]: { ...prev[provider], [key]: true } }));
-    setStatus(null);
   };
 
   const handleProviderChange = (next: string) => {
@@ -113,13 +113,11 @@ export function TtsSettings() {
     const info = settings?.providers.find((p) => p.id === next);
     // A voice belongs to one provider; the server resets it the same way.
     setVoice(next === settings?.provider ? settings.voice : (info?.defaultVoice ?? ""));
-    setStatus(null);
   };
 
   const handleSave = async () => {
     if (!settings) return;
     setSaving(true);
-    setStatus(null);
     try {
       const credentials: Drafts = {};
       for (const [id, fields] of Object.entries(dirty)) {
@@ -136,10 +134,9 @@ export function TtsSettings() {
       });
       apply(updated);
       ttsPlayer.invalidateSettings();
-      setStatus({ kind: "success", text: "Settings saved" });
-      setTimeout(() => setStatus((s) => (s?.kind === "success" ? null : s)), 2000);
+      toast.success("Speech settings saved", { id: TOAST_ID });
     } catch (e) {
-      setStatus({ kind: "error", text: e instanceof Error ? e.message : "Failed to save" });
+      toast.error(e instanceof Error ? e.message : "Failed to save speech settings", { id: TOAST_ID });
     } finally {
       setSaving(false);
     }
@@ -223,7 +220,7 @@ export function TtsSettings() {
             : "Save your credentials to load the voice list.")
         }
       >
-        <VoicePicker value={voice} voices={voices} loading={voicesLoading} disabled={!savedConfigured} onChange={(v) => { setVoice(v); setStatus(null); }} />
+        <VoicePicker value={voice} voices={voices} loading={voicesLoading} disabled={!savedConfigured} onChange={setVoice} />
       </SettingsRow>
 
       <SettingsRow
@@ -243,7 +240,6 @@ export function TtsSettings() {
             value={[rate]}
             onValueChange={(v) => {
               setRate(Math.round(v[0] * 100) / 100);
-              setStatus(null);
             }}
           />
           <span className="font-mono text-[10.5px] text-muted-foreground/80 tabular-nums">
@@ -263,12 +259,11 @@ export function TtsSettings() {
 
       <SettingsActions
         status={
-          (status || previewError) && (
-            <SettingsStatus
-              variant={status?.kind === "success" ? "success" : "error"}
-              icon={status?.kind === "success" ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-            >
-              {status?.text ?? previewError}
+          // Playback failures stay inline: they describe the current preview,
+          // not a one-off save.
+          previewError && (
+            <SettingsStatus variant="error" icon={<XCircle className="h-3.5 w-3.5" />}>
+              {previewError}
             </SettingsStatus>
           )
         }

@@ -4,21 +4,21 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, type ProxyConfig } from "@/lib/api";
+import { toast } from "sonner";
 import {
-  CheckCircle2,
   Loader2,
   Network,
   ShieldOff,
   Waypoints,
-  XCircle,
 } from "lucide-react";
 import {
   SettingsActions,
   SettingsCard,
   SettingsRow,
   SettingsSegmented,
-  SettingsStatus,
 } from "./settings-shell";
+
+const TOAST_ID = "settings-proxy";
 
 type ProxyType = ProxyConfig["type"];
 
@@ -40,13 +40,9 @@ export function ProxySettings() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; message?: string } | null>(null);
-  const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
-    setTestResult(null);
-    setSaveMessage(null);
     api
       .getProxySettings()
       .then((config) => {
@@ -65,11 +61,15 @@ export function ProxySettings() {
 
   const handleTest = async () => {
     setTesting(true);
-    setTestResult(null);
     try {
-      setTestResult(await api.testProxyConnection(buildConfig()));
+      const result = await api.testProxyConnection(buildConfig());
+      if (result.success) {
+        toast.success(result.message ?? "Connection succeeded", { id: TOAST_ID });
+      } else {
+        toast.error(result.message ?? "Connection failed", { id: TOAST_ID });
+      }
     } catch (e) {
-      setTestResult({ success: false, message: e instanceof Error ? e.message : "Test failed" });
+      toast.error(e instanceof Error ? e.message : "Test failed", { id: TOAST_ID });
     } finally {
       setTesting(false);
     }
@@ -77,13 +77,11 @@ export function ProxySettings() {
 
   const handleSave = async () => {
     setSaving(true);
-    setSaveMessage(null);
     try {
       await api.updateProxySettings(buildConfig());
-      setSaveMessage("Settings saved");
-      setTimeout(() => setSaveMessage(null), 2000);
+      toast.success("Proxy settings saved", { id: TOAST_ID });
     } catch (e) {
-      setSaveMessage(e instanceof Error ? e.message : "Failed to save");
+      toast.error(e instanceof Error ? e.message : "Failed to save proxy settings", { id: TOAST_ID });
     } finally {
       setSaving(false);
     }
@@ -100,34 +98,6 @@ export function ProxySettings() {
   }
 
   const mode = PROXY_OPTIONS.find((o) => o.value === proxyType) ?? PROXY_OPTIONS[0];
-  const status = testResult ? (
-    <SettingsStatus
-      variant={testResult.success ? "success" : "error"}
-      icon={
-        testResult.success ? (
-          <CheckCircle2 className="h-3.5 w-3.5" />
-        ) : (
-          <XCircle className="h-3.5 w-3.5" />
-        )
-      }
-    >
-      {testResult.message ?? (testResult.success ? "Connection succeeded" : "Connection failed")}
-    </SettingsStatus>
-  ) : saveMessage ? (
-    <SettingsStatus
-      variant={saveMessage === "Settings saved" ? "success" : "error"}
-      icon={
-        saveMessage === "Settings saved" ? (
-          <CheckCircle2 className="h-3.5 w-3.5" />
-        ) : (
-          <XCircle className="h-3.5 w-3.5" />
-        )
-      }
-    >
-      {saveMessage}
-    </SettingsStatus>
-  ) : null;
-
   return (
     <SettingsCard>
       <SettingsRow label="Connection mode" hint={mode.description} control="fit">
@@ -137,8 +107,6 @@ export function ProxySettings() {
           options={PROXY_OPTIONS}
           onChange={(v) => {
             setProxyType(v);
-            setTestResult(null);
-            setSaveMessage(null);
           }}
         />
       </SettingsRow>
@@ -152,8 +120,6 @@ export function ProxySettings() {
             className="font-mono text-[12.5px]"
             onChange={(e) => {
               setHost(e.target.value);
-              setTestResult(null);
-              setSaveMessage(null);
             }}
           />
         </SettingsRow>
@@ -169,8 +135,6 @@ export function ProxySettings() {
             className="font-mono text-[12.5px] @min-[720px]/settings:max-w-[140px]"
             onChange={(e) => {
               setPort(e.target.value);
-              setTestResult(null);
-              setSaveMessage(null);
             }}
             min={1}
             max={65535}
@@ -178,7 +142,7 @@ export function ProxySettings() {
         </SettingsRow>
       )}
 
-      <SettingsActions status={status}>
+      <SettingsActions>
         {proxyEnabled && (
           <Button
             variant="outline"

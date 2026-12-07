@@ -9,14 +9,16 @@ import {
   TERMINAL_SETTINGS_LIMITS,
   type TerminalSettings,
 } from "@/lib/api";
-import { CheckCircle2, Loader2, XCircle } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { toast } from "sonner";
 import { useTerminalSettings } from "@/hooks/use-terminal-settings";
 import {
   SettingsActions,
   SettingsCard,
   SettingsRow,
-  SettingsStatus,
 } from "./settings-shell";
+
+const TOAST_ID = "settings-terminal";
 
 const { scrollbackMin, scrollbackMax, fontSizeMin, fontSizeMax } = TERMINAL_SETTINGS_LIMITS;
 
@@ -26,7 +28,6 @@ export function TerminalSettingsSection() {
   const [fontSize, setFontSize] = useState(String(DEFAULT_TERMINAL_SETTINGS.fontSize));
   const [fontFamily, setFontFamily] = useState(DEFAULT_TERMINAL_SETTINGS.fontFamily);
   const [saving, setSaving] = useState(false);
-  const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!loaded) return;
@@ -47,7 +48,6 @@ export function TerminalSettingsSection() {
   const handleSave = async () => {
     if (!canSave) return;
     setSaving(true);
-    setSaveMessage(null);
     try {
       const payload: Partial<TerminalSettings> = {
         scrollback: scrollbackNum,
@@ -56,10 +56,9 @@ export function TerminalSettingsSection() {
       };
       await api.updateTerminalSettings(payload);
       await refresh();
-      setSaveMessage("Settings saved");
-      setTimeout(() => setSaveMessage(null), 2000);
+      toast.success("Terminal settings saved", { id: TOAST_ID });
     } catch (e) {
-      setSaveMessage(e instanceof Error ? e.message : "Failed to save");
+      toast.error(e instanceof Error ? e.message : "Failed to save terminal settings", { id: TOAST_ID });
     } finally {
       setSaving(false);
     }
@@ -69,7 +68,6 @@ export function TerminalSettingsSection() {
     setScrollback(String(DEFAULT_TERMINAL_SETTINGS.scrollback));
     setFontSize(String(DEFAULT_TERMINAL_SETTINGS.fontSize));
     setFontFamily(DEFAULT_TERMINAL_SETTINGS.fontFamily);
-    setSaveMessage(null);
   };
 
   if (!loaded) {
@@ -107,7 +105,6 @@ export function TerminalSettingsSection() {
             className="font-mono text-[12.5px]"
             onChange={(e) => {
               setScrollback(e.target.value);
-              setSaveMessage(null);
             }}
           />
           <span className="text-[11.5px] text-muted-foreground">lines</span>
@@ -129,7 +126,6 @@ export function TerminalSettingsSection() {
             className="font-mono text-[12.5px]"
             onChange={(e) => {
               setFontSize(e.target.value);
-              setSaveMessage(null);
             }}
           />
           <span className="text-[11.5px] text-muted-foreground">px</span>
@@ -147,30 +143,12 @@ export function TerminalSettingsSection() {
           className="font-mono text-[12px]"
           onChange={(e) => {
             setFontFamily(e.target.value);
-            setSaveMessage(null);
           }}
           placeholder={DEFAULT_TERMINAL_SETTINGS.fontFamily}
         />
       </SettingsRow>
 
-      <SettingsActions
-        status={
-          saveMessage && (
-            <SettingsStatus
-              variant={saveMessage === "Settings saved" ? "success" : "error"}
-              icon={
-                saveMessage === "Settings saved" ? (
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                ) : (
-                  <XCircle className="h-3.5 w-3.5" />
-                )
-              }
-            >
-              {saveMessage}
-            </SettingsStatus>
-          )
-        }
-      >
+      <SettingsActions>
         <Button variant="outline" size="sm" onClick={handleReset} disabled={saving}>
           Reset
         </Button>

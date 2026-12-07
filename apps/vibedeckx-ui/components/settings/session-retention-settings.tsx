@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Loader2, XCircle } from "lucide-react";
+import { Loader2, XCircle } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -18,6 +19,8 @@ import {
   SettingsToggle,
   SettingsWorkerIssues,
 } from "./settings-shell";
+
+const TOAST_ID = "settings-retention";
 
 type Mode = "off" | "on";
 
@@ -46,7 +49,7 @@ export function SessionRetentionSettingsSection() {
   const [mode, setMode] = useState<Mode>("off");
   const [days, setDays] = useState("");
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [workers, setWorkers] = useState<SessionRetentionWorkerResult[]>([]);
 
   useEffect(() => {
@@ -60,7 +63,7 @@ export function SessionRetentionSettingsSection() {
       })
       .catch((error) => {
         if (cancelled) return;
-        setMessage({ text: error instanceof Error ? error.message : "Failed to load settings", ok: false });
+        setLoadError(error instanceof Error ? error.message : "Failed to load settings");
         // Render the form anyway so the operator isn't stuck on a spinner.
         setLimits({ days: null, suggestedDays: 90, minDays: 1, maxDays: 3650 });
       });
@@ -86,20 +89,19 @@ export function SessionRetentionSettingsSection() {
   const handleSave = async () => {
     if (!valid) return;
     setSaving(true);
-    setMessage(null);
     setWorkers([]);
     try {
       const saved = await updateSessionRetentionSettings(mode === "off" ? null : numericDays);
       setDays(String(saved.days ?? limits.suggestedDays));
       setWorkers(saved.workers);
-      setMessage({
-        text: saved.days === null
+      toast.success(
+        saved.days === null
           ? "Retention is off — sessions are kept indefinitely"
           : `Sessions inactive for over ${saved.days} days will be deleted`,
-        ok: true,
-      });
+        { id: TOAST_ID },
+      );
     } catch (error) {
-      setMessage({ text: error instanceof Error ? error.message : "Failed to save", ok: false });
+      toast.error(error instanceof Error ? error.message : "Failed to save retention settings", { id: TOAST_ID });
     } finally {
       setSaving(false);
     }
@@ -125,7 +127,6 @@ export function SessionRetentionSettingsSection() {
           checked={mode === "on"}
           onCheckedChange={(on) => {
             setMode(on ? "on" : "off");
-            setMessage(null);
             if (on && !days) setDays(String(limits.suggestedDays));
           }}
         />
@@ -157,7 +158,6 @@ export function SessionRetentionSettingsSection() {
               className="font-mono text-[12.5px]"
               onChange={(event) => {
                 setDays(event.target.value);
-                setMessage(null);
               }}
             />
             <span className="text-[11.5px] text-muted-foreground">days</span>
@@ -168,12 +168,9 @@ export function SessionRetentionSettingsSection() {
       <SettingsActions
         status={
           <>
-            {message && (
-              <SettingsStatus
-                variant={message.ok ? "success" : "error"}
-                icon={message.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-              >
-                {message.text}
+            {loadError && (
+              <SettingsStatus variant="error" icon={<XCircle className="h-3.5 w-3.5" />}>
+                {loadError}
               </SettingsStatus>
             )}
             {/* Workers that did not take the value. A worker predating this feature
