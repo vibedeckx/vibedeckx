@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { TaskPlanCard, parseTaskPlan } from "./task-plan-card";
 import { api } from "@/lib/api";
+import { useOptionalProjectRemotesContext } from "@/hooks/project-remotes-context";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { CheckCircle2, XCircle, Loader2, Bot } from "lucide-react";
@@ -25,6 +26,15 @@ function extractMessage(input: unknown): string {
   return JSON.stringify(input);
 }
 
+/** The machine an openTerminal call names, by its name when known; omitted means the primary. */
+function machineLabel(input: unknown, remotes: { remote_server_id: string; server_name: string }[] | undefined): string {
+  const remoteId = input !== null && typeof input === "object" ? (input as { remoteId?: unknown }).remoteId : undefined;
+  if (typeof remoteId !== "string" || remoteId === "") {
+    return remotes?.[0]?.server_name ?? "the primary machine";
+  }
+  return remotes?.find((remote) => remote.remote_server_id === remoteId)?.server_name ?? remoteId;
+}
+
 export function ToolApprovalCard({
   sessionId,
   approvalId,
@@ -38,12 +48,18 @@ export function ToolApprovalCard({
   const plan = tool === "setPlan" ? parseTaskPlan(input) : null;
   const [error, setError] = useState<string | null>(null);
 
+  const remotes = useOptionalProjectRemotesContext()?.remotes;
+  const terminalMachine = tool === "openTerminal" ? machineLabel(input, remotes) : null;
+
   const label =
-    tool === "setPlan" ? "Review task plan" : tool === "spawnAgentSession"
-      ? "Start a new coding agent"
+    tool === "setPlan" ? "Review task plan"
+      : tool === "spawnAgentSession" ? "Start a new coding agent"
+      : tool === "openTerminal" ? `Open a terminal on ${terminalMachine}`
       : "Send to the coding agent";
 
-  const message = extractMessage(input);
+  const message = tool === "openTerminal"
+    ? `Main Chat wants to open a shell in this workspace on ${terminalMachine}, to run commands in it.`
+    : extractMessage(input);
 
   const decide = async (approved: boolean) => {
     if (pending || resolved) return;
@@ -91,7 +107,9 @@ export function ToolApprovalCard({
             ) : (
               <XCircle className="h-3 w-3 mr-1" />
             )}
-            {plan ? (resolved === "approved" ? "Plan confirmed" : "Plan declined — describe changes in chat") : (resolved === "approved" ? "Approved — sent." : "Denied — not sent.")}
+            {plan ? (resolved === "approved" ? "Plan confirmed" : "Plan declined — describe changes in chat") : (tool === "openTerminal"
+              ? (resolved === "approved" ? "Approved" : "Denied — not opened.")
+              : (resolved === "approved" ? "Approved — sent." : "Denied — not sent."))}
           </Badge>
         ) : (
           <div className={plan ? "grid grid-cols-1 gap-2 @min-[24rem]/approval:grid-cols-2" : "flex flex-wrap gap-2"}>

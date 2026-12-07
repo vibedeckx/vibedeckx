@@ -26,6 +26,10 @@ export type GlobalEvent =
   // the worker needs no change. `branch` is the workspace written to; null is
   // the root workspace.
   | { type: "files:changed"; projectId: string; branch: string | null; change: "deleted" | "uploaded" }
+  // A shell was opened for a workspace — by the Terminal tab or by Main Chat's
+  // openTerminal tool. Terminal tabs list their shells only on workspace
+  // change, so one opened from elsewhere shows up through this.
+  | { type: "terminal:opened"; projectId: string; branch: string | null; terminal: import("./utils/workspace-terminals.js").OpenedTerminal }
   // A schedule was created, edited or removed. Consumers of the project's
   // schedule list refetch on it, so a schedule created from a surface that
   // doesn't own that list (the agent window's propose_schedule card) still

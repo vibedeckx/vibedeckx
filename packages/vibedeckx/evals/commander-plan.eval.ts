@@ -3,7 +3,7 @@ import { evalite } from "evalite";
 import { vi } from "vitest";
 import { PROVIDERS, PROVIDER_IDS, isProviderId, parseChatProviderConfig } from "../src/utils/chat-model.js";
 import { createHarness } from "./commander-plan-harness.js";
-import { scenarios, scenarioCheckNames, type Checks } from "./commander-plan-scenarios.js";
+import { DIAGNOSTIC, scenarios, scenarioCheckNames, type Checks } from "./commander-plan-scenarios.js";
 import type { AgentMessage } from "../src/agent-types.js";
 
 // Eval-only instrumentation: production resolution stays intact. Trace every
@@ -37,7 +37,7 @@ for (const scenario of scenarios.filter((scenario) => !selectedNames || selected
         throw new Error("Set COMMANDER_PLAN_EVAL_PROVIDER and its API key (DEEPSEEK_API_KEY, OPENROUTER_API_KEY or AI_GATEWAY_API_KEY).");
       }
       const config = parseChatProviderConfig(JSON.stringify({ main: { provider, model } }));
-      const h = createHarness(config, { executors: scenario.executors?.() });
+      const h = createHarness(config, { ...scenario.harness?.(), executors: scenario.executors?.() });
       try {
         const checks = await scenario.run(h);
         return { checks, messages: h.messages() };
@@ -53,7 +53,9 @@ for (const scenario of scenarios.filter((scenario) => !selectedNames || selected
       { label: "Scenario", value: input.scenario },
       { label: "Model", value: `${input.provider}/${input.model}` },
       { label: "Requests", value: output.messages.filter((message) => message.type === "user").map((message) => message.content) },
-      { label: "Failed checks", value: Object.entries(output.checks).filter(([, pass]) => !pass).map(([name]) => name) },
+      { label: "Failed checks", value: Object.entries(output.checks).filter(([name, pass]) => !pass && !name.startsWith(DIAGNOSTIC)).map(([name]) => name) },
+      // Reported, not scored: the path taken and its cost.
+      { label: "Diagnostics", value: Object.entries(output.checks).filter(([name]) => name.startsWith(DIAGNOSTIC)).map(([name, value]) => `${name.slice(DIAGNOSTIC.length)}: ${value}`) },
     ],
   });
 }

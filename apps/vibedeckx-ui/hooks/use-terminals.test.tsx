@@ -12,6 +12,24 @@ vi.mock("@/lib/api", () => ({
   api: { getTerminals, createTerminal: createTerminalApi, closeTerminal: closeTerminalApi },
 }));
 
+const eventListeners = vi.hoisted(() => new Set<(evt: Record<string, unknown>) => void>());
+vi.mock("@/hooks/global-event-stream", async () => {
+  const { useEffect, useRef } = await import("react");
+  return {
+    STREAM_RECONNECTED_EVENT: "stream:reconnected",
+    useGlobalEventStream: (listener: (evt: Record<string, unknown>) => void) => {
+      const ref = useRef(listener);
+      useEffect(() => { ref.current = listener; });
+      useEffect(() => {
+        const forward = (evt: Record<string, unknown>) => ref.current(evt);
+        eventListeners.add(forward);
+        return () => { eventListeners.delete(forward); };
+      }, []);
+    },
+  };
+});
+const announce = (evt: Record<string, unknown>) => { for (const listener of eventListeners) listener(evt); };
+
 import { useTerminals, type UseTerminalsResult } from "./use-terminals";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -171,5 +189,66 @@ describe("useTerminals response ordering", () => {
     await act(async () => { first.resolve([shell("dev2-shell")]); await first.promise; });
 
     expect(latest.terminals.map((terminal) => terminal.id)).toEqual(["dev3-shell"]);
+  });
+
+  it("adds a shell opened elsewhere for this workspace once, without taking focus", async () => {
+    getTerminals.mockResolvedValue([shell("mine")]);
+    createTerminalApi.mockResolvedValue(shell("own-new"));
+    await act(async () => root.render(<Probe branch="dev2" />));
+    expect(latest.activeTerminalId).toBe("mine");
+
+    const opened = { id: "from-chat", name: "Terminal", cwd: "/w" };
+    await act(async () => {
+      announce({ type: "terminal:opened", projectId: "p1", branch: "dev2", terminal: opened });
+      // Announced twice (e.g. two tabs' worth of events): still one tab.
+      announce({ type: "terminal:opened", projectId: "p1", branch: "dev2", terminal: opened });
+      // Another workspace's shell is not this panel's.
+      announce({ type: "terminal:opened", projectId: "p1", branch: "other", terminal: { id: "elsewhere" } });
+    });
+    expect(latest.terminals.map((t) => t.id)).toEqual(["mine", "from-chat"]);
+    expect(latest.activeTerminalId).toBe("mine");
+
+    // This tab's own create is announced too; whichever lands first, one tab.
+    await act(async () => {
+      announce({ type: "terminal:opened", projectId: "p1", branch: "dev2", terminal: { id: "own-new" } });
+      await latest.createTerminal();
+    });
+    expect(latest.terminals.map((t) => t.id)).toEqual(["mine", "from-chat", "own-new"]);
+    expect(latest.activeTerminalId).toBe("own-new");
+  });
+
+  it("re-lists the workspace after the event stream reconnects, keeping the active shell", async () => {
+    getTerminals.mockResolvedValue([shell("mine"), shell("other")]);
+    await act(async () => root.render(<Probe branch="dev2" />));
+    await act(async () => latest.setActiveTerminal("other"));
+
+    // While the stream was down, Main Chat opened a shell (its event was lost)
+    // and "mine" exited.
+    getTerminals.mockResolvedValue([shell("other"), shell("missed")]);
+    await act(async () => { announce({ type: "stream:reconnected" }); });
+    expect(getTerminals).toHaveBeenLastCalledWith("p1", "dev2");
+    expect(latest.terminals.map((t) => t.id)).toEqual(["other", "missed"]);
+    expect(latest.activeTerminalId).toBe("other");
+
+    // The active shell is gone after the re-list: the first listed one takes over.
+    getTerminals.mockResolvedValue([shell("missed")]);
+    await act(async () => { announce({ type: "stream:reconnected" }); });
+    expect(latest.terminals.map((t) => t.id)).toEqual(["missed"]);
+    expect(latest.activeTerminalId).toBe("missed");
+  });
+
+  it("does not bring back a shell closed while the re-list was in flight", async () => {
+    getTerminals.mockResolvedValue([shell("a"), shell("b")]);
+    closeTerminalApi.mockResolvedValue(undefined);
+    await act(async () => root.render(<Probe branch="dev2" />));
+
+    const relist = deferred<TerminalSession[]>();
+    getTerminals.mockReturnValue(relist.promise);
+    await act(async () => { announce({ type: "stream:reconnected" }); });
+    // The list was taken while "b" was still open; the user closes it before it lands.
+    await act(async () => { await latest.closeTerminal("b"); });
+    await act(async () => { relist.resolve([shell("a"), shell("b")]); });
+    expect(latest.terminals.map((t) => t.id)).toEqual(["a"]);
+    expect(latest.activeTerminalId).toBe("a");
   });
 });

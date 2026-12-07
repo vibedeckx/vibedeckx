@@ -28,6 +28,7 @@ import type { EventBus, GlobalEvent } from "./event-bus.js";
 import type { AgentSessionManager } from "./agent-session-manager.js";
 import { isLegacyMachineAlias, resolveProjectAgentMachine } from "./utils/project-machine.js";
 import { proxyToRemoteAuto } from "./utils/remote-proxy.js";
+import { openWorkspaceTerminal } from "./utils/workspace-terminals.js";
 import { ensureRemoteAgentStream, generateAndPushRemoteSessionTitle } from "./remote-agent-sessions.js";
 import type { RemoteSessionLifecycleAdapter } from "./remote-session-lifecycle.js";
 import type { RemoteExecutorInfo, RemoteSessionInfo } from "./server-types.js";
@@ -2394,9 +2395,11 @@ export class ChatSessionManager {
 
     sections.push(
       "  <terminal-tools>",
-      "  - listTerminals: list active terminal sessions. If none are open, suggest the user open one in the Terminal tab first.",
-      "  - runInTerminal: send a command to a terminal. The command runs visibly in the user's terminal. Asynchronous — see async-execution-model.",
-      "  - Use these when the user asks to run a command, check something in the terminal, or interact with a shell.",
+      "  - listTerminals: list this workspace's open terminals, each with the machine it runs on, and the machines a terminal can be opened on.",
+      "  - openTerminal: open a new terminal on one of the workspace's machines (by remoteId from listTerminals). It appears in the user's Terminal tab. Reuse an open terminal on the right machine instead of opening another.",
+      "  - runInTerminal: send a command to a terminal. The command runs visibly in the user's terminal, on that terminal's machine — pick the terminal on the machine the request is about. Asynchronous — see async-execution-model.",
+      "  - Use these when the user asks to run a command, check something on a machine, or interact with a shell. When no terminal is open on the machine you need, open one with openTerminal rather than asking the user to.",
+      "  - Irreversible operations: before running a command that causes unrecoverable loss (deleting files, discarding uncommitted changes, overwriting or force-pushing history, etc.), tell the user what would be lost and get their consent first. When a recoverable way to reach the same goal exists, prefer it.",
       "  </terminal-tools>",
     );
 
@@ -3250,38 +3253,65 @@ export class ChatSessionManager {
 
       listTerminals: tool({
         description:
-          "List all active terminal sessions in the current workspace. " +
-          "Use this to discover available terminals before running commands with runInTerminal.",
+          "List this workspace's open terminals, each with the machine (remoteId, machineName) it runs on, " +
+          "and the machines a new terminal can be opened on with openTerminal. " +
+          "Use this before runInTerminal to pick a terminal on the machine the request is about.",
         inputSchema: z.object({}),
         execute: async () => {
+          const remotes = await storage.projectRemotes.getByProject(projectId);
+          const nameOf = new Map(remotes.map((r) => [r.remote_server_id, r.server_name]));
           // Terminals open on the project's machines (the hub runs none itself)
-          const remoteTerminals: Array<{
-            id: string;
-            name: string;
-            cwd?: string;
-            branch?: string | null;
-            location: "remote";
-          }> = [];
+          const terminals: Array<{ id: string; remoteId: string; machineName: string; branch: string | null }> = [];
           for (const [key, info] of remoteExecutorMap.entries()) {
             if (!key.startsWith("remote-terminal-")) continue;
             if (info.projectId && info.projectId !== projectId) continue;
-            if (info.branch !== (branch ?? null)) continue;
-            remoteTerminals.push({
+            if ((info.branch ?? null) !== (branch ?? null)) continue;
+            terminals.push({
               id: key,
-              name: key,
-              branch: info.branch,
-              location: "remote",
+              remoteId: info.remoteServerId,
+              machineName: nameOf.get(info.remoteServerId) ?? info.remoteServerId,
+              branch: info.branch ?? null,
             });
           }
+          const machines = remotes.map((r, index) => ({
+            remoteId: r.remote_server_id,
+            machineName: r.server_name,
+            primary: index === 0,
+            online: reverseConnectManager?.isConnected(r.remote_server_id) ?? false,
+          }));
+          return {
+            terminals,
+            machines,
+            ...(terminals.length === 0
+              ? { message: "No open terminals in this workspace. Open one with openTerminal on the machine you need." }
+              : {}),
+          };
+        },
+      }),
 
-          const terminals = remoteTerminals;
-          if (terminals.length === 0) {
-            return {
-              terminals: [],
-              message: "No active terminals. The user should open a terminal in the Terminal tab first.",
-            };
+      openTerminal: tool({
+        description:
+          "Open a new terminal (shell) in this workspace on one of its machines. It shows up in the user's Terminal tab, " +
+          "and you can send commands to it with runInTerminal. Pass remoteId (from listTerminals' machines) to choose the machine; " +
+          "omitted, it opens on the primary machine. Check listTerminals first and reuse an open terminal on that machine instead.",
+        inputSchema: z.object({
+          remoteId: z.string().optional().describe("The machine to open it on: a remoteId from listTerminals' machines. Omit for the primary machine."),
+        }),
+        // A stream a result or event woke has nobody watching: opening a
+        // shell there asks first — unless the plan the user confirmed is still
+        // being carried out. One the user just asked for goes ahead.
+        needsApproval: () => unattended && !planState?.confirmedAndUnfinished(),
+        execute: async ({ remoteId }) => {
+          const result = await openWorkspaceTerminal(
+            { storage, remoteExecutorMap, reverseConnectManager, eventBus: this.eventBus },
+            { projectId, branch, remoteServerId: remoteId },
+          );
+          if (!result.ok) {
+            const hint = result.status === 400 && remoteId ? " Use a remoteId from listTerminals' machines." : "";
+            return { success: false, message: result.error + hint };
           }
-          return { terminals };
+          const { id, remoteServerId, machineName, cwd } = result.terminal;
+          return { success: true, terminalId: id, remoteId: remoteServerId, machineName, cwd };
         },
       }),
 

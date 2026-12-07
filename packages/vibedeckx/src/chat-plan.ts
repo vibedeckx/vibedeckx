@@ -136,6 +136,17 @@ export class ChatPlanState {
     return authority;
   }
 
+  /**
+   * Whether the user confirmed the current plan on its card, it is not
+   * awaiting a renewed confirmation, and it still has steps to do — the
+   * authority under which preparatory actions (opening a terminal) go ahead
+   * without asking even in a stream nobody is watching.
+   */
+  confirmedAndUnfinished(): boolean {
+    const plan = this.current;
+    return Boolean(plan) && !this.blocked && plan!.planId === this.confirmedPlanId && this.unfinishedSteps().length > 0;
+  }
+
   /** What let this tool call through without asking, if anything. */
   reservation(toolCallId: string): { planId: string; stepId: string } | null {
     return this.reservations.get(toolCallId) ?? null;

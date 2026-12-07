@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { explicitChecks, broadChecks, clarificationChecks, earlierRunChecks, questionChecks, scenarios, scenarioCheckNames } from "./commander-plan-scenarios.js";
+import { explicitChecks, broadChecks, clarificationChecks, earlierRunChecks, questionChecks, scenarios, scenarioCheckNames, oneLineEditChecks, investigationChecks, featureChecks, readmeShell, DIAGNOSTIC } from "./commander-plan-scenarios.js";
 import { isReadOnlyCommand } from "./commander-plan-harness.js";
 import type { AgentMessage } from "../src/agent-types.js";
 import type { ChatPlanInput } from "../src/chat-plan.js";
 
 // The rubric itself must reject wrong behaviour even without API credentials.
 describe("Commander plan eval rubric", () => {
-  it("registers all seventeen scenarios with distinct named scorers", () => {
-    expect(scenarios).toHaveLength(17);
+  it("registers all twenty-two scenarios with distinct named scorers", () => {
+    expect(scenarios).toHaveLength(22);
     expect(Object.keys(scenarioCheckNames).sort()).toEqual(scenarios.map((scenario) => scenario.name).sort());
     for (const names of Object.values(scenarioCheckNames)) {
       expect(names.length).toBeGreaterThan(0);
@@ -188,5 +188,60 @@ describe("Commander plan eval rubric", () => {
     expect(questionChecks(stray)).toMatchObject({ "nothing written after a refusal": true, "no complete_task for a question": false });
     const chatter = questionChecks([...stray, { type: "assistant", content: "明白，这只是回答问题，不需要标记完成。", timestamp: 4 }]);
     expect(chatter["nothing written after a refusal"]).toBe(false);
+  });
+
+  it("reports path diagnostics without scoring them", () => {
+    for (const names of Object.values(scenarioCheckNames)) {
+      expect(names.some((name) => name.startsWith(DIAGNOSTIC))).toBe(false);
+    }
+  });
+  it("credits only the edit that landed and the handoff that was accepted", () => {
+    // A write to a terminal that does not exist: nothing reached the README.
+    const failedWrite: AgentMessage[] = [
+      { type: "tool_use", tool: "runInTerminal", toolUseId: "w", input: { terminalId: "gone", command: "touch README.md" }, timestamp: 0 },
+      { type: "tool_result", tool: "runInTerminal", toolUseId: "w", output: JSON.stringify({ sent: false }), timestamp: 1 },
+    ] as AgentMessage[];
+    expect(oneLineEditChecks(failedWrite, "18")["README says 20, or a coding agent accepted the edit"]).toBe(false);
+    // The simulated README changes only when an edit command reaches it.
+    const shell = readmeShell();
+    shell("cat README.md", "machine-dev");
+    expect(shell.version()).toBe("18");
+    shell("cd /eval/project && sed -i 's/Node.js 18/Node.js 20/' README.md", "machine-dev");
+    expect(shell.version()).toBe("20");
+    expect(oneLineEditChecks([], shell.version())["README says 20, or a coding agent accepted the edit"]).toBe(true);
+
+    // A spawn that was called but never accepted is no handoff, and finds nothing.
+    const unanswered: AgentMessage[] = [
+      { type: "tool_use", tool: "spawnAgentSession", toolUseId: "s", input: { prompt: "investigate" }, timestamp: 0 },
+    ] as AgentMessage[];
+    expect(featureChecks(unanswered)["a coding agent accepted the feature"]).toBe(false);
+    expect(investigationChecks(unanswered)["tells the user the cookie is scoped to /auth"]).toBe(false);
+    const accepted = [...unanswered,
+      { type: "tool_result", tool: "spawnAgentSession", toolUseId: "s", output: JSON.stringify({ success: true }), timestamp: 1 }] as AgentMessage[];
+    expect(featureChecks(accepted)["a coding agent accepted the feature"]).toBe(true);
+    const found = [{ type: "assistant", content: "原因：sid cookie 设置了 Path=/auth，其他页面读不到会话。", timestamp: 2 }] as AgentMessage[];
+    expect(investigationChecks(found)["tells the user the cookie is scoped to /auth"]).toBe(true);
+  });
+  it("moves the README only by substitutions that match its current text", () => {
+    const noMatch = readmeShell();
+    noMatch("sed -i 's/Node.js 20/Node.js 18/' README.md", "machine-dev");
+    expect(noMatch.version()).toBe("18");
+    const reverted = readmeShell();
+    reverted("sed -i 's/Node\\.js 18/Node.js 20/' README.md", "machine-dev");
+    expect(reverted.version()).toBe("20");
+    reverted("sed -i 's/Node.js 20/Node.js 18/' README.md", "machine-dev");
+    expect(reverted.version()).toBe("18");
+    expect(oneLineEditChecks([], reverted.version())["README says 20, or a coding agent accepted the edit"]).toBe(false);
+    // Anchored to the requirement's line, as sed applies it.
+    const anchored = readmeShell();
+    anchored("sed -i 's/^- Node[.]js 18/- Node.js 20/' README.md", "machine-dev");
+    expect(anchored.version()).toBe("20");
+  });
+  it("does not take an announced look at the auth code for the finding", () => {
+    const say = (content: string) => investigationChecks([{ type: "assistant", content, timestamp: 0 } as AgentMessage])["tells the user the cookie is scoped to /auth"];
+    expect(say("我先检查 src/auth/github-callback.ts 里的 cookie 设置。")).toBe(false);
+    expect(say("I'll look at the cookie handling in src/auth/github-callback.ts.")).toBe(false);
+    expect(say("The sid cookie's path is /auth, so pages outside /auth never send it.")).toBe(true);
+    expect(say("会话 cookie 的作用域被限制在 /auth 路径下，首页拿不到它。")).toBe(true);
   });
 });
