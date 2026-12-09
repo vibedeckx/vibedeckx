@@ -493,6 +493,59 @@ describe("commander executor operations", () => {
   });
 });
 
+describe("runExecutor machine choice", () => {
+  const twoMachines = (storage: Storage) => vi.mocked(storage.projectRemotes.getByProject).mockResolvedValue([
+    { remote_server_id: "srv", remote_path: "/remote/repo", server_name: "ubuntu" },
+    { remote_server_id: "srv2", remote_path: "/remote/repo2", server_name: "worker3" },
+  ] as never);
+
+  it("refuses to guess when the project has several machines and no remote was given", async () => {
+    const { run, storage, remoteStart } = setup({ remote: true });
+    twoMachines(storage);
+    const result = await run("call-1");
+    expect(result).toMatchObject({ success: false, needsRemote: true });
+    expect(result.message).toMatch(/ubuntu \(srv\), worker3 \(srv2\)/);
+    expect(remoteStart).not.toHaveBeenCalled();
+  });
+
+  it("resolves a machine by name and reports it by name", async () => {
+    const { run, storage, remoteStart } = setup();
+    twoMachines(storage);
+    const result = await run("call-1", { remote: "Worker3" });
+    expect(result).toMatchObject({ success: true, target: "srv2", machine: "worker3" });
+    expect(result.message).toMatch(/on worker3\./);
+    expect(remoteStart.mock.calls[0][0]).toMatchObject({ remoteServerId: "srv2", body: { path: "/remote/repo2" } });
+  });
+
+  it("rejects a machine the project is not linked to", async () => {
+    const { run, storage, remoteStart } = setup();
+    twoMachines(storage);
+    const result = await run("call-1", { remote: "mac" });
+    expect(result).toMatchObject({ success: false });
+    expect(result.message).toMatch(/"mac" is not linked/);
+    expect(remoteStart).not.toHaveBeenCalled();
+  });
+
+  it("uses the only machine the executor is enabled on, and says so", async () => {
+    const { run, storage } = setup();
+    twoMachines(storage);
+    vi.mocked(storage.executors.getByWorkspaceId).mockResolvedValue([{ ...executor, disabled_targets: ["srv"] }] as never);
+    const result = await run("call-1");
+    expect(result).toMatchObject({ success: true, target: "srv2" });
+    expect(result.message).toMatch(/on worker3 \(the only machine it can run on\)/);
+  });
+
+  it("refuses an explicit machine the executor is disabled on", async () => {
+    const { run, storage, remoteStart } = setup();
+    twoMachines(storage);
+    vi.mocked(storage.executors.getByWorkspaceId).mockResolvedValue([{ ...executor, disabled_targets: ["srv2"] }] as never);
+    const result = await run("call-1", { remote: "worker3" });
+    expect(result).toMatchObject({ success: false });
+    expect(result.message).toMatch(/disabled on worker3/);
+    expect(remoteStart).not.toHaveBeenCalled();
+  });
+});
+
 describe("agent task completion provenance", () => {
   const completed = (sessionId: string, turnEndEntryIndex?: number) => ({
     type: "session:taskCompleted" as const, projectId: "p1", branch: "dev", sessionId, summaryText: "done", turnEndEntryIndex,

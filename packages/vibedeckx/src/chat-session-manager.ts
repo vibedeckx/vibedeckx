@@ -26,7 +26,7 @@ import type { Patch, AgentWsMessage, ChatSessionStatus } from "./conversation-pa
 import type { Executor, Storage } from "./storage/types.js";
 import type { EventBus, GlobalEvent } from "./event-bus.js";
 import type { AgentSessionManager } from "./agent-session-manager.js";
-import { isLegacyMachineAlias, resolveProjectAgentMachine } from "./utils/project-machine.js";
+import { resolveProjectAgentMachine } from "./utils/project-machine.js";
 import { proxyToRemoteAuto } from "./utils/remote-proxy.js";
 import { openWorkspaceTerminal } from "./utils/workspace-terminals.js";
 import { ensureRemoteAgentStream, generateAndPushRemoteSessionTitle } from "./remote-agent-sessions.js";
@@ -2948,7 +2948,7 @@ export class ChatSessionManager {
         description:
           "Start an executor (dev server, build process, etc.) by name. " +
           "Use this when the user asks to start, run, or launch a process. " +
-          "Optionally specify a remote server ID to run the executor on a remote machine. " +
+          "When the project has more than one machine, `remote` is required: pass the machine the user named; if they named none, ask. " +
           "ASYNCHRONOUS: this tool returns as soon as the process is spawned; it does NOT wait for the process to finish. " +
           "A successful return only means the executor was started. Completion is signaled later by an `[Executor Event: Process Finished]` message naming this call's operationId, which carries the exit code. Do not claim the task/build/test is complete based on this tool's return value. " +
           "Each call is a new run: calling again after a failure is a real retry.",
@@ -2959,7 +2959,7 @@ export class ChatSessionManager {
           remote: z
             .string()
             .optional()
-            .describe("Remote server name or ID to run the executor on. If omitted, uses the project executor_mode, else its primary machine."),
+            .describe("Machine name or ID to run the executor on. Required when the project has more than one machine; may be omitted only when the executor can run on a single machine."),
           stepId: z
             .string()
             .optional()
@@ -3006,37 +3006,55 @@ export class ChatSessionManager {
               };
             }
 
-            // Resolve remote by name or ID
-            let remoteServerId = remote;
+            // Resolve the machine among the project's linked ones. With
+            // several to choose from, an omitted `remote` is refused rather
+            // than defaulted: the Executor panel's machine toggle
+            // (executor_mode) is UI state, not the user's instruction, and a
+            // silent default once sent a commit to the wrong machine.
+            const linkedMachines = await storage.projectRemotes.getByProject(projectId);
+            const machineName = (id: string) => linkedMachines.find((m) => m.remote_server_id === id)?.server_name || id;
+            const candidates = linkedMachines.filter((m) => !executor.disabled_targets?.includes(m.remote_server_id));
+            const machineList = (machines: typeof linkedMachines) =>
+              machines.map((m) => `${m.server_name || m.remote_server_id} (${m.remote_server_id})`).join(", ");
+            let resolvedRemote: string;
+            let defaulted = false;
             if (remote) {
-              const byId = await storage.remoteServers.getById(remote);
-              if (!byId) {
-                const allServers = await storage.remoteServers.getAll();
-                const byName = allServers.find((s) => s.name.toLowerCase() === remote.toLowerCase());
-                if (byName) {
-                  remoteServerId = byName.id;
-                }
+              const wanted = remote.toLowerCase();
+              const match = linkedMachines.find((m) => m.remote_server_id === remote || m.server_name?.toLowerCase() === wanted);
+              if (!match) {
+                return {
+                  success: false,
+                  message: `Machine "${remote}" is not linked to this project. Linked machines: ${machineList(linkedMachines) || "none"}.`,
+                };
               }
+              if (executor.disabled_targets?.includes(match.remote_server_id)) {
+                return {
+                  success: false,
+                  message: `Executor "${executor.name}" is disabled on ${machineName(match.remote_server_id)}. It can run on: ${machineList(candidates) || "no machine"}.`,
+                };
+              }
+              resolvedRemote = match.remote_server_id;
+            } else if (candidates.length === 1) {
+              resolvedRemote = candidates[0].remote_server_id;
+              defaulted = true;
+            } else if (candidates.length === 0) {
+              return {
+                success: false,
+                message: linkedMachines.length === 0
+                  ? "This project has no machine to run executors on."
+                  : `Executor "${executor.name}" is disabled on every machine of this project.`,
+              };
+            } else {
+              return {
+                success: false,
+                needsRemote: true,
+                machines: candidates.map((m) => ({ id: m.remote_server_id, name: m.server_name })),
+                message: `"${executor.name}" can run on ${candidates.length} machines: ${machineList(candidates)}. Nothing was started. Call runExecutor again with \`remote\` set to the machine the user asked for; if the user did not say which machine, ask them.`,
+              };
             }
+            const where = `${machineName(resolvedRemote)}${defaulted ? " (the only machine it can run on)" : ""}`;
 
-            // Resolve remote target: explicit param → project.executor_mode fallback
-            // This matches the behavior of process-routes.ts start handler so the
-            // executor panel (which filters by executor_mode) sees the process.
-            // A legacy "local"/"remote" executor_mode (or none) means the
-            // primary machine: the hub runs no executor itself.
-            const project = await storage.projects.getById(projectId);
-            let resolvedRemote = remoteServerId || project?.executor_mode;
-            if (!resolvedRemote || isLegacyMachineAlias(resolvedRemote)) {
-              resolvedRemote = (await storage.projectRemotes.getByProject(projectId))[0]?.remote_server_id;
-            }
-            if (!resolvedRemote) {
-              return { success: false, message: "This project has no machine to run executors on." };
-            }
-
-            const remoteConfig = await storage.projectRemotes.getByProjectAndServer(projectId, resolvedRemote);
-            if (!remoteConfig) {
-              return { success: false, message: `Remote server "${resolvedRemote}" not configured for this project.` };
-            }
+            const remoteConfig = linkedMachines.find((m) => m.remote_server_id === resolvedRemote)!;
             if (!this.remoteExecutorStarts) {
               return { success: false, message: "Remote executor starts are not available on this server." };
             }
@@ -3054,7 +3072,7 @@ export class ChatSessionManager {
             if (resumed && this.remoteExecutorStarts.isRetrying(resumed.processId)) {
               return {
                 success: false, operationId: resumed.id, ...(resumed.stepId ? { stepId: resumed.stepId } : {}),
-                startUnknown: true, executorName: executor.name, target: resolvedRemote,
+                startUnknown: true, executorName: executor.name, target: resolvedRemote, machine: machineName(resolvedRemote),
                 message: `The hub is still re-delivering this start (operation ${resumed.id}) and will not run it twice. Do not call runExecutor for it again: its Process Finished or Delivery Failed event will reach you. The user can retry it right away from the Executor tab.`,
               };
             }
@@ -3087,35 +3105,35 @@ export class ChatSessionManager {
                 this.operations.rebindProcess(operationId, outcome.processId);
                 return settle("started", {
                   success: true, ...linked, processId: outcome.processId, executorName: executor.name,
-                  command: executor.command, target: resolvedRemote,
+                  command: executor.command, target: resolvedRemote, machine: machineName(resolvedRemote),
                   ...(executor.lifecycle === "service" ? { service: true } : {}),
-                  message: `Started "${executor.name}" on remote server "${resolvedRemote}".${serviceNote(executor)}`,
+                  message: `Started "${executor.name}" on ${where}.${serviceNote(executor)}`,
                 });
               case "already_running":
                 return settle("rejected", {
-                  success: false, processId: outcome.processId, executorName: executor.name, target: resolvedRemote,
-                  message: `Executor "${executor.name}" is already running on "${resolvedRemote}" (processId=${outcome.processId}). This call did not start it, so its result will not be reported to you.`,
+                  success: false, processId: outcome.processId, executorName: executor.name, target: resolvedRemote, machine: machineName(resolvedRemote),
+                  message: `Executor "${executor.name}" is already running on ${where} (processId=${outcome.processId}). This call did not start it, so its result will not be reported to you.`,
                 });
               case "starting":
                 return settle("rejected", {
-                  success: false, executorName: executor.name, target: resolvedRemote,
-                  message: `Another start of "${executor.name}" on "${resolvedRemote}" is still unconfirmed. It is confirmed when the remote answers or reconnects; calling again now will not start it.`,
+                  success: false, executorName: executor.name, target: resolvedRemote, machine: machineName(resolvedRemote),
+                  message: `Another start of "${executor.name}" on ${where} is still unconfirmed. It is confirmed when the remote answers or reconnects; calling again now will not start it.`,
                 });
               case "unknown":
                 return settle("start_unknown", {
-                  success: false, ...linked, startUnknown: true, executorName: executor.name, target: resolvedRemote,
+                  success: false, ...linked, startUnknown: true, executorName: executor.name, target: resolvedRemote, machine: machineName(resolvedRemote),
                   message: outcome.retrying
-                    ? `Could not confirm the start on "${resolvedRemote}" (${outcome.error}). The hub is re-delivering it automatically under the same identity, which does not run it twice (unless the worker restarts in between), until ${new Date(outcome.deadlineAt ?? Date.now()).toISOString()}. Do not call runExecutor for it again and do not report it as started or failed yet: you will get its Process Finished event (naming operation ${operationId}) once it is delivered, or a Delivery Failed event if it never is. You may tell the user the start is being retried; they can watch it, or retry it themselves, from the Executor tab.`
+                    ? `Could not confirm the start on ${where} (${outcome.error}). The hub is re-delivering it automatically under the same identity, which does not run it twice (unless the worker restarts in between), until ${new Date(outcome.deadlineAt ?? Date.now()).toISOString()}. Do not call runExecutor for it again and do not report it as started or failed yet: you will get its Process Finished event (naming operation ${operationId}) once it is delivered, or a Delivery Failed event if it never is. You may tell the user the start is being retried; they can watch it, or retry it themselves, from the Executor tab.`
                     : `Start result unknown (${outcome.error}). If the process did start, its Process Finished event will name operation ${operationId}. Do not report it as started or failed yet. Calling runExecutor for it again resumes this same start without launching a second process.`,
                 });
               case "gave_up":
                 return settle("rejected", {
-                  success: false, executorName: executor.name, target: resolvedRemote,
-                  message: `The hub stopped re-delivering an earlier start of "${executor.name}" on "${resolvedRemote}", so this call did not send it. Whether that earlier start ran is unknown: tell the user to check on the machine before running it again.`,
+                  success: false, executorName: executor.name, target: resolvedRemote, machine: machineName(resolvedRemote),
+                  message: `The hub stopped re-delivering an earlier start of "${executor.name}" on ${where}, so this call did not send it. Whether that earlier start ran is unknown: tell the user to check on the machine before running it again.`,
                 });
               case "rejected":
                 return settle("rejected", {
-                  success: false, executorName: executor.name, target: resolvedRemote,
+                  success: false, executorName: executor.name, target: resolvedRemote, machine: machineName(resolvedRemote),
                   message: `Remote start failed: ${JSON.stringify(outcome.result.data)}`,
                 });
               default:
