@@ -178,6 +178,7 @@ export default function Home() {
     selectProject,
     routeProjectPending,
     routeProjectNotFound,
+    routeProjectLoadFailed,
   } = useProjects(urlProject);
 
   // A cross-project jump (quick switcher, notification click) stages the
@@ -937,7 +938,9 @@ export default function Home() {
   // navigation states branch AND sessionId together), so there is no
   // change-detection or ?session=-stripping to do here.
   useEffect(() => {
-    if (projectsLoading || routeProjectPending || routeProjectNotFound) return;
+    // A failed project load must leave the address bar alone: Retry reloads
+    // the page, and it has to land back on the same project/session.
+    if (projectsLoading || routeProjectPending || routeProjectNotFound || routeProjectLoadFailed) return;
 
     const url = buildUrl({
       projectId: currentProject?.id,
@@ -964,19 +967,20 @@ export default function Home() {
     }
     window.history.replaceState(null, '', next);
     saveLastLocation(next);
-  }, [currentProject?.id, activeView, selectedBranch, selectedProjectChatThreadId, projectsLoading, routeProjectPending, routeProjectNotFound, urlSessionId, pendingSessionAlias]);
+  }, [currentProject?.id, activeView, selectedBranch, selectedProjectChatThreadId, projectsLoading, routeProjectPending, routeProjectNotFound, routeProjectLoadFailed, urlSessionId, pendingSessionAlias]);
 
   // The remembered location (lib/last-location) points at a project that is
   // gone or no longer shared with this user. The user never asked for it, so
   // don't show "Project not found" — forget it and land on the bare root,
   // which opens the first project as before.
   useEffect(() => {
-    if (routeProjectPending) return;
+    // Can't tell yet whether the project exists; settle after a load succeeds.
+    if (routeProjectPending || routeProjectLoadFailed) return;
     if (!settleRestoredLocation(!routeProjectNotFound)) return;
     selectWorkspace(null);
     window.history.replaceState(null, '', '/');
     window.dispatchEvent(new PopStateEvent('popstate'));
-  }, [routeProjectPending, routeProjectNotFound, selectWorkspace]);
+  }, [routeProjectPending, routeProjectNotFound, routeProjectLoadFailed, selectWorkspace]);
 
   const handleWorktreeCreated = useCallback((branch: string) => {
     refetchWorktrees();
@@ -1211,19 +1215,27 @@ Please proceed step by step and let me know if there are any issues or conflicts
             <div className="h-full flex items-center justify-center bg-background">
               <div className="text-center space-y-6">
                 <div className="mx-auto w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center">
-                  {routeProjectNotFound
+                  {routeProjectLoadFailed || routeProjectNotFound
                     ? <AlertTriangle className="h-8 w-8 text-destructive" />
                     : <Plus className="h-8 w-8 text-primary" />}
                 </div>
                 <h1 className="text-3xl font-bold tracking-tight text-foreground">
-                  {routeProjectNotFound ? "Project not found" : "Welcome to VibeDeckX"}
+                  {routeProjectLoadFailed
+                    ? "Couldn't load projects"
+                    : routeProjectNotFound ? "Project not found" : "Welcome to VibeDeckX"}
                 </h1>
-                <p className="text-muted-foreground max-w-sm mx-auto leading-relaxed" role={routeProjectNotFound ? "alert" : undefined}>
-                  {routeProjectNotFound
+                <p className="text-muted-foreground max-w-sm mx-auto leading-relaxed" role={routeProjectLoadFailed || routeProjectNotFound ? "alert" : undefined}>
+                  {routeProjectLoadFailed
+                    ? "The project list failed to load, likely a network hiccup. Retry to reload this page."
+                    : routeProjectNotFound
                     ? "This project does not exist or you do not have access to it."
                     : "Create your first project to get started with AI-powered development."}
                 </p>
-                {routeProjectNotFound ? (
+                {routeProjectLoadFailed ? (
+                  <Button variant="outline" size="lg" onClick={() => window.location.reload()}>
+                    Retry
+                  </Button>
+                ) : routeProjectNotFound ? (
                   <Button variant="outline" size="lg" onClick={() => {
                     const fallback = projects[0];
                     if (fallback) {

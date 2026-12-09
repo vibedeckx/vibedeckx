@@ -7,6 +7,11 @@ export function useProjects(initialProjectId?: string | null) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [currentProject, setCurrentProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
+  // The last GET /api/projects failed (network blip, token mint stall, 5xx).
+  // An empty list after a failure says nothing about whether the route's
+  // project exists, so it must not read as "not found".
+  const [loadError, setLoadError] = useState(false);
+  const fetchingRef = useRef(false);
   const [restoredRouteProjectId, setRestoredRouteProjectId] = useState(initialProjectId);
   const currentProjectRef = useRef(currentProject);
   const initialProjectIdRef = useRef(initialProjectId);
@@ -14,29 +19,55 @@ export function useProjects(initialProjectId?: string | null) {
   initialProjectIdRef.current = initialProjectId;
   const routeProjectChanged = restoredRouteProjectId !== initialProjectId;
   const routeProjectPending = loading || routeProjectChanged;
-  const routeProjectNotFound = !routeProjectPending
-    && Boolean(initialProjectId)
-    && !projects.some((project) => project.id === initialProjectId);
+  const routeProjectMissing = !routeProjectPending && (initialProjectId
+    ? !projects.some((project) => project.id === initialProjectId)
+    : projects.length === 0);
+  const routeProjectNotFound = routeProjectMissing && !loadError && Boolean(initialProjectId);
+  const routeProjectLoadFailed = routeProjectMissing && loadError;
 
   const fetchProjects = useCallback(async () => {
+    fetchingRef.current = true;
     setLoading(true);
     try {
       const data = await api.getProjects();
       setProjects(data);
+      setLoadError(false);
       if (data.length > 0 && !currentProjectRef.current) {
         const preferred = initialProjectIdRef.current
           ? data.find((p) => p.id === initialProjectIdRef.current)
           : data[0];
         setCurrentProject(preferred ?? null);
       }
+    } catch (error) {
+      console.warn("[useProjects] failed to load projects", error);
+      setLoadError(true);
     } finally {
+      fetchingRef.current = false;
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchProjects();
+    void fetchProjects();
   }, [fetchProjects]);
+
+  // After a failed load, try once more in place when the network comes back or
+  // the tab becomes visible again (typically a laptop waking up). One attempt
+  // per event — never a loop; the error page's Retry reloads the whole page.
+  useEffect(() => {
+    if (!loadError) return;
+    const retry = () => {
+      if (fetchingRef.current) return;
+      if (document.visibilityState !== "visible") return;
+      void fetchProjects();
+    };
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => {
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [loadError, fetchProjects]);
 
   useEffect(() => {
     if (!routeProjectChanged || loading) return;
@@ -137,6 +168,7 @@ export function useProjects(initialProjectId?: string | null) {
     currentProject: routeProjectChanged ? null : currentProject,
     routeProjectPending,
     routeProjectNotFound,
+    routeProjectLoadFailed,
     loading,
     addProject,
     createProject,

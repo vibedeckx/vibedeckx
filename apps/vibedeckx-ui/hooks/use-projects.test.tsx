@@ -220,3 +220,48 @@ describe("useProjects optimistic mode updates", () => {
     expect(container.textContent).toBe("local|local|Renamed");
   });
 });
+
+function LoadHarness({ routeProjectId }: { routeProjectId: string | null }) {
+  const { currentProject, routeProjectNotFound, routeProjectLoadFailed } = useProjects(routeProjectId);
+  const state = routeProjectLoadFailed ? "load-failed" : routeProjectNotFound ? "not-found" : currentProject?.id ?? "pending";
+  return <output>{state}</output>;
+}
+
+describe("useProjects load failure", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  it("reports a failed fetch as load-failed, not as a missing project", async () => {
+    getProjects.mockRejectedValueOnce(new Error("Failed to fetch"));
+    await act(async () => root.render(<LoadHarness routeProjectId="project-a" />));
+    expect(container.textContent).toBe("load-failed");
+  });
+
+  it("does not offer 'create your first project' on the bare root after a failure", async () => {
+    getProjects.mockRejectedValueOnce(new Error("Failed to fetch"));
+    await act(async () => root.render(<LoadHarness routeProjectId={null} />));
+    expect(container.textContent).toBe("load-failed");
+  });
+
+  it("retries in place when the network comes back and restores the routed project", async () => {
+    getProjects.mockRejectedValueOnce(new Error("Failed to fetch"));
+    await act(async () => root.render(<LoadHarness routeProjectId="project-b" />));
+    expect(container.textContent).toBe("load-failed");
+
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(getProjects).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toBe("project-b");
+
+    // Recovered: further events no longer refetch.
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(getProjects).toHaveBeenCalledTimes(2);
+  });
+
+  it("still reports not-found when a retried load succeeds without the project", async () => {
+    getProjects.mockRejectedValueOnce(new Error("Failed to fetch"));
+    await act(async () => root.render(<LoadHarness routeProjectId="project-missing" />));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(container.textContent).toBe("not-found");
+  });
+});
