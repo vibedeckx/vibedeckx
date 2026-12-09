@@ -409,6 +409,8 @@ interface RunningSession {
   turnDisposition: NotificationDisposition | null;
   /** Injected at spawn, never persisted: a token is useless once the process holding it exits. */
   crossRemoteMcp?: CrossRemoteMcpConfig;
+  /** Whether the live process was spawned with `crossRemoteMcp` (a running CLI cannot gain an MCP server later). */
+  processHasCrossRemoteMcp?: boolean;
   /**
    * The authenticated owner, when known — used to re-mint the cross-remote
    * token on every spawn so a wake never reuses one past its exp. Only real
@@ -1576,11 +1578,27 @@ export class AgentSessionManager {
    * side of the hub's per-message token refresh: a live process keeps the
    * token it was spawned with (baked into --mcp-config), but the next wake
    * picks this one up instead of the possibly-expired original.
+   *
+   * A live idle process spawned WITHOUT the server at all (e.g. woken by a
+   * worker-internal sender after a worker restart dropped the in-memory
+   * token) is retired, so the message that brought this token wakes it with
+   * the tools. Mid-turn, or with background tasks still running, it is left
+   * alone; a later message retries.
    */
-  updateCrossRemoteMcp(sessionId: string, config: CrossRemoteMcpConfig): boolean {
+  async updateCrossRemoteMcp(sessionId: string, config: CrossRemoteMcpConfig): Promise<boolean> {
     const session = this.sessions.get(sessionId);
     if (!session) return false;
     session.crossRemoteMcp = config;
+    if (session.process && !session.processHasCrossRemoteMcp) {
+      await this.runSerialForResult(session, async () => {
+        // Same protection the resident-pool eviction honors: killing the
+        // process would take its still-running background tasks with it.
+        if (!session.process || session.processHasCrossRemoteMcp || this.isModelChangeTooLate(session)
+          || session.completion.backgroundTasksProtectSession) return;
+        console.log(`[AgentSession] Retiring idle process of ${sessionId}: spawned without cross-remote MCP`);
+        await this.retireIdleProcess(session, "cross-remote-mcp");
+      });
+    }
     return true;
   }
 
@@ -1693,6 +1711,7 @@ export class AgentSessionManager {
     const config = provider.buildSpawnConfig(
       cwd, session.permissionMode, session.crossRemoteMcp, session.model, sessionToolsMcp,
     );
+    session.processHasCrossRemoteMcp = !!session.crossRemoteMcp;
 
     // Log the agent CLI version once per binary so protocol failures can be
     // attributed to an agent version. npx runs are logged as such (probing
@@ -3983,42 +4002,49 @@ export class AgentSessionManager {
       // retires it: the next user message goes through wakeDormantSession,
       // which spawns with the new model and replays the full context. No
       // process at all (dormant) is the common case and skips this entirely.
-      if (session.process) {
-        const proc = session.process;
-        session.process = null;
-        this.killProcess(proc);
-        this.emitProcessAlive(session, false);
-
-        await this.finalizeStreamingEntry(session);
-        session.store.currentAssistantIndex = null;
-        session.buffer = "";
-        this.resetCompletion(session);
-
-        session.dormant = true;
-        if (session.status !== "stopped") {
-          session.status = "stopped";
-          // Best-effort: the model change is already committed, and a restart
-          // resets every restored row to "stopped" anyway, so a failure here
-          // must not report the model change as failed.
-          if (!session.skipDb) {
-            try {
-              await this.storage.agentSessions.updateStatus(sessionId, "stopped");
-            } catch (err) {
-              console.error(`[AgentSession] Failed to persist stopped status for ${sessionId}:`, err);
-            }
-          }
-          this.broadcastPatch(sessionId, ConversationPatch.updateStatus("stopped"));
-          this.eventBus?.emit({ type: "session:status", projectId: session.projectId, branch: session.branch, sessionId: session.id, status: "stopped" });
-        }
-        // Retiring the idle process is a process exit like any other, so the
-        // transcript goes with it. (Not one of the plan's four points — it
-        // folded this into "switchAgentType-shaped" — but the rule is the
-        // same: no process, no store.)
-        this.unloadHistory(session, "model-change");
-      }
+      if (session.process) await this.retireIdleProcess(session, "model-change");
 
       return "ok";
     });
+  }
+
+  /**
+   * Kill an idle process and leave the session dormant, so the next user
+   * message goes through wakeDormantSession and respawns with the session's
+   * current spawn inputs (model, cross-remote MCP) and its full context.
+   * Caller holds the session's serial chain and has checked no turn is in flight.
+   */
+  private async retireIdleProcess(session: RunningSession, reason: string): Promise<void> {
+    const sessionId = session.id;
+    const proc = session.process;
+    if (!proc) return;
+    session.process = null;
+    this.killProcess(proc);
+    this.emitProcessAlive(session, false);
+
+    await this.finalizeStreamingEntry(session);
+    session.store.currentAssistantIndex = null;
+    session.buffer = "";
+    this.resetCompletion(session);
+
+    session.dormant = true;
+    if (session.status !== "stopped") {
+      session.status = "stopped";
+      // Best-effort: the caller's change is already committed, and a restart
+      // resets every restored row to "stopped" anyway.
+      if (!session.skipDb) {
+        try {
+          await this.storage.agentSessions.updateStatus(sessionId, "stopped");
+        } catch (err) {
+          console.error(`[AgentSession] Failed to persist stopped status for ${sessionId}:`, err);
+        }
+      }
+      this.broadcastPatch(sessionId, ConversationPatch.updateStatus("stopped"));
+      this.eventBus?.emit({ type: "session:status", projectId: session.projectId, branch: session.branch, sessionId: session.id, status: "stopped" });
+    }
+    // Retiring the idle process is a process exit like any other, so the
+    // transcript goes with it: no process, no store.
+    this.unloadHistory(session, reason);
   }
 
   /**

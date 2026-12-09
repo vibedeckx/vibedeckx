@@ -567,3 +567,70 @@ describe("setModel", () => {
     expect(await manager.setModel("nope", "opus")).toBe("not_found");
   });
 });
+
+describe("updateCrossRemoteMcp", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const CFG = { url: "https://hub.example/api/cross-remote-mcp", token: "t1" };
+
+  it("retires an idle process spawned without cross-remote, so the next message wakes with it", async () => {
+    // A worker restart drops the in-memory token; a worker-internal wake then
+    // spawns without the MCP server. The hub's next per-message token must
+    // bring the tools back instead of waiting for some later respawn.
+    const { storage } = makeStorage();
+    const { calls } = stubSpawn();
+    const manager = new AgentSessionManager(storage);
+    const sessionId = await manager.createNewSession("p1", null, "/tmp/p1", false, "edit", "claude-code");
+    expect(calls[0]?.[2]).toBeUndefined();
+
+    expect(await manager.updateCrossRemoteMcp(sessionId, CFG)).toBe(true);
+    expect(manager.getSession(sessionId)?.process).toBeNull();
+    expect(manager.getSession(sessionId)?.dormant).toBe(true);
+
+    await manager.sendUserMessage(sessionId, "try again", "/tmp/p1");
+    expect(calls[1]?.[2]).toEqual(CFG);
+  });
+
+  it("keeps a process that already has cross-remote (token swap waits for the next spawn)", async () => {
+    const { storage } = makeStorage();
+    stubSpawn();
+    const manager = new AgentSessionManager(storage);
+    const sessionId = await manager.createNewSession(
+      "p1", null, "/tmp/p1", false, "edit", "claude-code", false, false, { crossRemoteMcp: CFG },
+    );
+
+    await manager.updateCrossRemoteMcp(sessionId, { ...CFG, token: "t2" });
+    expect(manager.getSession(sessionId)?.process).not.toBeNull();
+    expect(manager.getSession(sessionId)?.crossRemoteMcp?.token).toBe("t2");
+  });
+
+  it("leaves a process mid-turn alone", async () => {
+    const { storage } = makeSeededStorage({ branch: "" });
+    stubSpawn();
+    const manager = new AgentSessionManager(storage);
+    await manager.restoreSessionsFromDb();
+    await manager.sendUserMessage("s-src", "go", "/tmp/p1");
+    const session = manager.getSession("s-src")!;
+    session.status = "running";
+    // The stub process exits by itself; pin a live stand-in so only the
+    // mid-turn guard can decide whether it is retired.
+    const live = { kill: vi.fn(), pid: 1 } as unknown as NonNullable<typeof session.process>;
+    session.process = live;
+
+    await manager.updateCrossRemoteMcp("s-src", CFG);
+    expect(session.process).toBe(live);
+  });
+
+  it("leaves an idle process alone while its background tasks still run", async () => {
+    const { storage } = makeStorage();
+    stubSpawn();
+    const manager = new AgentSessionManager(storage);
+    const sessionId = await manager.createNewSession("p1", null, "/tmp/p1", false, "edit", "claude-code");
+    const session = manager.getSession(sessionId)!;
+    const live = { kill: vi.fn(), pid: 1 } as unknown as NonNullable<typeof session.process>;
+    session.process = live;
+    vi.spyOn(session.completion, "backgroundTasksProtectSession", "get").mockReturnValue(true);
+
+    await manager.updateCrossRemoteMcp(sessionId, CFG);
+    expect(session.process).toBe(live);
+  });
+});

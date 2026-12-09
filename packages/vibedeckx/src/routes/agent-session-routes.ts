@@ -1768,7 +1768,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
     if (incomingCrossRemoteMcp
       && typeof incomingCrossRemoteMcp.url === "string"
       && typeof incomingCrossRemoteMcp.token === "string") {
-      fastify.agentSessionManager.updateCrossRemoteMcp(req.params.sessionId, {
+      await fastify.agentSessionManager.updateCrossRemoteMcp(req.params.sessionId, {
         url: incomingCrossRemoteMcp.url,
         token: incomingCrossRemoteMcp.token,
       });
