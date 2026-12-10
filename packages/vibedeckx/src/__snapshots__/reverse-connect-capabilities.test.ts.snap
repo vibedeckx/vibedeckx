@@ -2,6 +2,7 @@
 
 exports[`reverse-connect capability registry > registry snapshot (a diff here IS a tunnel-contract change — declare additive vs breaking in the PR) 1`] = `
 [
+  "http:DELETE /api/agent-auth/flows/:param",
   "http:DELETE /api/agent-sessions/:param",
   "http:DELETE /api/agent-sessions/:param/preparation",
   "http:DELETE /api/path/delete",
@@ -33,6 +34,8 @@ exports[`reverse-connect capability registry > registry snapshot (a diff here IS
   "http:GET /api/workflow-runs/:param",
   "http:PATCH /api/agent-sessions/:param/favorite",
   "http:PATCH /api/agent-sessions/:param/title",
+  "http:POST /api/agent-auth/:param/flows",
+  "http:POST /api/agent-auth/flows/:param/input",
   "http:POST /api/agent-sessions/:param/accept-plan",
   "http:POST /api/agent-sessions/:param/activate",
   "http:POST /api/agent-sessions/:param/agent-type",
@@ -85,6 +88,7 @@ exports[`reverse-connect capability registry > registry snapshot (a diff here IS
   "http:PUT /api/settings/agent-processes",
   "http:PUT /api/settings/session-retention/apply",
   "passthrough:preview-proxy",
+  "ws:/api/agent-auth/flows/:param",
   "ws:/api/agent-sessions/:param/stream",
   "ws:/api/executor-processes/:param/logs",
 ]

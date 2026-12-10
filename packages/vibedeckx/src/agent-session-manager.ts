@@ -244,6 +244,14 @@ export class SpawnSupersededError extends Error {
 
 interface RunningSession {
   currentThinkingIndex?: number;
+  /**
+   * The agent reported it is not logged in on this machine (an error entry
+   * with `auth`). The next user message retires the idle process first, so it
+   * reaches a fresh CLI that reads the current credentials — however the user
+   * signed in meanwhile (the login card, another session's card, a terminal).
+   * Memory only: after a worker restart the process is new anyway.
+   */
+  needsAuthRecovery?: boolean;
   id: string;
   projectId: string;
   branch: string | null;
@@ -2504,7 +2512,9 @@ export class AgentSessionManager {
           type: "error",
           message: event.message,
           timestamp,
+          ...(event.auth ? { auth: event.auth } : {}),
         }, true);
+        if (event.auth) session.needsAuthRecovery = true;
         break;
 
       case "result":
@@ -2530,7 +2540,9 @@ export class AgentSessionManager {
             type: "error",
             message: event.error,
             timestamp,
+            ...(event.auth ? { auth: event.auth } : {}),
           }, true);
+          if (event.auth) session.needsAuthRecovery = true;
         }
 
         if (event.subtype === "error") {
@@ -3067,6 +3079,21 @@ export class AgentSessionManager {
     if (userId && userId !== "local" && !session.userId) session.userId = userId;
 
     const disposition = this.resolveOutgoingDisposition(sessionId, opts);
+
+    // After a login failure, never hand the message to the process that
+    // failed: retire it and let the wake path below spawn a fresh one. No
+    // status pre-check — if the user is still not signed in, the new process
+    // fails fast with the same error (and a new sign-in card).
+    if (session.needsAuthRecovery) {
+      await this.runSerialForResult(session, async () => {
+        if (!session.needsAuthRecovery) return;
+        if (session.process && session.status !== "running" && !session.completion.backgroundTasksProtectSession) {
+          console.log(`[AgentSession] Retiring ${sessionId}'s process after a login failure; the next message respawns it`);
+          await this.retireIdleProcess(session, "auth-recovery");
+        }
+        if (!session.process) session.needsAuthRecovery = false;
+      });
+    }
 
     // If session is dormant, wake it up
     if (session.dormant) {

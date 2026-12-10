@@ -106,6 +106,14 @@ const COVERED_BY = {
   // A smoke would need a dev server on the worker plus a minted preview link
   // and ticket→cookie exchange. The proxy test pins what the hub puts on the
   // tunnel (method, path, port, base64 body) and how it relays the answer.
+  // Agent login runs a real CLI login in a PTY and needs a human at the
+  // browser end; a smoke could only start and cancel it. The route test drives
+  // the worker routes (start, 409, late-subscriber replay on the WS, cancel)
+  // with a fake PTY; the hub half (owner check, capability gate) is in the same file.
+  "http:POST /api/agent-auth/:param/flows": { file: "packages/vibedeckx/src/routes/agent-auth-routes.test.ts", marker: '"/api/agent-auth/codex/flows"' },
+  "http:POST /api/agent-auth/flows/:param/input": { file: "packages/vibedeckx/src/routes/agent-auth-routes.test.ts", marker: "`/api/agent-auth/flows/${flowId}/input`" },
+  "http:DELETE /api/agent-auth/flows/:param": { file: "packages/vibedeckx/src/routes/agent-auth-routes.test.ts", marker: "`/api/agent-auth/flows/${flowId}`" },
+  "ws:/api/agent-auth/flows/:param": { file: "packages/vibedeckx/src/routes/agent-auth-routes.test.ts", marker: "/api/agent-auth/flows/${flowId}`" },
   "passthrough:preview-proxy": { file: "packages/vibedeckx/src/preview/preview-proxy.test.ts", marker: "forwards the remote branch's bytes" },
 };
 

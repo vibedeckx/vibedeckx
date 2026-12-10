@@ -1489,6 +1489,80 @@ export async function getAgentModels(scope: ModelListScope, agentType: AgentType
   return res.json();
 }
 
+// ---- Agent CLI login (in-window sign-in on a machine) ----
+// Mirrors packages/vibedeckx/src/protocol/agent-auth.ts — keep in step.
+
+export interface AgentAuthMethod {
+  id: string;
+  label: string;
+  /** False when it cannot be completed in-window yet (browser callback to the machine's localhost). */
+  available: boolean;
+}
+
+export interface AgentAuthStatus {
+  state: "ok" | "missing" | "expired" | "unknown";
+  method?: string;
+  account?: string;
+  detail?: string;
+}
+
+/** Unknown step kinds must be treated as `raw_terminal`. */
+export type AgentAuthStep =
+  | { kind: "open_url"; id: string; url: string; code?: string; expiresAt?: number }
+  | { kind: "ask_text"; id: string; label: string; secret: boolean }
+  | { kind: "loopback_paste"; id: string; port: number }
+  | { kind: "raw_terminal"; id: string };
+
+export type AgentAuthFlowEvent =
+  | { type: "steps"; steps: AgentAuthStep[] }
+  | { type: "output"; data: string }
+  | { type: "done"; result: "succeeded" | "failed" | "cancelled" | "timeout"; status: AgentAuthStatus; message?: string };
+
+export class AgentAuthStartError extends Error {
+  /** `flowId`: on `flow_in_progress`, the sign-in already running — re-attach to it. */
+  constructor(message: string, readonly code?: string, readonly flowId?: string) { super(message); }
+}
+
+export async function getAgentAuthMethods(agentType: AgentType): Promise<AgentAuthMethod[]> {
+  const res = await authFetch(`${getApiBase()}/api/agent-auth/${encodeURIComponent(agentType)}/methods`);
+  if (!res.ok) throw new Error("Failed to load sign-in methods");
+  return (await res.json()).methods;
+}
+
+/**
+ * `skipIfSignedIn`: when the agent already reports a login on that machine,
+ * answer `alreadySignedIn` instead of running the login command.
+ */
+export async function startAgentAuthFlow(
+  serverId: string,
+  agentType: AgentType,
+  methodId: string,
+  opts: { skipIfSignedIn?: boolean } = {},
+): Promise<{ flowId: string } | { alreadySignedIn: true; status: AgentAuthStatus }> {
+  const res = await authFetch(
+    `${getApiBase()}/api/remote-servers/${encodeURIComponent(serverId)}/agent-auth/${encodeURIComponent(agentType)}/flows`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ methodId, ...(opts.skipIfSignedIn ? { skipIfSignedIn: true } : {}) }),
+    },
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new AgentAuthStartError(
+      typeof data.error === "string" ? data.error : "Could not start sign-in",
+      data.code,
+      typeof data.flowId === "string" ? data.flowId : undefined,
+    );
+  }
+  if (data.alreadySignedIn === true) return { alreadySignedIn: true, status: data.status ?? { state: "ok" } };
+  return { flowId: data.flowId };
+}
+
+export async function cancelAgentAuthFlow(flowId: string): Promise<void> {
+  await authFetch(`${getApiBase()}/api/agent-auth/flows/${encodeURIComponent(flowId)}`, { method: "DELETE" });
+}
+
 // ---- Notification inbox ----
 // The server database is authoritative for both the list and the read state;
 // `notification:created` SSE is only a low-latency hint that a new row exists.

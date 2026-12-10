@@ -4,6 +4,7 @@ import type { CrossRemoteMcpConfig } from "../cross-remote-mcp-config.js";
 import { canonicalizeSessionToolName, type SessionToolsMcpConfig } from "../session-tools-mcp.js";
 import { qualifiedMcpToolName } from "../protocol/mcp/tool-names.js";
 import { detectBinary } from "../protocol/shared/binary.js";
+import { codexAuthSpec } from "../protocol/codex/auth.js";
 import { runLineProbe } from "../protocol/shared/line-probe.js";
 import {
   buildApprovalResponse,
@@ -462,6 +463,12 @@ export class CodexProvider implements AgentProvider {
     };
     if (turn.error?.message) {
       result.error = turn.error.message;
+    }
+    if (turn.status !== "completed" && turn.error) {
+      // A logged-out app-server fails the turn with a 401 (fixture
+      // unauthenticated-app-server.jsonl).
+      const login = codexAuthSpec.classifyError(turn.error);
+      if (login) result.auth = { agentType: "codex", ...login };
     }
     return [result];
   }

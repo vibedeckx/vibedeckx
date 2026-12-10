@@ -44,6 +44,7 @@ import { AgentLocalImage, agentLocalImagePath } from "./agent-local-image";
 import { SpeakButton, speakOwnerKey } from "./speak-button";
 import { useTtsOwnedBy } from "@/lib/tts/tts-player";
 import { MessageRow } from "./message-row";
+import { AgentLoginCard, type AgentAuthHint } from "./agent-login-card";
 import { VPasteChip, VFileCard, RemoteGrantMeta, ScheduleIntentMeta, TaskIntentMeta, splitVPasteMarkers, takeRemotesMarker, type VPasteSegment } from "./vpaste-chip";
 import { takeScheduleMarker } from "@/lib/schedule-intent";
 import { stripTasksCreatedNote, takeTaskMarker } from "@/lib/task-intent";
@@ -123,7 +124,7 @@ function renderBody(message: AgentMessage, messageIndex: number, streaming: bool
       return <ThinkingMessage content={message.content} />;
 
     case "error":
-      return <ErrorMessage message={message.message} />;
+      return <ErrorMessage message={message.message} auth={message.auth} messageIndex={messageIndex} />;
 
     case "system":
       return <SystemMessage content={message.content} />;
@@ -889,7 +890,7 @@ function ThinkingMessage({ content }: { content: string }) {
   );
 }
 
-function ErrorMessage({ message }: { message: string }) {
+function ErrorMessage({ message, auth, messageIndex }: { message: string; auth?: AgentAuthHint; messageIndex: number }) {
   return (
     <MessageRow color="red" icon={AlertCircle} title="Error">
       <p
@@ -898,6 +899,7 @@ function ErrorMessage({ message }: { message: string }) {
       >
         {message}
       </p>
+      {auth && <AgentLoginCard auth={auth} messageIndex={messageIndex} />}
     </MessageRow>
   );
 }

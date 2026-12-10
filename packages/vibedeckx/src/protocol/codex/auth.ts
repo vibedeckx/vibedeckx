@@ -1,0 +1,52 @@
+import { CODEX_NPM_PACKAGE } from "./schema.js";
+import { errorText, type AgentAuthSpec, type AuthStatus, type CliOutput } from "../agent-auth.js";
+
+/**
+ * `codex login status` (measured, codex-cli 0.175): logged out → stdout EMPTY,
+ * `Not logged in` on STDERR, exit 1. Logged in → `Logged in using ChatGPT`
+ * (or `... using an API key`). Both streams are read.
+ */
+export function parseCodexStatus(out: CliOutput): AuthStatus {
+  const text = `${out.stdout}\n${out.stderr}`;
+  if (/\bnot logged in\b/i.test(text)) return { state: "missing" };
+  const loggedIn = /\blogged in using (?:an? )?([^\r\n]+)/i.exec(text);
+  if (loggedIn) {
+    const how = loggedIn[1].trim().replace(/[.\s]+$/, "");
+    return { state: "ok", method: /chatgpt/i.test(how) ? "chatgpt" : /api key/i.test(how) ? "api_key" : how };
+  }
+  if (/\bexpired\b/i.test(text)) return { state: "expired" };
+  return { state: "unknown", detail: text.trim().slice(0, 500) || undefined };
+}
+
+/**
+ * A logged-out app-server fails the turn with a 401 (recorded:
+ * __fixtures__/unauthenticated-app-server.jsonl): `turn.error` carries
+ * `codexErrorInfo.<kind>.httpStatusCode: 401` and a message starting
+ * `unexpected status 401 Unauthorized`.
+ */
+export function isCodexAuthError(raw: unknown): boolean {
+  if (raw && typeof raw === "object") {
+    const info = (raw as { codexErrorInfo?: unknown }).codexErrorInfo;
+    if (info && typeof info === "object") {
+      for (const detail of Object.values(info as Record<string, unknown>)) {
+        if (detail && typeof detail === "object" && (detail as { httpStatusCode?: unknown }).httpStatusCode === 401) return true;
+      }
+    }
+  }
+  return /\b401 Unauthorized\b|\bnot logged in\b|\bplease (?:run )?`?codex login\b/i.test(errorText(raw));
+}
+
+export const codexAuthSpec: AgentAuthSpec = {
+  agentType: "codex",
+  npxPackage: CODEX_NPM_PACKAGE,
+  status: { argv: ["login", "status"], parse: parseCodexStatus },
+  classifyError(raw) {
+    return isCodexAuthError(raw) ? { suggestedMethodId: "codex.device" } : null;
+  },
+  methods: [
+    // Prints a link and a one-time code (valid 15 minutes).
+    { id: "codex.device", label: "ChatGPT (device code)", argv: ["login", "--device-auth"], pty: true, matchers: [] },
+    // Callback on the worker's localhost:1455 — needs loopback_paste (P3).
+    { id: "codex.browser", label: "ChatGPT (browser)", argv: ["login"], pty: true, matchers: [], needsLoopbackCallback: true },
+  ],
+};

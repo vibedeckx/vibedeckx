@@ -188,6 +188,17 @@ export const WORKER_CAPABILITIES: Record<string, WorkerCapability> = {
   "http:POST /api/path/cross-remote/mcp/ping": { since: "0.3.26", summary: "跨远程网关:MCP 心跳" },
   "http:POST /api/path/cross-remote/mcp/close": { since: "0.3.26", summary: "跨远程网关:关闭 MCP 会话" },
 
+  // --- Agent CLI login (.dev/agent-login-design.md §3.3, P1) ---
+  // Additive and explicitly gated: the hub checks AGENT_AUTH_CAPABILITY on the
+  // machine before starting a flow and otherwise answers `worker_unsupported`.
+  // Old workers never put `auth` on an error entry, so their UI shows the
+  // plain text hint and never asks — no terminal fallback by design. These
+  // routes are registered only on a `vibedeckx connect` worker.
+  "http:POST /api/agent-auth/:param/flows": { since: "0.3.63", summary: "agent 登录:在 PTY 中启动登录 flow" },
+  "http:POST /api/agent-auth/flows/:param/input": { since: "0.3.63", summary: "agent 登录:结构化步骤输入(P1 无此类步骤,恒 409)" },
+  "http:DELETE /api/agent-auth/flows/:param": { since: "0.3.63", summary: "agent 登录:取消 flow(杀进程树)" },
+  "ws:/api/agent-auth/flows/:param": { since: "0.3.63", summary: "agent 登录:flow 事件+PTY 字节(首次订阅补发)" },
+
   // --- Raw passthrough ---
   // Preview links (docs/preview-links-design.md) forward caller-supplied
   // paths and ports through the tunnel; the path set is unbounded by design,
@@ -207,4 +218,13 @@ export const WORKER_CAPABILITIES: Record<string, WorkerCapability> = {
  */
 export const LOOP_V2_CAPABILITY = "http:POST /api/path/workflow-runs/:param/schedule-resume";
 
-export const WORKER_CAPABILITY_KEYS = Object.keys(WORKER_CAPABILITIES);
+/**
+ * Feature-level capability markers a worker reports next to the per-route
+ * keys — one name for a feature that spans several routes and a channel.
+ * Not tunnel call sites, so they live outside the registry the
+ * reconciliation test checks.
+ */
+export const AGENT_AUTH_CAPABILITY = "agent-auth:v1";
+export const WORKER_FEATURE_CAPABILITIES: readonly string[] = [AGENT_AUTH_CAPABILITY];
+
+export const WORKER_CAPABILITY_KEYS = [...Object.keys(WORKER_CAPABILITIES), ...WORKER_FEATURE_CAPABILITIES];

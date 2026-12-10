@@ -10,6 +10,7 @@ import {
   type SessionToolsMcpConfig,
 } from "../session-tools-mcp.js";
 import { detectBinary } from "../protocol/shared/binary.js";
+import { claudeAuthSpec } from "../protocol/claude-code/auth.js";
 import { runLineProbe } from "../protocol/shared/line-probe.js";
 import { parseClaudeLine, serializeUserInput, extractImageToolResults } from "../protocol/claude-code/codec.js";
 import {
@@ -207,6 +208,9 @@ export class ClaudeCodeProvider implements AgentProvider {
       // with `is_error: true` and the message in `result` — `is_error` is the
       // real failure flag; `subtype: "error"` is kept for older CLIs.
       const failed = resultMsg.subtype === "error" || resultMsg.is_error === true;
+      // A logged-out CLI: the assistant message before this result carried
+      // `error: "authentication_failed"`, and the result says to run /login.
+      const login = failed ? claudeAuthSpec.classifyError(resultMsg) : null;
       // The error rides on the result only: the session manager turns it into
       // the transcript's error entry (one entry, not one per event).
       return [{
@@ -218,6 +222,7 @@ export class ClaudeCodeProvider implements AgentProvider {
           : resultMsg.error,
         duration_ms: resultMsg.duration_ms,
         cost_usd: resultMsg.cost_usd,
+        ...(login ? { auth: { agentType: "claude-code" as const, ...login } } : {}),
       }];
     }
 

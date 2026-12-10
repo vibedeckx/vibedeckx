@@ -9,6 +9,7 @@
 import type { AgentType, ContentPart } from "./agent-types.js";
 import type { CrossRemoteMcpConfig } from "./cross-remote-mcp-config.js";
 import type { SessionToolsMcpConfig } from "./session-tools-mcp.js";
+import type { AgentAuthHint } from "./protocol/agent-auth.js";
 export type { AgentType };
 
 // ============ SpawnConfig (task 1.3) ============
@@ -35,8 +36,11 @@ export type ParsedAgentEvent =
   | { type: "tool_result"; tool: string; output: string; toolUseId: string; outOfTurn?: true }
   | { type: "thinking"; content: string; delta?: true }
   | { type: "system"; content: string }
-  | { type: "error"; message: string }
-  | { type: "result"; subtype: "success" | "error"; restartRequired?: true; error?: string; duration_ms?: number; cost_usd?: number; input_tokens?: number; output_tokens?: number }
+  // `auth`: the failure is the agent CLI not being logged in on this machine
+  // (protocol/<agent>/auth.ts classifyError). Carried onto the error entry so
+  // the UI can offer an in-window login.
+  | { type: "error"; message: string; auth?: AgentAuthHint }
+  | { type: "result"; subtype: "success" | "error"; restartRequired?: true; error?: string; auth?: AgentAuthHint; duration_ms?: number; cost_usd?: number; input_tokens?: number; output_tokens?: number }
   // Background-task lifecycle (Claude Code `system/task_started` and
   // `system/task_notification` stream events). The session manager keeps a
   // per-session ledger of these so a `result` arriving while background tasks

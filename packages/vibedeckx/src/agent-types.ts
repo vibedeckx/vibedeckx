@@ -101,7 +101,9 @@ export type AgentMessage =
   | { type: 'tool_use'; tool: string; input: unknown; toolUseId?: string; timestamp: number }
   | { type: 'tool_result'; tool: string; output: string; toolUseId?: string; timestamp: number }
   | { type: 'thinking'; content: string; timestamp: number }
-  | { type: 'error'; message: string; timestamp: number }
+  // `auth` (optional, additive): a login failure of the agent CLI on the
+  // machine running the session. Old hubs/frontends ignore it and show `message`.
+  | { type: 'error'; message: string; timestamp: number; auth?: { agentType: AgentType; suggestedMethodId?: string } }
   | { type: 'system'; content: string; timestamp: number }
   | { type: 'turn_end'; timestamp: number; durationMs?: number; outcome?: TurnOutcome; notificationDisposition?: NotificationDisposition }
   | { type: 'approval_request'; requestType: 'command' | 'fileChange'; requestId: string; command?: string; cwd?: string; changes?: Array<{path: string; diff?: string; kind: string}>; timestamp: number }

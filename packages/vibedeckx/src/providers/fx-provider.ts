@@ -5,7 +5,9 @@ import type { SessionToolsMcpConfig } from "../session-tools-mcp.js";
 import { detectBinary } from "../protocol/shared/binary.js";
 import { execFile } from "child_process";
 import { buildFxModelsSpawnConfig, buildFxSpawnConfig, parseFxModelsResult } from "../protocol/fx/cli.js";
-import { formatFxRequestFailure } from "../protocol/fx/diagnostics.js";
+import { formatFxRequestFailure, isFxLoginFailure } from "../protocol/fx/diagnostics.js";
+import { fxAuthSpec } from "../protocol/fx/auth.js";
+import type { AgentAuthHint } from "../protocol/agent-auth.js";
 import { buildInitialize, buildSessionNew, buildPrompt, buildCancel, buildPermissionDenied, withFxPlanModeInstructions, buildUnsupportedRequest, parseFxLine, toolOutput, unwrapFxMcpOutput, type FxSessionOptions } from "../protocol/fx/codec.js";
 import { FX_BINARY_NAME, FX_METHODS, FxInitializeResultSchema, FxNewResultSchema, FxPromptResultSchema } from "../protocol/fx/schema.js";
 import { getLogger } from "../logger.js";
@@ -108,12 +110,12 @@ export class FxProvider implements AgentProvider {
     if (!state.nativeId || state.promptId === null) return null;
     return buildCancel(state.nativeId);
   }
-  private fail(state: FxSessionState, message: string): ParsedAgentEvent[] {
+  private fail(state: FxSessionState, message: string, auth?: AgentAuthHint): ParsedAgentEvent[] {
     const cancel = state.nativeId && state.promptId !== null ? buildCancel(state.nativeId) : "";
     state.phase = "failed";
     state.failure = message;
     state.pending.clear(); state.queue = []; state.promptId = null;
-    return [...(cancel ? [{ type: "stdin_write" as const, content: cancel }] : []), { type: "result", subtype: "error", error: message, restartRequired: true }];
+    return [...(cancel ? [{ type: "stdin_write" as const, content: cancel }] : []), { type: "result", subtype: "error", error: message, restartRequired: true, ...(auth ? { auth } : {}) }];
   }
   private finishPrompt(state: FxSessionState, events: ParsedAgentEvent[]): ParsedAgentEvent[] {
     const content = this.flush(state);
@@ -137,10 +139,22 @@ export class FxProvider implements AgentProvider {
     if (incoming.kind === "error_response") {
       const method = incoming.id === null ? undefined : state.pending.get(incoming.id);
       if (!method) return [];
-      if (method !== FX_METHODS.prompt) return this.fail(state, formatFxRequestFailure(method, incoming.message));
+      if (method !== FX_METHODS.prompt) {
+        const login = isFxLoginFailure(method, incoming.message) ? fxAuthSpec.classifyError(incoming.message) : null;
+        return this.fail(state, formatFxRequestFailure(method, incoming.message), login ? { agentType: "fx", ...login } : undefined);
+      }
       state.pending.delete(incoming.id!);
       state.promptId = null;
-      return this.finishPrompt(state, [{ type: "result", subtype: "error", error: `fx request failed: ${incoming.message}` }]);
+      // A login that lapsed mid-session surfaces here, not at the handshake.
+      // classifyError needs explicit wording ("not logged in", "run fx login"),
+      // so an ordinary prompt failure (rate limit, model error) stays plain.
+      const login = fxAuthSpec.classifyError(incoming.message);
+      return this.finishPrompt(state, [{
+        type: "result",
+        subtype: "error",
+        error: `fx request failed: ${incoming.message}`,
+        ...(login ? { auth: { agentType: "fx" as const, ...login } } : {}),
+      }]);
     }
     if (incoming.kind === "ignored") return [];
     if (incoming.kind === "response") {

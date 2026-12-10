@@ -1,0 +1,33 @@
+{
+  "_note": "Recorded 2026-12-10 on Linux with a throwaway HOME (logged out). fx 0.0.20, codex-cli 0.175.0, claude 2.1.333.",
+  "fx_missing": {
+    "stdout": "{\"kind\":\"status\",\"model\":\"google/gemini-4-neon\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"auto\"}\n",
+    "stderr": "",
+    "exitCode": 0
+  },
+  "fx_selected_unavailable": {
+    "stdout": "{\"kind\":\"status\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx login is selected but unavailable. Run fx login to reconnect; no other credential was selected.\"}\n",
+    "stderr": "",
+    "exitCode": 0
+  },
+  "codex_missing": {
+    "stdout": "",
+    "stderr": "WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir \"/tmp\"\nNot logged in\n",
+    "exitCode": 1
+  },
+  "codex_ok": {
+    "stdout": "Logged in using ChatGPT\n",
+    "stderr": "",
+    "exitCode": 0
+  },
+  "claude_missing": {
+    "stdout": "{\n  \"loggedIn\": false,\n  \"authMethod\": \"none\",\n  \"apiProvider\": \"firstParty\",\n  \"analyticsDisabled\": false,\n  \"loginExpiresAt\": null,\n  \"consoleProfileSignInOffered\": true\n}\n",
+    "stderr": "",
+    "exitCode": 1
+  },
+  "claude_ok": {
+    "stdout": "{\n  \"loggedIn\": true,\n  \"authMethod\": \"claude.ai\",\n  \"apiProvider\": \"firstParty\",\n  \"loginExpiresAt\": \"2026-12-13T03:11:02.421Z\",\n  \"email\": \"user@example.com\"\n}\n",
+    "stderr": "",
+    "exitCode": 0
+  }
+}

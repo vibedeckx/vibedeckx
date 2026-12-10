@@ -42,6 +42,7 @@ rl.on('line', line => {
    }
    if (text === 'IGNORE_CANCEL') return;
    if (text === 'PROMPT_ERROR') { send({ id: m.id, error: { code: -32000, message: 'Rate limit' } }); active = null; return; }
+   if (text === 'PROMPT_LOGIN') { send({ id: m.id, error: { code: -32000, message: 'fx login is selected but unavailable. Run fx login to reconnect.' } }); active = null; return; }
    if (text === 'CRASH') { process.exit(1); }
    if (text === 'MALFORMED') { process.stdout.write('broken-json\n'); return; }
    if (text === 'MESSAGE_IDS') {
@@ -262,6 +263,17 @@ describe("fx manager lifecycle", () => {
     expect((await entries(id)).filter(e => e.type === "turn_end").map(e => e.outcome)).toEqual(["failed", "completed"]);
     expect(new Set(wire().map(m => m.pid)).size).toBe(1);
   });
+  it("a login lapsing mid-session gets the sign-in card and the next message a fresh process", async () => {
+    const id = await newSession();
+    await manager.sendUserMessage(id, "PROMPT_LOGIN", dir); await completed(id, 1);
+    const error = (await entries(id)).find(e => e.type === "error");
+    expect(error).toMatchObject({ auth: { agentType: "fx" } });
+    expect(error?.type === "error" && error.message).toContain("fx request failed");
+    await manager.sendUserMessage(id, "retry", dir); await completed(id, 2);
+    expect((await entries(id)).filter(e => e.type === "turn_end").map(e => e.outcome)).toEqual(["failed", "completed"]);
+    expect(new Set(wire().map(m => m.pid)).size).toBe(2);
+    expect((await entries(id)).filter(e => e.type === "error" && e.auth)).toHaveLength(1);
+  });
   it("persists one complete thinking entry per stream, not each chunk", async () => {
     const writes = vi.spyOn(storage.agentSessions, "upsertEntry");
     const id = await newSession();
@@ -374,6 +386,8 @@ describe("fx manager lifecycle", () => {
     expect(manager.getSession(id)?.status).not.toBe("running");
     const errors = (await entries(id)).filter(e => e.type === "error");
     expect(errors.some(e => e.type === "error" && e.message.includes("fx is not logged in"))).toBe(message.includes("fx login"));
+    // Only the login failure carries `auth` (the UI's Sign in card).
+    expect(errors.some(e => e.type === "error" && e.auth?.agentType === "fx")).toBe(message.includes("fx login"));
     vi.mocked(provider.buildSpawnConfig).mockReturnValue({ command: process.execPath, args: ["-e", fakeAcp], env: { FX_TEST_LOG: log } });
     await manager.sendUserMessage(id, "retry after fixing configuration", dir);
     await waitFor(async () => (await entries(id)).some(e => e.type === "assistant"));
