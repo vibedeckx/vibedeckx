@@ -46,6 +46,10 @@ export const CODEX_NOTIFICATIONS = {
   // a session can fail wholesale with no trace of why.
   configWarning: "configWarning",
   warning: "warning",
+  // Turn-level error; with `willRetry: true` codex is about to reconnect.
+  // Only a 401 from the model endpoint is acted on (provider: stop the turn
+  // at once instead of sitting through every reconnect).
+  error: "error",
   mcpServerStatus: "mcpServer/startupStatus/updated",
 } as const;
 

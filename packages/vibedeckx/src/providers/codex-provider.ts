@@ -4,7 +4,7 @@ import type { CrossRemoteMcpConfig } from "../cross-remote-mcp-config.js";
 import { canonicalizeSessionToolName, type SessionToolsMcpConfig } from "../session-tools-mcp.js";
 import { qualifiedMcpToolName } from "../protocol/mcp/tool-names.js";
 import { detectBinary } from "../protocol/shared/binary.js";
-import { codexAuthSpec } from "../protocol/codex/auth.js";
+import { codexAuthSpec, codexErrorHttpStatus, isCodexLoginTransportWarning } from "../protocol/codex/auth.js";
 import { runLineProbe } from "../protocol/shared/line-probe.js";
 import {
   buildApprovalResponse,
@@ -87,6 +87,12 @@ interface CodexSessionState {
    * turn-lifecycle meaning. See handleItemCompleted.
    */
   completedTurnIds: Set<string>;
+  /**
+   * Turns already ended on a 401 from the model endpoint (see the `error`
+   * notification). Their later reconnect errors and the turn/completed that
+   * follows the interrupt are dropped — the turn was reported once.
+   */
+  authFailedTurnIds: Set<string>;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -253,8 +259,15 @@ export class CodexProvider implements AgentProvider {
       case CODEX_NOTIFICATIONS.tokenUsageUpdated:
         return this.handleTokenUsage(params, sessionId);
       case CODEX_NOTIFICATIONS.configWarning:
-      case CODEX_NOTIFICATIONS.warning:
         return systemEventFor(warningText(params));
+      case CODEX_NOTIFICATIONS.error:
+        return this.handleTurnError(params, sessionId);
+      case CODEX_NOTIFICATIONS.warning: {
+        const text = warningText(params);
+        // Not signed in: the turn fails next and shows the sign-in card.
+        if (isCodexLoginTransportWarning(text)) return [];
+        return systemEventFor(text);
+      }
       case CODEX_NOTIFICATIONS.mcpServerStatus: {
         // Only the terminal failure is worth an entry — starting/ready fire
         // for every server on every session start.
@@ -428,6 +441,44 @@ export class CodexProvider implements AgentProvider {
     }
   }
 
+  /**
+   * A logged-out codex gets a 401 from the model endpoint within about a
+   * second, then sits through ~10 reconnects (~15 s) before failing the turn
+   * (fixture unauthenticated-app-server.jsonl). A 401 there never heals on
+   * retry, so the first one ends the turn: the sign-in card shows at once and
+   * turn/interrupt stops the reconnects. Every other error notification is
+   * left to the turn's own completion, as before.
+   */
+  private handleTurnError(params: any, sessionId: string): ParsedAgentEvent[] {
+    if (codexErrorHttpStatus(params?.error) !== 401) return [];
+    const state = this.getSessionState(sessionId);
+    const turnId = params?.turnId != null ? String(params.turnId) : state.currentTurnId;
+    if (!turnId || state.authFailedTurnIds.has(turnId) || state.completedTurnIds.has(turnId)) return [];
+    state.authFailedTurnIds.add(turnId);
+    while (state.authFailedTurnIds.size > MAX_COMPLETED_TURN_IDS) {
+      state.authFailedTurnIds.delete(state.authFailedTurnIds.values().next().value!);
+    }
+    const events: ParsedAgentEvent[] = [];
+    const threadId = params?.threadId != null ? String(params.threadId) : state.threadId;
+    if (threadId) {
+      const id = state.rpcIdCounter++;
+      state.pendingRequests.set(id, CODEX_CLIENT_METHODS.turnInterrupt);
+      events.push({ type: "stdin_write", content: buildTurnInterrupt(id, threadId, turnId) });
+    }
+    const details = typeof params?.error?.additionalDetails === "string" ? params.error.additionalDetails : "";
+    const message = typeof params?.error?.message === "string" ? params.error.message : "";
+    events.push({
+      type: "result",
+      subtype: "error",
+      // The reconnect message ("Reconnecting... 2/5") says nothing; the 401
+      // itself is in additionalDetails.
+      error: details || message || "Codex request failed with 401 Unauthorized",
+      auth: { agentType: "codex", suggestedMethodId: "codex.device" },
+      ...state.lastTokenUsage,
+    });
+    return events;
+  }
+
   // ============ Task 5.7: turn/completed ============
 
   private handleTurnCompleted(params: any, sessionId: string): ParsedAgentEvent[] {
@@ -435,6 +486,13 @@ export class CodexProvider implements AgentProvider {
     if (!turn) return [];
     const state = this.getSessionState(sessionId);
     const turnId = turn.id == null ? null : String(turn.id);
+    if (turnId != null && state.authFailedTurnIds.has(turnId)) {
+      // Already reported when the first 401 arrived; this is the completion
+      // of the interrupt (or of the retries, if it raced).
+      state.completedTurnIds.add(turnId);
+      state.currentTurnId = null;
+      return [];
+    }
     const hadFinalMessage = turnId != null && state.turnsWithFinalMessage.has(turnId);
     if (turnId != null) {
       state.turnsWithFinalMessage.delete(turnId);
@@ -612,6 +670,7 @@ export class CodexProvider implements AgentProvider {
       turnsWithFinalMessage: new Set(),
       currentTurnId: null,
       completedTurnIds: new Set(),
+      authFailedTurnIds: new Set(),
     });
   }
 
@@ -634,6 +693,7 @@ export class CodexProvider implements AgentProvider {
         turnsWithFinalMessage: new Set(),
         currentTurnId: null,
         completedTurnIds: new Set(),
+      authFailedTurnIds: new Set(),
       };
       this.sessions.set(sessionId, state);
     }

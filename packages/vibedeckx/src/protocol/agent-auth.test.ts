@@ -8,6 +8,7 @@ import { ClaudeCodeProvider } from "../providers/claude-code-provider.js";
 import { CodexProvider } from "../providers/codex-provider.js";
 import { FxProvider } from "../providers/fx-provider.js";
 import { loginErrorMessage } from "./agent-auth.js";
+import { isCodexLoginTransportWarning } from "./codex/auth.js";
 
 const status = JSON.parse(readFileSync(new URL("./__fixtures__/auth-status.json", import.meta.url), "utf8")) as Record<string, CliOutput>;
 const lines = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -88,6 +89,47 @@ describe("providers put `auth` on the login failure", () => {
     expect(result).toMatchObject({ subtype: "error", restartRequired: true, auth: { agentType: "fx" } });
     expect(result?.type === "result" && result.error).toBe(response.error.message.replace(/^-?\d+:\s*/, ""));
     expect(result?.type === "result" && result.error).not.toMatch(/^-?\d+:/);
+  });
+  it("codex: the recorded 401 transport warning is not shown; other warnings are", () => {
+    const provider = new CodexProvider();
+    provider.onSessionCreated?.("s1", "edit");
+    const warning = lines("./codex/__fixtures__/unauthenticated-app-server.jsonl").find((m) => m.method === "warning");
+    expect(warning.params.message).toContain("401 Unauthorized");
+    expect(provider.parseStdoutLine(JSON.stringify(warning), "s1")).toEqual([]);
+
+    const other = { method: "warning", params: { message: "Model gpt-x is deprecated; use gpt-y." } };
+    expect(provider.parseStdoutLine(JSON.stringify(other), "s1")).toEqual([{ type: "system", content: "Model gpt-x is deprecated; use gpt-y." }]);
+  });
+  it("codex: a 401 from something other than the model endpoint still shows", () => {
+    expect(isCodexLoginTransportWarning("MCP server docs: unexpected status 401 Unauthorized, url: https://mcp.example.com/sse")).toBe(false);
+    expect(isCodexLoginTransportWarning("unexpected status 401 Unauthorized, url: https://chatgpt.com/backend-api/codex/responses")).toBe(true);
+    expect(isCodexLoginTransportWarning("unexpected status 500, url: wss://api.openai.com/v1/responses")).toBe(false);
+  });
+  it("codex: the first 401 ends the turn at once and interrupts the reconnects; the rest is dropped", () => {
+    const provider = new CodexProvider();
+    provider.onSessionCreated?.("s1", "edit");
+    const notes = lines("./codex/__fixtures__/unauthenticated-app-server.jsonl")
+      .filter((m) => m.method === "error" || m.method === "turn/completed");
+    expect(notes.filter((m) => m.method === "error").length).toBeGreaterThan(3);
+    const perLine = notes.map((m) => provider.parseStdoutLine(JSON.stringify(m), "s1"));
+    // Everything happens on the FIRST error notification.
+    const first = perLine[0];
+    const interrupt = first.find((e) => e.type === "stdin_write");
+    expect(interrupt && JSON.parse((interrupt as { content: string }).content)).toMatchObject({
+      method: "turn/interrupt",
+      params: { threadId: notes[0].params.threadId, turnId: notes[0].params.turnId },
+    });
+    const result = first.find((e) => e.type === "result");
+    expect(result).toMatchObject({ subtype: "error", auth: { agentType: "codex", suggestedMethodId: "codex.device" } });
+    expect((result as { error: string }).error).toContain("401 Unauthorized");
+    // Later reconnect errors and the final turn/completed add nothing.
+    expect(perLine.slice(1).flat()).toEqual([]);
+  });
+  it("codex: a non-401 error notification still waits for the turn's own completion", () => {
+    const provider = new CodexProvider();
+    provider.onSessionCreated?.("s1", "edit");
+    const err = { method: "error", params: { threadId: "t", turnId: "u", willRetry: true, error: { message: "Reconnecting... 1/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } } } };
+    expect(provider.parseStdoutLine(JSON.stringify(err), "s1")).toEqual([]);
   });
   it("one login wording for every agent", () => {
     expect(loginErrorMessage("Codex", "codex login")).toBe(

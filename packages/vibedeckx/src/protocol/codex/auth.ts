@@ -24,6 +24,17 @@ export function parseCodexStatus(out: CliOutput): AuthStatus {
  * `codexErrorInfo.<kind>.httpStatusCode: 401` and a message starting
  * `unexpected status 401 Unauthorized`.
  */
+/** The HTTP status in a codex error's `codexErrorInfo.<kind>.httpStatusCode`, if any. */
+export function codexErrorHttpStatus(raw: unknown): number | undefined {
+  const info = raw && typeof raw === "object" ? (raw as { codexErrorInfo?: unknown }).codexErrorInfo : undefined;
+  if (!info || typeof info !== "object") return undefined;
+  for (const detail of Object.values(info as Record<string, unknown>)) {
+    const status = detail && typeof detail === "object" ? (detail as { httpStatusCode?: unknown }).httpStatusCode : undefined;
+    if (typeof status === "number") return status;
+  }
+  return undefined;
+}
+
 export function isCodexAuthError(raw: unknown): boolean {
   if (raw && typeof raw === "object") {
     const info = (raw as { codexErrorInfo?: unknown }).codexErrorInfo;
@@ -34,6 +45,18 @@ export function isCodexAuthError(raw: unknown): boolean {
     }
   }
   return /\b401 Unauthorized\b|\bnot logged in\b|\bplease (?:run )?`?codex login\b/i.test(errorText(raw));
+}
+
+/**
+ * A 401 from the model endpoint itself — Codex is not signed in. Codex emits
+ * it as a transport warning ("Falling back from WebSockets to HTTPS
+ * transport. unexpected status 401 …") before the turn fails; the sign-in
+ * card that follows says it better. Both conditions are required so a 401
+ * from anything else (an MCP server, say) still shows.
+ */
+const CODEX_MODEL_ENDPOINT = /\b(?:api\.openai\.com|chatgpt\.com)\/\S*\b(?:responses|backend-api)\b/i;
+export function isCodexLoginTransportWarning(text: string): boolean {
+  return /\b401 Unauthorized\b/.test(text) && CODEX_MODEL_ENDPOINT.test(text);
 }
 
 export const codexAuthSpec: AgentAuthSpec = {
