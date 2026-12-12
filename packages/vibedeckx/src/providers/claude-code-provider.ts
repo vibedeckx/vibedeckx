@@ -33,6 +33,16 @@ import {
 const MODELS_PROBE_TIMEOUT_MS = 20_000;
 
 export class ClaudeCodeProvider implements AgentProvider {
+  /**
+   * Sessions whose current turn had an assistant message flagged
+   * `"error":"authentication_failed"`. The CLI sets that flag for every auth
+   * failure (never logged in, expired or revoked OAuth token, 401/403), while
+   * the result text varies ("Not logged in · Please run /login", "Failed to
+   * authenticate. API Error: 401 …") — so the result is classified by the
+   * flag, with the text as the fallback. Cleared on every result.
+   */
+  private authFailedTurns = new Set<string>();
+
   getAgentType(): AgentType {
     return "claude-code";
   }
@@ -83,7 +93,7 @@ export class ClaudeCodeProvider implements AgentProvider {
     );
   }
 
-  parseStdoutLine(line: string, _sessionId: string): ParsedAgentEvent[] {
+  parseStdoutLine(line: string, sessionId: string): ParsedAgentEvent[] {
     const msg = parseClaudeLine(line);
     if (!msg) {
       return [];
@@ -105,7 +115,10 @@ export class ClaudeCodeProvider implements AgentProvider {
       // A logged-out CLI sends "Not logged in · Please run /login" as a
       // synthetic assistant message, then the same text as the failed result.
       // The result becomes the login error entry; showing it twice is noise.
-      if ((msg as { error?: unknown }).error === "authentication_failed") return [];
+      if ((msg as { error?: unknown }).error === "authentication_failed") {
+        this.authFailedTurns.add(sessionId);
+        return [];
+      }
       const content = (msg as { type: "assistant"; message?: { content?: ClaudeContentBlock[] } }).message?.content;
       if (!content) return [];
       const events: ParsedAgentEvent[] = [];
@@ -214,7 +227,10 @@ export class ClaudeCodeProvider implements AgentProvider {
       const failed = resultMsg.subtype === "error" || resultMsg.is_error === true;
       // A logged-out CLI: the assistant message before this result carried
       // `error: "authentication_failed"`, and the result says to run /login.
-      const login = failed ? claudeAuthSpec.classifyError(resultMsg) : null;
+      const flagged = this.authFailedTurns.delete(sessionId);
+      const login = !failed ? null
+        : flagged ? { suggestedMethodId: "claude.claudeai" }
+        : claudeAuthSpec.classifyError(resultMsg);
       // The error rides on the result only: the session manager turns it into
       // the transcript's error entry (one entry, not one per event).
       return [{
@@ -259,5 +275,7 @@ export class ClaudeCodeProvider implements AgentProvider {
 
   // Lifecycle hooks are no-ops for Claude (stateless per-session)
   onSessionCreated(_sessionId: string, _permissionMode?: "plan" | "edit"): void {}
-  onSessionDestroyed(_sessionId: string): void {}
+  onSessionDestroyed(sessionId: string): void {
+    this.authFailedTurns.delete(sessionId);
+  }
 }

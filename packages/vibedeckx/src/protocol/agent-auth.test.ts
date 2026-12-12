@@ -139,6 +139,22 @@ describe("providers put `auth` on the login failure", () => {
       "Codex isn't signed in on this machine. Sign in below, or run `codex login` in a terminal on that machine as the user running the worker. Then resend your message.",
     );
   });
+  it("claude-code: an expired session (recorded; different result text) is still a login error via the flag", () => {
+    const provider = new ClaudeCodeProvider();
+    // Recorded 2026-12-12 (claude 2.1.333) with an expired, unrefreshable OAuth credential.
+    const [assistant, result] = lines("./claude-code/__fixtures__/expired-session-stream.jsonl");
+    // The text alone would not be recognised — the flag is what carries it.
+    expect(getAuthSpec("claude-code").classifyError(result)).toBeNull();
+    expect(provider.parseStdoutLine(JSON.stringify(assistant), "s1")).toEqual([]);
+    expect(provider.parseStdoutLine(JSON.stringify(result), "s1").find((e) => e.type === "result"))
+      .toMatchObject({ subtype: "error", auth: { agentType: "claude-code", suggestedMethodId: "claude.claudeai" } });
+    // The flag belongs to that turn only: the next failure without it is a plain error.
+    const next = { type: "result", subtype: "success", is_error: true, result: "API Error: 529 overloaded" };
+    expect(provider.parseStdoutLine(JSON.stringify(next), "s1").find((e) => e.type === "result")).not.toHaveProperty("auth");
+    // And it is per session.
+    provider.parseStdoutLine(JSON.stringify(assistant), "s2");
+    expect(provider.parseStdoutLine(JSON.stringify(next), "s3").find((e) => e.type === "result")).not.toHaveProperty("auth");
+  });
   it("codex turn/completed", () => {
     const provider = new CodexProvider();
     provider.onSessionCreated?.("s1", "edit");
