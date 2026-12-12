@@ -1,5 +1,5 @@
 {
-  "_note": "Recorded 2026-12-10 on Linux with a throwaway HOME (logged out). fx 0.0.20, codex-cli 0.175.0, claude 2.1.333.",
+  "_note": "Recorded 2026-12-10 on Linux with a throwaway HOME (logged out). fx 0.0.20, codex-cli 0.175.0, claude 2.1.333. fx_ok recorded 2026-12-12 after a real `fx login vercel` on staging (trimmed to the auth fields).",
   "fx_missing": {
     "stdout": "{\"kind\":\"status\",\"model\":\"google/gemini-4-neon\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"auto\"}\n",
     "stderr": "",
@@ -27,6 +27,11 @@
   },
   "claude_ok": {
     "stdout": "{\n  \"loggedIn\": true,\n  \"authMethod\": \"claude.ai\",\n  \"apiProvider\": \"firstParty\",\n  \"loginExpiresAt\": \"2026-12-13T03:11:02.421Z\",\n  \"email\": \"user@example.com\"\n}\n",
+    "stderr": "",
+    "exitCode": 0
+  },
+  "fx_ok": {
+    "stdout": "{\"kind\": \"status\", \"model\": \"anthropic/claude-fable-5.2\", \"auth\": \"fx login\", \"auth_refreshable\": true, \"permission_mode\": \"auto\"}\n",
     "stderr": "",
     "exitCode": 0
   }

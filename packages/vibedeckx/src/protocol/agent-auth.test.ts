@@ -18,6 +18,9 @@ describe("auth status parsing (recorded CLI output)", () => {
     expect(getAuthSpec("fx").status.parse(status.fx_missing)).toMatchObject({ state: "missing", detail: expect.stringContaining("fx login") });
     expect(getAuthSpec("fx").status.parse(status.fx_selected_unavailable).state).toBe("missing");
   });
+  it("fx: the recorded logged-in status is ok", () => {
+    expect(getAuthSpec("fx").status.parse(status.fx_ok)).toEqual({ state: "ok", method: "fx login" });
+  });
   it("fx: a status without a login hint counts as ok", () => {
     expect(getAuthSpec("fx").status.parse({ stdout: '{"kind":"status","auth":"fx_login"}', stderr: "", exitCode: 0 })).toEqual({ state: "ok", method: "fx_login" });
   });
