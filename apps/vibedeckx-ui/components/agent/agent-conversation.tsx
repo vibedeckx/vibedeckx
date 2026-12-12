@@ -1518,14 +1518,32 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
       {/* Header */}
       <div className="flex-shrink-0 flex items-center justify-between px-4 h-10 border-b border-border/60 bg-muted/20">
         <div className="flex items-center gap-2">
-          {providers.length > 1 ? (
+          {providers.length > 1 && status === "running" && messages.length > 0 ? (
+            // Locked mid-turn: same treatment as the ModelPicker chip beside it
+            // — a <span> under a Hint, not a disabled <button>, because disabled
+            // controls swallow the hover that would show the explanation. Muted
+            // text with the chip at full strength (not a faded opacity-50
+            // button) so the two locked chips read as the same grey.
+            <Hint label={`${currentAgentName} — fixed while the agent is running, changeable once the turn ends`}>
+              <span
+                data-agent-chip="locked"
+                className="inline-flex items-center gap-1 rounded-md border bg-muted/50 px-2 py-0.5 text-xs font-medium text-muted-foreground cursor-default"
+              >
+                <AgentTypeIcon type={agentType} />
+                <ReservedWidthLabel candidates={providers.map((p) => p.displayName)}>
+                  {currentAgentName}
+                </ReservedWidthLabel>
+                <ChevronDown className="h-3 w-3" />
+              </span>
+            </Hint>
+          ) : providers.length > 1 ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
-                  disabled={isLoading || (status === "running" && messages.length > 0)}
+                  disabled={isLoading}
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md border bg-muted/50 px-2 py-0.5 text-xs font-medium transition-colors hover:bg-muted",
-                    (isLoading || (status === "running" && messages.length > 0)) && "opacity-50 cursor-not-allowed"
+                    isLoading && "text-muted-foreground cursor-default hover:bg-muted/50"
                   )}
                 >
                   {/* The icon anchors the left edge and the reserved label slot
