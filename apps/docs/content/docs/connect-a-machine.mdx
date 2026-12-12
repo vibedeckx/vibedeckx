@@ -11,6 +11,17 @@ In **Settings → Remote Servers**, add a server for the machine and open its co
 
 Install Claude Code, Codex or fx on the machine that runs your sessions, and sign in as the same user that runs the worker. Installing the worker service does not install an agent CLI. The service needs to find the agent command on its `PATH`; `connect install` reports missing commands without preventing installation.
 
+### Sign in from a session
+
+You don't need a terminal on the machine to sign in. When an agent isn't signed in, the message you sent ends with a sign-in card instead of an error. **Sign in** runs the agent's own login command on that machine, as the user running the worker, so it signs the agent in for every session on that machine. If the agent is already signed in there (for example, from another session), the card says so; **Sign in again** runs the login anyway.
+
+- **Device-code logins** (Codex's ChatGPT sign-in, fx's Vercel AI Gateway sign-in): the card shows **Open sign-in page** and the one-time code with a **Copy** button and, when the agent states it, how long the code stays valid. Approve in your own browser; the card turns to signed in by itself. The code is shown even if you open the card after the agent printed it.
+- **Other logins** (Claude Code, fx's Grok sign-in): the card shows the login's terminal. Open the link from it and paste the code you get back into the terminal.
+
+**Use terminal instead** switches a device-code login to the terminal; the card also falls back to the terminal by itself when it can't recognise the link and code. When an agent offers several ways to sign in, **Use another method** switches between them, including while one is in progress. **Cancel** stops the login.
+
+Signing in doesn't resend anything: click **Resend** to send the message whose turn failed again. **Resend** also works after you signed in some other way. Logins whose browser redirect goes back to the machine itself (fx's ChatGPT sign-in, Codex's browser sign-in) can't be completed from the card yet; run them on the machine.
+
 ### fx (experimental)
 
 [fx](https://fx.sh) is experimental. Its commands and protocol can change between releases. The native CLI supports macOS and Linux on x86_64 and arm64; it does not support Windows. The worker itself still supports Windows for other agents.
@@ -22,7 +33,7 @@ curl -fsSL https://fx.sh/setup.sh | bash
 fx login vercel
 ```
 
-The installer uses `~/.local/bin`. `fx login` signs in to Vercel AI Gateway; fx also offers `fx login codex`, `fx login grok` and `fx login vercel --api-key`. Use `fx status --json` and `fx doctor --json` to inspect the selected provider and diagnose authentication failures. Vibedeckx does not open an interactive login window: after signing in on the worker machine, resend your message. Keep the original login and profile available to the worker user: Linux Gateway OAuth uses `~/.fx/auth.json`, while other login methods may use different files or the macOS Keychain. `~/.fx/api-key` is not the only credential location. In a container, keep the home volume so the `.fx` profile survives recreation.
+The installer uses `~/.local/bin`. `fx login` signs in to Vercel AI Gateway; fx also offers `fx login codex`, `fx login grok` and `fx login vercel --api-key`. Use `fx status --json` and `fx doctor --json` to inspect the selected provider and diagnose authentication failures. You can also [sign in from a session](#sign-in-from-a-session). Keep the original login and profile available to the worker user: Linux Gateway OAuth uses `~/.fx/auth.json`, while other login methods may use different files or the macOS Keychain. `~/.fx/api-key` is not the only credential location. In a container, keep the home volume so the `.fx` profile survives recreation.
 
 Vibedeckx records the CLI version for troubleshooting and disables fx's background auto-upgrade for the processes it starts. You can upgrade fx yourself; versions are not restricted to a tested list.
 
@@ -216,7 +227,7 @@ Agents don't know about `/host` on their own. Tell them, for example: "the host'
 
 ### Sign in to the agents
 
-A new container has no agent logins yet. Sign in once from the host; the login is kept in the `vibedeckx-home` volume:
+A new container has no agent logins yet. Sign in once, either [from a session](#sign-in-from-a-session) or from the host; the login is kept in the `vibedeckx-home` volume:
 
 ```bash
 docker exec -it vibedeckx-worker claude                      # then /login

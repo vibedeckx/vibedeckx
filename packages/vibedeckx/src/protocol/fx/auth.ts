@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { errorText, parseJsonObject, type AgentAuthSpec, type AuthMethod, type AuthStatus, type CliOutput } from "../agent-auth.js";
+import { deviceCodeMatcher, errorText, parseJsonObject, type AgentAuthSpec, type AuthMethod, type AuthStatus, type CliOutput } from "../agent-auth.js";
 
 /**
  * fx login (measured 2026-12-10, fx 0.0.20). `fx login` prints nothing and
@@ -10,7 +10,15 @@ import { errorText, parseJsonObject, type AgentAuthSpec, type AuthMethod, type A
 const FX_ENV = { FX_AUTO_UPGRADE: "0" };
 
 export const FX_AUTH_METHODS: AuthMethod[] = [
-  { id: "fx.vercel-device", label: "Vercel AI Gateway (device code)", argv: ["login", "vercel"], pty: true, matchers: [], env: FX_ENV },
+  {
+    id: "fx.vercel-device",
+    label: "Vercel AI Gateway (device code)",
+    argv: ["login", "vercel"],
+    pty: true,
+    // Recorded: __fixtures__/login-vercel-device.pty.txt. No expiry is printed.
+    matchers: [deviceCodeMatcher({ url: /^\s*Open\s+(https:\/\/\S+)[ \t]*\n/m, code: /^\s*Code:\s*([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+)[ \t]*\n/m })],
+    env: FX_ENV,
+  },
   // Prints the xAI URL and accepts the code xAI shows, pasted into the terminal.
   { id: "fx.grok", label: "Grok subscription (paste code)", argv: ["login", "grok"], pty: true, matchers: [], env: FX_ENV },
   // Redirects to the worker's localhost:1455 — needs loopback_paste (P3).

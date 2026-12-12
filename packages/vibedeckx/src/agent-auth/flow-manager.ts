@@ -3,11 +3,16 @@
  *
  * Runs an AuthMethod's CLI command in a PTY on this machine, as the worker's
  * own user and environment — the same identity the agent processes run under.
- * P1 is terminal-only: every flow presents one `raw_terminal` step and the UI
- * shows the PTY.
+ *
+ * Steps: a method without matchers presents one `raw_terminal` step (the UI
+ * shows the PTY). A method with matchers starts with no steps; its matchers
+ * read the ANSI-stripped output and, once one recognises the link and code,
+ * the flow presents `open_url`. If none has matched after
+ * MATCH_FALLBACK_MS the flow falls back to `raw_terminal` — and still
+ * upgrades to `open_url` should the CLI print it later (a slow `npx` start).
  *
  * Secrecy: PTY bytes are device codes, authorization links and pasted codes.
- * They live only in the flow's in-memory buffer (for the first subscriber, who
+ * They live only in the flow's in-memory state (output buffer, steps snapshot) (for the first subscriber, who
  * may connect after the CLI printed its one-time code) and on the channel —
  * never in logs, the DB or any session transcript.
  *
@@ -18,7 +23,7 @@ import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import type { AgentType } from "../agent-types.js";
-import type { AgentAuthSpec, AuthFlowEvent, AuthFlowResult, AuthMethod, AuthStatus, AuthStep, CliOutput } from "../protocol/agent-auth.js";
+import { normalizePtyText, type AgentAuthSpec, type AuthFlowEvent, type AuthFlowResult, type AuthMethod, type AuthStatus, type AuthStep, type CliOutput } from "../protocol/agent-auth.js";
 import { killProcessTree } from "../utils/process-tree.js";
 
 export const FLOW_TIMEOUT_MS = 15 * 60 * 1000;
@@ -28,6 +33,8 @@ export const MAX_FLOWS_PER_MACHINE = 3;
 /** After SIGTERM, how long before SIGKILL; and again before the flow is closed without an exit. */
 export const KILL_GRACE_MS = 5 * 1000;
 const STATUS_TIMEOUT_MS = 30 * 1000;
+/** Without a matcher hit by then, a flow with matchers shows the terminal. */
+export const MATCH_FALLBACK_MS = 10 * 1000;
 /** Replay buffer cap; a login prints a few KB. Keeps the tail. */
 const MAX_OUTPUT_CHARS = 256 * 1024;
 
@@ -61,6 +68,7 @@ export interface FlowManagerDeps {
   now?: () => number;
   timeoutMs?: number;
   retainMs?: number;
+  matchFallbackMs?: number;
 }
 
 export interface CliCommand {
@@ -77,6 +85,9 @@ interface Flow {
   pty: PtyLike;
   steps: AuthStep[];
   output: string;
+  /** A matcher recognised the output; steps are final. */
+  matched: boolean;
+  matchFallback: ReturnType<typeof setTimeout> | null;
   done: Extract<AuthFlowEvent, { type: "done" }> | null;
   /** Set by cancel/timeout before the kill, so the exit reports why. */
   endReason: "cancelled" | "timeout" | null;
@@ -125,8 +136,10 @@ export class AgentAuthFlowManager {
       agentType,
       method,
       pty,
-      steps: [TERMINAL_STEP],
+      steps: method.matchers.length ? [] : [TERMINAL_STEP],
       output: "",
+      matched: false,
+      matchFallback: null,
       done: null,
       endReason: null,
       listeners: new Set(),
@@ -142,6 +155,7 @@ export class AgentAuthFlowManager {
       if (flow.done) return;
       flow.output = (flow.output + data).slice(-MAX_OUTPUT_CHARS);
       this.emit(flow, { type: "output", data });
+      this.runMatchers(flow);
     });
     pty.onExit(() => {
       void this.finish(flow, command, spec);
@@ -151,6 +165,15 @@ export class AgentAuthFlowManager {
       this.kill(flow);
     }, this.deps.timeoutMs ?? FLOW_TIMEOUT_MS);
     flow.timeout.unref?.();
+    if (method.matchers.length) {
+      flow.matchFallback = setTimeout(() => {
+        flow.matchFallback = null;
+        if (flow.done || flow.matched) return;
+        flow.steps = [TERMINAL_STEP];
+        this.emit(flow, { type: "steps", steps: flow.steps });
+      }, this.deps.matchFallbackMs ?? MATCH_FALLBACK_MS);
+      flow.matchFallback.unref?.();
+    }
     return { ok: true, flowId: flow.id };
   }
 
@@ -224,6 +247,7 @@ export class AgentAuthFlowManager {
     for (const flow of this.flows.values()) {
       if (!flow.done) { flow.endReason ??= "cancelled"; this.kill(flow); }
       if (flow.timeout) clearTimeout(flow.timeout);
+      if (flow.matchFallback) clearTimeout(flow.matchFallback);
       if (flow.discard) clearTimeout(flow.discard);
       for (const t of flow.killTimers) clearTimeout(t);
     }
@@ -233,6 +257,7 @@ export class AgentAuthFlowManager {
     if (flow.done || flow.finishing) return;
     flow.finishing = true;
     if (flow.timeout) { clearTimeout(flow.timeout); flow.timeout = null; }
+    if (flow.matchFallback) { clearTimeout(flow.matchFallback); flow.matchFallback = null; }
     for (const t of flow.killTimers) clearTimeout(t);
     flow.killTimers = [];
     let status: AuthStatus;
@@ -260,6 +285,33 @@ export class AgentAuthFlowManager {
     flow.listeners.clear();
     flow.discard = setTimeout(() => this.flows.delete(flow.id), this.deps.retainMs ?? FLOW_RETAIN_AFTER_DONE_MS);
     flow.discard.unref?.();
+  }
+
+  /**
+   * Re-read the whole output (a link and its code arrive in separate chunks,
+   * an escape sequence can straddle two) until the first hit; after that the
+   * steps stay as they are.
+   */
+  private runMatchers(flow: Flow): void {
+    if (flow.matched || !flow.method.matchers.length) return;
+    const text = normalizePtyText(flow.output);
+    const ctx = { now: this.now() };
+    const steps: AuthStep[] = [];
+    for (const matcher of flow.method.matchers) {
+      try {
+        const step = matcher(text, ctx);
+        if (step) steps.push(step);
+      } catch { /* a broken matcher only costs the structured view */ }
+    }
+    if (!steps.length) return;
+    flow.matched = true;
+    if (flow.matchFallback) { clearTimeout(flow.matchFallback); flow.matchFallback = null; }
+    flow.steps = steps;
+    this.emit(flow, { type: "steps", steps });
+  }
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
   }
 
   private emit(flow: Flow, event: AuthFlowEvent): void {

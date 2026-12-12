@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { Check, ChevronDown, KeyRound, Loader2, RotateCcw, TriangleAlert } from "lucide-react";
+import { AgentLoginOpenUrl } from "./agent-login-open-url";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,6 +22,7 @@ import {
   startAgentAuthFlow,
   type AgentAuthFlowEvent,
   type AgentAuthMethod,
+  type AgentAuthStep,
   type AgentType,
 } from "@/lib/api";
 import { getAgentMetadata } from "@/lib/agent-metadata";
@@ -56,6 +58,17 @@ export function triggeringUserMessage(messages: readonly AgentMessage[], errorIn
     if (m.type === "turn_end") return null;
   }
   return null;
+}
+
+/**
+ * How a running flow is shown. `open_url` only when every step is one the
+ * card renders structurally; anything else — raw_terminal, kinds this UI does
+ * not know yet — is the terminal. No steps yet: the CLI is still starting.
+ */
+export function flowView(steps: readonly AgentAuthStep[] | null, preferTerminal: boolean): "starting" | "open_url" | "terminal" {
+  if (preferTerminal) return "terminal";
+  if (!steps || steps.length === 0) return "starting";
+  return steps.every((s) => s.kind === "open_url") ? "open_url" : "terminal";
 }
 
 /** A tiny pub/sub the terminal attaches to, so output that arrives before it mounts is not lost. */
@@ -103,6 +116,25 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
   // Bumped when a (re)connection starts replaying: remounts the terminal so
   // the replay is not written on top of what it already shows.
   const [terminalKey, setTerminalKey] = useState(0);
+  /** The flow's current steps (null until the first `steps` event). */
+  const [steps, setSteps] = useState<AgentAuthStep[] | null>(null);
+  /** "Use terminal instead": show the PTY even though the link and code were recognised. */
+  const [preferTerminal, setPreferTerminal] = useState(false);
+  /** Picked another method while a flow runs: start it once the cancelled one is done. */
+  const [switchTo, setSwitchTo] = useState<string | null>(null);
+  /**
+   * The method of the flow this card is attached to; null when unknown (it
+   * re-attached to a flow started elsewhere — the 409 names no method).
+   */
+  const [runningMethodId, setRunningMethodId] = useState<string | null>(null);
+  /** A switch whose cancel the machine refused; the original flow keeps running. */
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  /**
+   * Bumped by every switch and by every flow's `done` (in the WS handler):
+   * a cancel request that fails late may only undo the switch it belongs to,
+   * never a later one.
+   */
+  const switchSeqRef = useRef(0);
   const feed = useMemo(() => createFeed(), []);
   const wsRef = useRef<WebSocket | null>(null);
   const sizeRef = useRef<{ cols: number; rows: number } | null>(null);
@@ -144,11 +176,14 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
         if (sizeRef.current) ws.send(JSON.stringify({ type: "resize", ...sizeRef.current }));
       }
       if (event.type === "output") feed.push(event.data);
+      else if (event.type === "steps") setSteps(event.steps);
       else if (event.type === "done") {
         finished = true;
+        // Synchronously, not in the effect that starts the next method: a
+        // cancel error arriving right after this must already be stale.
+        switchSeqRef.current++;
         setPhase({ kind: "done", result: event.result, message: event.message });
       }
-      // `steps`: P1 renders every step kind — known or not — as the terminal.
     };
     ws.onclose = () => {
       if (wsRef.current === ws) wsRef.current = null;
@@ -164,6 +199,10 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
     if (!serverId || !chosen) return;
     if (method) { setMethodId(method); setPicked(true); }
     setPhase({ kind: "starting" });
+    setSteps(null);
+    setPreferTerminal(false);
+    setRunningMethodId(null);
+    setSwitchError(null);
     feed.reset();
     try {
       const started = await startAgentAuthFlow(serverId, auth.agentType, chosen, { skipIfSignedIn: !force });
@@ -171,6 +210,7 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
         setPhase({ kind: "already", account: started.status.account });
         return;
       }
+      setRunningMethodId(chosen);
       await connect(started.flowId);
     } catch (err) {
       // Already running on that machine (this card was reloaded, another tab,
@@ -187,6 +227,36 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
     if (phase.kind !== "running") return;
     await cancelAgentAuthFlow(phase.flowId).catch(() => {});
   }, [phase]);
+
+  // Switching methods mid-flow: cancel the running one (one flow per agent on
+  // a machine), then start the picked one when its `done` arrives — unless the
+  // cancelled one had completed the login after all.
+  useEffect(() => {
+    if (!switchTo || phase.kind !== "done") return;
+    setSwitchTo(null);
+    if (phase.result !== "succeeded") void start({ method: switchTo });
+  }, [switchTo, phase, start]);
+  const switchMethod = useCallback(async (id: string) => {
+    if (phase.kind !== "running") { void start({ method: id }); return; }
+    const previous = methodId;
+    setMethodId(id);
+    setPicked(true);
+    setSwitchError(null);
+    setSwitchTo(id);
+    const seq = ++switchSeqRef.current;
+    try {
+      await cancelAgentAuthFlow(phase.flowId);
+    } catch (err) {
+      // The flow ended anyway (its `done` came first) or the user switched
+      // again since: this switch is no longer the one on screen.
+      if (switchSeqRef.current !== seq) return;
+      // No `done` will come: undo the switch so the running flow (its code,
+      // Cancel, the menu) is usable again.
+      setSwitchTo(null);
+      setMethodId(previous);
+      setSwitchError(`Couldn't switch: ${err instanceof Error ? err.message : "the sign-in could not be cancelled"}. Try again.`);
+    }
+  }, [phase, methodId, start]);
 
   const send = useCallback((payload: object) => {
     const ws = wsRef.current;
@@ -214,9 +284,17 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
   const available = methods?.filter((m) => m.available) ?? [];
   const suggested = methods?.find((m) => m.id === auth.suggestedMethodId);
   const suggestedUnavailable = suggested && !suggested.available;
-  const failed = phase.kind === "done" && phase.result !== "succeeded";
+  const failed = phase.kind === "done" && phase.result !== "succeeded" && switchTo === null;
   const signedIn = phase.kind === "already" || (phase.kind === "done" && phase.result === "succeeded");
-  const showTerminal = phase.kind === "running" || (failed && feed.snapshot().length > 0);
+  const view = flowView(steps, preferTerminal);
+  const openUrl = steps?.find((s): s is Extract<AgentAuthStep, { kind: "open_url" }> => s.kind === "open_url");
+  const switching = switchTo !== null;
+  // A FAILED flow shows whatever the CLI printed (read-only), whatever the
+  // view was: a CLI that errors out before printing a link has nothing else
+  // to explain why. Not after cancel or timeout — the output then holds only
+  // a dead link and code, and the card's message says what happened.
+  const ended = phase.kind === "done" ? phase.result : null;
+  const showTerminal = (phase.kind === "running" && view === "terminal") || (failed && ended === "failed" && feed.snapshot().length > 0);
   const where = `"${machineName}"`;
 
   const title = phase.kind === "already"
@@ -228,6 +306,9 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
     ? (phase.account ? `Signed in as ${phase.account}. Resend your message to continue.` : "Resend your message to continue.")
     : signedIn ? "Resend your message to continue."
     : failed ? (phase.kind === "done" ? phase.message : undefined) ?? "The sign-in ended without a login."
+    : phase.kind === "running" && switching ? "Switching sign-in method…"
+    : phase.kind === "running" && view === "starting" ? `Starting the sign-in on ${where}…`
+    : phase.kind === "running" && view === "open_url" ? "Open the sign-in page and enter the code there. This card updates when you approve."
     : phase.kind === "running" ? "Follow the steps in the terminal — click a link to open it, paste codes into the terminal."
     : `Sign in to continue. This signs in ${agentName} for every session on that machine.`;
 
@@ -256,12 +337,12 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
         <DropdownMenuItem
           key={m.id}
           disabled={!m.available}
-          onSelect={() => { if (m.available) void start({ method: m.id }); }}
+          onSelect={() => { if (m.available && !(phase.kind === "running" && m.id === runningMethodId)) void switchMethod(m.id); }}
           className="flex flex-col items-start gap-0"
         >
           <span className="flex w-full items-center gap-2">
             {m.label}
-            {m.id === methodId && sourceKnown && <Check className="ml-auto h-3.5 w-3.5" />}
+            {(phase.kind === "running" ? m.id === runningMethodId : m.id === methodId && sourceKnown) && <Check className="ml-auto h-3.5 w-3.5" />}
           </span>
           {!m.available && <span className="text-[11px] text-muted-foreground">Needs a browser on the machine itself</span>}
         </DropdownMenuItem>
@@ -286,13 +367,14 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
       {methodMenu}
     </DropdownMenu>
   );
-  const otherMethodsLink = available.length > 1 && sourceKnown && (
+  const linkButton = "text-[11.5px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50";
+  const otherMethodsLink = available.length > 1 && (sourceKnown || phase.kind === "running") && (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          disabled={busy}
-          className="text-[11.5px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+          disabled={busy || switching}
+          className={linkButton}
         >
           Use another method
         </button>
@@ -328,6 +410,17 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
           </p>
         )}
 
+        {phase.kind === "running" && view === "starting" && !switching && (
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Waiting for {agentName} to print the sign-in link…
+          </div>
+        )}
+
+        {phase.kind === "running" && view === "open_url" && openUrl && !switching && (
+          <AgentLoginOpenUrl step={openUrl} waiting={phase.connection === "open"} />
+        )}
+
         {showTerminal && (
           <AgentLoginTerminal key={terminalKey} feed={feed} onInput={onInput} onResize={onResize} readOnly={phase.kind !== "running"} />
         )}
@@ -347,7 +440,20 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
               <Button size="sm" variant="outline" className="h-7" onClick={() => connect(phase.flowId)}>Reconnect</Button>
             </>
           ) : (
-            <Button size="sm" variant="outline" className="h-7" onClick={cancel}>Cancel</Button>
+            <>
+              <Button size="sm" variant="outline" className="h-7" onClick={cancel} disabled={switching}>Cancel</Button>
+              {view !== "terminal" && (
+                <button type="button" className={linkButton} onClick={() => setPreferTerminal(true)} disabled={switching}>
+                  Use terminal instead
+                </button>
+              )}
+              {preferTerminal && openUrl && (
+                <button type="button" className={linkButton} onClick={() => setPreferTerminal(false)} disabled={switching}>
+                  Show link and code
+                </button>
+              )}
+              {otherMethodsLink}
+            </>
           ))}
 
           {phase.kind === "already" && (
@@ -368,6 +474,7 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
         </div>
 
         {phase.kind === "idle" && phase.error && <p className="text-destructive break-words">{phase.error}</p>}
+        {phase.kind === "running" && switchError && <p className="text-destructive break-words">{switchError}</p>}
 
         {(detail || manualCommand) && (
           <details className="text-muted-foreground">

@@ -42,8 +42,9 @@ vi.mock("@/lib/api", async (orig) => {
   };
 });
 
-import { AgentLoginCard } from "./agent-login-card";
-import { AgentAuthStartError, getAgentAuthMethods } from "@/lib/api";
+import { AgentLoginCard, flowView } from "./agent-login-card";
+import { formatRemaining } from "./agent-login-open-url";
+import { AgentAuthStartError, cancelAgentAuthFlow, getAgentAuthMethods } from "@/lib/api";
 
 class FakeWs {
   static last: FakeWs | null = null;
@@ -198,5 +199,248 @@ describe("AgentLoginCard", () => {
     await flush();
     expect(button("Sign in")!.textContent).toBe("Sign in");
     expect(container.querySelector('[data-testid="method-menu"]')).toBeNull();
+  });
+
+  describe("device code (open_url)", () => {
+    async function startFlow(agentType: "codex" | "fx" = "codex", suggestedMethodId?: string) {
+      startAgentAuthFlow.mockResolvedValueOnce({ flowId: "flow-dev" });
+      act(() => root.render(<AgentLoginCard auth={{ agentType, suggestedMethodId }} messageIndex={1} fallback={null} />));
+      await flush();
+      await act(async () => button("Sign in")!.click());
+      await flush();
+      return FakeWs.last!;
+    }
+
+    it("shows the link, the code, a countdown and a waiting state; turns to success on approval", async () => {
+      const ws = await startFlow();
+      act(() => ws.emit({ type: "steps", steps: [] }));
+      expect(container.textContent).toContain("Waiting for Codex to print the sign-in link");
+      expect(container.querySelector('[data-testid="terminal"]')).toBeNull();
+
+      act(() => ws.emit({ type: "steps", steps: [{
+        kind: "open_url", id: "open_url", url: "https://auth.openai.com/codex/device", code: "ABCD-12345", expiresAt: Date.now() + 15 * 60_000,
+      }] }));
+      const link = container.querySelector<HTMLAnchorElement>('a[href="https://auth.openai.com/codex/device"]')!;
+      expect(link.target).toBe("_blank");
+      expect(link.rel).toContain("noopener");
+      expect(link.textContent).toContain("Open sign-in page");
+      expect(container.querySelector('[data-testid="agent-login-code"]')!.textContent).toBe("ABCD-12345");
+      expect(container.textContent).toMatch(/Expires in 1[45]:\d\d/);
+      expect(container.textContent).toContain("Waiting for you to approve in the browser");
+      expect(button("Cancel")).toBeDefined();
+      expect(container.querySelector('[data-testid="terminal"]')).toBeNull();
+
+      act(() => ws.emit({ type: "done", result: "succeeded", status: { state: "ok" } }));
+      expect(container.textContent).toContain('Codex is signed in on "box"');
+      expect(container.querySelector('[data-testid="agent-login-open-url"]')).toBeNull();
+      expect(button("Resend")).toBeDefined();
+    });
+
+    it("copies the code", async () => {
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      const ws = await startFlow();
+      act(() => ws.emit({ type: "steps", steps: [{ kind: "open_url", id: "open_url", url: "https://x.example/device", code: "WXYZ-0000" }] }));
+      await act(async () => button("Copy")!.click());
+      expect(writeText).toHaveBeenCalledWith("WXYZ-0000");
+      expect(button("Copied")).toBeDefined();
+    });
+
+    it("'Use terminal instead' shows the terminal, and can go back", async () => {
+      const ws = await startFlow();
+      act(() => ws.emit({ type: "steps", steps: [{ kind: "open_url", id: "open_url", url: "https://x.example/device", code: "C-1" }] }));
+      await act(async () => button("Use terminal instead")!.click());
+      expect(container.querySelector('[data-testid="terminal"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="agent-login-open-url"]')).toBeNull();
+      await act(async () => button("Show link and code")!.click());
+      expect(container.querySelector('[data-testid="agent-login-open-url"]')).not.toBeNull();
+    });
+
+    it("falls back to the terminal when the worker sends raw_terminal or a step kind this UI does not know", async () => {
+      const ws = await startFlow();
+      act(() => ws.emit({ type: "steps", steps: [{ kind: "raw_terminal", id: "terminal" }] }));
+      expect(container.querySelector('[data-testid="terminal"]')).not.toBeNull();
+      act(() => ws.emit({ type: "steps", steps: [{ kind: "future_kind", id: "x" }] }));
+      expect(container.querySelector('[data-testid="terminal"]')).not.toBeNull();
+    });
+
+    it("switching method mid-flow cancels the running one, then starts the picked one", async () => {
+      vi.mocked(getAgentAuthMethods).mockResolvedValueOnce({ methods: [
+        { id: "fx.vercel-device", label: "Vercel AI Gateway (device code)", available: true },
+        { id: "fx.grok", label: "Grok subscription (paste code)", available: true },
+      ] });
+      const ws = await startFlow("fx", "fx.vercel-device");
+      act(() => ws.emit({ type: "steps", steps: [{ kind: "open_url", id: "open_url", url: "https://vercel.com/oauth/device?user_code=A-B", code: "A-B" }] }));
+      startAgentAuthFlow.mockResolvedValueOnce({ flowId: "flow-grok" });
+      const grok = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith("Grok"))!;
+      await act(async () => grok.click());
+      await flush();
+      expect(vi.mocked(cancelAgentAuthFlow)).toHaveBeenCalledWith("flow-dev");
+      expect(startAgentAuthFlow).toHaveBeenCalledTimes(1);
+      expect(container.textContent).toContain("Switching sign-in method");
+
+      act(() => ws.emit({ type: "done", result: "cancelled", status: { state: "missing" }, message: "Sign-in was cancelled." }));
+      await flush();
+      expect(startAgentAuthFlow).toHaveBeenLastCalledWith(SERVER, "fx", "fx.grok", { skipIfSignedIn: true });
+      expect(FakeWs.last!.url).toBe("ws://test/api/agent-auth/flows/flow-grok/stream");
+      expect(container.textContent).not.toContain("Sign-in didn't complete");
+    });
+
+    it("a sign-in that fails before printing a link still shows what the CLI printed", async () => {
+      const ws = await startFlow();
+      act(() => {
+        ws.emit({ type: "steps", steps: [] });
+        ws.emit({ type: "output", data: "Error: network unreachable\r\n" });
+        ws.emit({ type: "done", result: "failed", status: { state: "missing" }, message: "Still not signed in." });
+      });
+      expect(container.textContent).toContain("Sign-in didn't complete");
+      expect(container.querySelector('[data-testid="terminal"]')).not.toBeNull();
+    });
+
+    it.each(["cancelled", "timeout"] as const)("no terminal after %s, even from the terminal view", async (result) => {
+      const ws = await startFlow();
+      act(() => {
+        ws.emit({ type: "steps", steps: [{ kind: "open_url", id: "open_url", url: "https://x.example/device", code: "C-1" }] });
+        ws.emit({ type: "output", data: "2. Enter this one-time code\r\n   C-1\r\n" });
+      });
+      await act(async () => button("Use terminal instead")!.click());
+      expect(container.querySelector('[data-testid="terminal"]')).not.toBeNull();
+      act(() => ws.emit({ type: "done", result, status: { state: "missing" } }));
+      expect(container.querySelector('[data-testid="terminal"]')).toBeNull();
+      expect(button("Try again")).toBeDefined();
+    });
+
+    it("a failure after the code was shown also shows the terminal output", async () => {
+      const ws = await startFlow();
+      act(() => {
+        ws.emit({ type: "steps", steps: [{ kind: "open_url", id: "open_url", url: "https://x.example/device", code: "C-1" }] });
+        ws.emit({ type: "output", data: "Error: device code rejected\r\n" });
+        ws.emit({ type: "done", result: "failed", status: { state: "missing" } });
+      });
+      expect(container.querySelector('[data-testid="terminal"]')).not.toBeNull();
+    });
+
+    it("a switch whose cancel fails is undone: the running flow stays usable", async () => {
+      vi.mocked(getAgentAuthMethods).mockResolvedValueOnce({ methods: [
+        { id: "fx.vercel-device", label: "Vercel AI Gateway (device code)", available: true },
+        { id: "fx.grok", label: "Grok subscription (paste code)", available: true },
+      ] });
+      const ws = await startFlow("fx", "fx.vercel-device");
+      act(() => ws.emit({ type: "steps", steps: [{ kind: "open_url", id: "open_url", url: "https://vercel.com/oauth/device?user_code=A-B", code: "A-B" }] }));
+      vi.mocked(cancelAgentAuthFlow).mockRejectedValueOnce(new Error("machine offline"));
+      const grok = () => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith("Grok"))!;
+      await act(async () => grok().click());
+      await flush();
+      expect(container.querySelector('[data-testid="agent-login-code"]')!.textContent).toBe("A-B");
+      expect(button("Cancel")!.disabled).toBe(false);
+      expect(button("Use another method")!.disabled).toBe(false);
+      expect(container.textContent).toContain("Couldn't switch: machine offline");
+      // Retry works.
+      startAgentAuthFlow.mockResolvedValueOnce({ flowId: "flow-grok" });
+      await act(async () => grok().click());
+      await flush();
+      act(() => ws.emit({ type: "done", result: "cancelled", status: { state: "missing" } }));
+      await flush();
+      expect(startAgentAuthFlow).toHaveBeenLastCalledWith(SERVER, "fx", "fx.grok", { skipIfSignedIn: true });
+    });
+
+    it("a cancel that fails after its flow already ended does not undo a later switch", async () => {
+      vi.mocked(getAgentAuthMethods).mockResolvedValueOnce({ methods: [
+        { id: "fx.vercel-device", label: "Vercel AI Gateway (device code)", available: true },
+        { id: "fx.grok", label: "Grok subscription (paste code)", available: true },
+      ] });
+      const ws = await startFlow("fx", "fx.vercel-device");
+      act(() => ws.emit({ type: "steps", steps: [{ kind: "open_url", id: "open_url", url: "https://vercel.com/oauth/device?user_code=A-B", code: "A-B" }] }));
+      const item = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith(label))!;
+
+      // Switch to Grok: the cancel request hangs, then fails late.
+      let failFirstCancel!: (e: Error) => void;
+      vi.mocked(cancelAgentAuthFlow).mockImplementationOnce(() => new Promise((_, reject) => { failFirstCancel = reject; }));
+      startAgentAuthFlow.mockResolvedValueOnce({ flowId: "flow-grok" });
+      await act(async () => item("Grok").click());
+      await flush();
+      // …but the Vercel flow did end, and Grok started.
+      act(() => ws.emit({ type: "done", result: "cancelled", status: { state: "missing" } }));
+      await flush();
+      const grokWs = FakeWs.last!;
+      expect(grokWs.url).toBe("ws://test/api/agent-auth/flows/flow-grok/stream");
+      act(() => grokWs.emit({ type: "steps", steps: [{ kind: "raw_terminal", id: "terminal" }] }));
+
+      // Back to Vercel; that cancel succeeds. Then the first one fails.
+      startAgentAuthFlow.mockResolvedValueOnce({ flowId: "flow-vercel-2" });
+      await act(async () => item("Vercel").click());
+      await flush();
+      await act(async () => failFirstCancel(new Error("timeout")));
+      await flush();
+      expect(container.textContent).not.toContain("Couldn't switch");
+      act(() => grokWs.emit({ type: "done", result: "cancelled", status: { state: "missing" } }));
+      await flush();
+      expect(startAgentAuthFlow).toHaveBeenLastCalledWith(SERVER, "fx", "fx.vercel-device", { skipIfSignedIn: true });
+      expect(FakeWs.last!.url).toBe("ws://test/api/agent-auth/flows/flow-vercel-2/stream");
+      expect(button("Try again")).toBeUndefined();
+    });
+
+    it("a cancel error right behind the flow's done (same tick) does not undo the switch", async () => {
+      vi.mocked(getAgentAuthMethods).mockResolvedValueOnce({ methods: [
+        { id: "fx.vercel-device", label: "Vercel AI Gateway (device code)", available: true },
+        { id: "fx.grok", label: "Grok subscription (paste code)", available: true },
+      ] });
+      const ws = await startFlow("fx", "fx.vercel-device");
+      act(() => ws.emit({ type: "steps", steps: [{ kind: "open_url", id: "open_url", url: "https://vercel.com/oauth/device?user_code=A-B", code: "A-B" }] }));
+      let failCancel!: (e: Error) => void;
+      vi.mocked(cancelAgentAuthFlow).mockImplementationOnce(() => new Promise((_, reject) => { failCancel = reject; }));
+      startAgentAuthFlow.mockResolvedValueOnce({ flowId: "flow-grok" });
+      const grok = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith("Grok"))!;
+      await act(async () => grok.click());
+      // Both callbacks before React re-renders.
+      await act(async () => {
+        ws.emit({ type: "done", result: "cancelled", status: { state: "missing" } });
+        failCancel(new Error("timeout"));
+        await Promise.resolve();
+      });
+      await flush();
+      expect(startAgentAuthFlow).toHaveBeenLastCalledWith(SERVER, "fx", "fx.grok", { skipIfSignedIn: true });
+      expect(container.textContent).not.toContain("Couldn't switch");
+      expect(button("Try again")).toBeUndefined();
+    });
+
+    it("after re-attaching to a flow started elsewhere, every method can be picked to switch", async () => {
+      vi.mocked(getAgentAuthMethods).mockResolvedValueOnce({ methods: [
+        { id: "fx.vercel-device", label: "Vercel AI Gateway (device code)", available: true },
+        { id: "fx.grok", label: "Grok subscription (paste code)", available: true },
+      ] });
+      act(() => root.render(<AgentLoginCard auth={{ agentType: "fx", suggestedMethodId: "fx.vercel-device" }} messageIndex={1} fallback={null} />));
+      await flush();
+      // Another tab already runs the Vercel sign-in; picking Grok re-attaches to it.
+      startAgentAuthFlow.mockRejectedValueOnce(new AgentAuthStartError("busy", "flow_in_progress", "flow-vercel"));
+      const grok = () => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith("Grok"))!;
+      await act(async () => grok().click());
+      await flush();
+      const ws = FakeWs.last!;
+      expect(ws.url).toBe("ws://test/api/agent-auth/flows/flow-vercel/stream");
+      act(() => ws.emit({ type: "steps", steps: [{ kind: "open_url", id: "open_url", url: "https://vercel.com/oauth/device?user_code=A-B", code: "A-B" }] }));
+      vi.mocked(cancelAgentAuthFlow).mockClear();
+      await act(async () => grok().click());
+      await flush();
+      expect(vi.mocked(cancelAgentAuthFlow)).toHaveBeenCalledWith("flow-vercel");
+    });
+  });
+});
+
+describe("flowView", () => {
+  it("open_url only when every step is one the card renders", () => {
+    expect(flowView(null, false)).toBe("starting");
+    expect(flowView([], false)).toBe("starting");
+    expect(flowView([{ kind: "open_url", id: "o", url: "https://x" }], false)).toBe("open_url");
+    expect(flowView([{ kind: "open_url", id: "o", url: "https://x" }], true)).toBe("terminal");
+    expect(flowView([{ kind: "open_url", id: "o", url: "https://x" }, { kind: "ask_text", id: "a", label: "Code", secret: false }], false)).toBe("terminal");
+    expect(flowView([{ kind: "raw_terminal", id: "t" }], false)).toBe("terminal");
+  });
+
+  it("formats the time left on a code", () => {
+    expect(formatRemaining(15 * 60_000)).toBe("15:00");
+    expect(formatRemaining(65_500)).toBe("1:06");
+    expect(formatRemaining(-5)).toBe("0:00");
+    expect(formatRemaining(3_600_000 + 5_000)).toBe("1:00:05");
   });
 });

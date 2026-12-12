@@ -1564,8 +1564,13 @@ export async function startAgentAuthFlow(
   return { flowId: data.flowId };
 }
 
+/** Throws when the machine did not accept the cancel (the flow keeps running). */
 export async function cancelAgentAuthFlow(flowId: string): Promise<void> {
-  await authFetch(`${getApiBase()}/api/agent-auth/flows/${encodeURIComponent(flowId)}`, { method: "DELETE" });
+  const res = await authFetch(`${getApiBase()}/api/agent-auth/flows/${encodeURIComponent(flowId)}`, { method: "DELETE" });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(typeof data.error === "string" ? data.error : "Could not cancel the sign-in");
+  }
 }
 
 // ---- Notification inbox ----

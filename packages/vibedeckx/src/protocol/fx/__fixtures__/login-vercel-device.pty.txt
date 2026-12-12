@@ -1,0 +1,4 @@
+Open https://vercel.com/oauth/device?user_code=ABCD-EFGH
+Code: ABCD-EFGH
+
+Waiting for authentication...

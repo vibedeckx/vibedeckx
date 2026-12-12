@@ -34,11 +34,14 @@ export interface AgentAuthHint {
   suggestedMethodId?: string;
 }
 
-/** Regex over ANSI-stripped PTY output → step. P1 declares none (terminal only). */
-export interface StepMatcher {
-  pattern: RegExp;
-  kind: AuthStep["kind"];
-}
+/**
+ * Reads everything the login CLI printed so far — ANSI-stripped, line endings
+ * normalised to `\n` (see `normalizePtyText`) — and returns the step it shows,
+ * or null while it has not (fully) printed it yet. Whole-text rather than
+ * per-line so a link and a code on different lines combine. Must not match a
+ * half-printed line: the PTY delivers output in arbitrary chunks.
+ */
+export type StepMatcher = (text: string, ctx: { now: number }) => AuthStep | null;
 
 export interface AuthMethod {
   /** Globally stable, e.g. "fx.vercel-device". */
@@ -91,6 +94,13 @@ export type AuthStep =
 
 export type AuthFlowResult = "succeeded" | "failed" | "cancelled" | "timeout";
 
+/**
+ * `steps` starts EMPTY for a method with matchers ("starting", nothing
+ * recognised yet) and becomes `open_url` once a matcher hits, or
+ * `raw_terminal` when none does within the fallback window. `output` carries
+ * the PTY bytes in every mode, so the UI can switch to the terminal at any
+ * time ("Use terminal instead") without losing what was printed.
+ */
 export type AuthFlowEvent =
   | { type: "steps"; steps: AuthStep[] }
   | { type: "output"; data: string }
@@ -122,6 +132,45 @@ export interface PublicAuthMethod {
 
 export function publicMethods(spec: AgentAuthSpec): PublicAuthMethod[] {
   return spec.methods.map((m) => ({ id: m.id, label: m.label, available: !m.needsLoopbackCallback }));
+}
+
+/**
+ * PTY output as matchers see it: ANSI escapes (CSI, OSC, two-byte ESC)
+ * removed, `\r\n` (every PTY, ConPTY included) and lone `\r` turned into `\n`.
+ */
+export function normalizePtyText(raw: string): string {
+  return raw
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[0-Z\\-_]/g, "")
+    .replace(/\r\n?/g, "\n");
+}
+
+/**
+ * A device-code login: the CLI prints a verification link and a one-time
+ * code, then waits until the user approves in a browser. Each pattern's group
+ * 1 is the value; both must be followed by a line break (complete line) and
+ * the link must be https — the UI opens it in a new tab. `expiresInMinutes`
+ * (group 1 = minutes) dates the code from the moment it was recognised.
+ */
+export function deviceCodeMatcher(opts: { url: RegExp; code: RegExp; expiresInMinutes?: RegExp }): StepMatcher {
+  return (text, { now }) => {
+    const url = opts.url.exec(text)?.[1];
+    const code = opts.code.exec(text)?.[1];
+    if (!url || !code) return null;
+    try {
+      if (new URL(url).protocol !== "https:") return null;
+    } catch {
+      return null;
+    }
+    const minutes = opts.expiresInMinutes ? Number(opts.expiresInMinutes.exec(text)?.[1]) : NaN;
+    return {
+      kind: "open_url",
+      id: "open_url",
+      url,
+      code,
+      ...(Number.isFinite(minutes) && minutes > 0 ? { expiresAt: now + minutes * 60_000 } : {}),
+    };
+  };
 }
 
 /** First JSON object in `text`, or null. CLIs sometimes print a banner before it. */

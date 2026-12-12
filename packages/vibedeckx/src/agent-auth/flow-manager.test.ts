@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentAuthFlowManager, KILL_GRACE_MS, MAX_FLOWS_PER_MACHINE, resolveAgentCliCommand, windowsShimLaunch, type PtyLike } from "./flow-manager.js";
+import { readFileSync } from "node:fs";
+import { AgentAuthFlowManager, KILL_GRACE_MS, MATCH_FALLBACK_MS, MAX_FLOWS_PER_MACHINE, resolveAgentCliCommand, windowsShimLaunch, type PtyLike } from "./flow-manager.js";
 import { getAuthSpec } from "../protocol/auth-specs.js";
 import type { AuthFlowEvent, CliOutput } from "../protocol/agent-auth.js";
 
@@ -45,19 +46,90 @@ afterEach(() => { vi.useRealTimers(); });
 
 describe("AgentAuthFlowManager", () => {
   it("runs the method's argv in a PTY and replays steps + output + done to a late subscriber", async () => {
-    const { manager, ptys } = setup();
-    const started = manager.start("codex", "codex.device");
+    const { manager, ptys } = setup({ stdout: '{"loggedIn":true,"authMethod":"claude.ai"}', stderr: "", exitCode: 0 });
+    const started = manager.start("claude-code", "claude.claudeai");
     if (!started.ok) throw new Error("start failed");
-    expect(ptys[0].args).toEqual(["login", "--device-auth"]);
-    // The CLI prints its one-time code ONCE, before anyone subscribed, then exits.
-    ptys[0].print("Enter this one-time code: ABCD-12345\r\n");
+    expect(ptys[0].args).toEqual(["auth", "login"]);
+    // The CLI prints its link ONCE, before anyone subscribed, then exits.
+    ptys[0].print("visit: https://claude.ai/oauth/authorize?x=1\r\n");
     ptys[0].exit(0);
     await settle(); await settle();
     const events: AuthFlowEvent[] = [];
     manager.subscribe(started.flowId, (e) => events.push(e));
     expect(events[0]).toEqual({ type: "steps", steps: [{ kind: "raw_terminal", id: "terminal" }] });
-    expect(events[1]).toEqual({ type: "output", data: "Enter this one-time code: ABCD-12345\r\n" });
+    expect(events[1]).toEqual({ type: "output", data: "visit: https://claude.ai/oauth/authorize?x=1\r\n" });
     expect(events[2]).toMatchObject({ type: "done", result: "succeeded", status: { state: "ok" } });
+  });
+
+  describe("device-code methods (matchers)", () => {
+    const CODEX_PTY = readFileSync(new URL("../protocol/codex/__fixtures__/login-device-auth.pty.txt", import.meta.url), "utf8");
+    const OPEN_URL = { kind: "open_url", id: "open_url", url: "https://auth.openai.com/codex/device", code: "ABCD-12345", expiresAt: 1_000 + 15 * 60_000 };
+
+    function setupMatched() {
+      const ctx = setup(LOGGED_OUT);
+      const manager = new AgentAuthFlowManager({
+        getSpec: getAuthSpec,
+        resolveCommand: (t) => ({ file: `/bin/${t}`, args: [] }),
+        spawnPty: (file, args) => { const p = new FakePty(file, args); ctx.ptys.push(p); return p; },
+        runStatus: ctx.runStatus,
+        now: () => 1_000,
+      });
+      return { manager, ptys: ctx.ptys };
+    }
+
+    it("starts with no steps, then presents open_url once the link and code are printed (in chunks)", () => {
+      const { manager, ptys } = setupMatched();
+      const started = manager.start("codex", "codex.device");
+      if (!started.ok) throw new Error();
+      const events: AuthFlowEvent[] = [];
+      manager.subscribe(started.flowId, (e) => events.push(e));
+      expect(events).toEqual([{ type: "steps", steps: [] }]);
+      // Odd chunk sizes split lines and escape sequences.
+      for (let i = 0; i < CODEX_PTY.length; i += 7) ptys[0].print(CODEX_PTY.slice(i, i + 7));
+      const steps = events.filter((e) => e.type === "steps");
+      expect(steps).toEqual([{ type: "steps", steps: [] }, { type: "steps", steps: [OPEN_URL] }]);
+      // Output still streams, so the UI can switch to the terminal.
+      expect(events.filter((e) => e.type === "output").map((e) => (e as { data: string }).data).join("")).toBe(CODEX_PTY);
+    });
+
+    it("a subscriber that arrives after the code was printed gets the open_url snapshot first", () => {
+      const { manager, ptys } = setupMatched();
+      const started = manager.start("codex", "codex.device");
+      if (!started.ok) throw new Error();
+      ptys[0].print(CODEX_PTY);
+      const events: AuthFlowEvent[] = [];
+      manager.subscribe(started.flowId, (e) => events.push(e));
+      expect(events[0]).toEqual({ type: "steps", steps: [OPEN_URL] });
+      expect(events[1]).toEqual({ type: "output", data: CODEX_PTY });
+    });
+
+    it("falls back to the terminal when nothing matches within 10s, and still upgrades on a late match", async () => {
+      vi.useFakeTimers();
+      const { manager, ptys } = setupMatched();
+      const started = manager.start("codex", "codex.device");
+      if (!started.ok) throw new Error();
+      const events: AuthFlowEvent[] = [];
+      manager.subscribe(started.flowId, (e) => events.push(e));
+      ptys[0].print("npm WARN exec The following package was not found and will be installed\r\n");
+      await vi.advanceTimersByTimeAsync(MATCH_FALLBACK_MS - 1);
+      expect(events.filter((e) => e.type === "steps")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(events.at(-1)).toEqual({ type: "steps", steps: [{ kind: "raw_terminal", id: "terminal" }] });
+      ptys[0].print(CODEX_PTY);
+      expect(events.filter((e) => e.type === "steps").at(-1)).toEqual({ type: "steps", steps: [OPEN_URL] });
+    });
+
+    it("a match within the window cancels the fallback", async () => {
+      vi.useFakeTimers();
+      const { manager, ptys } = setupMatched();
+      const started = manager.start("codex", "codex.device");
+      if (!started.ok) throw new Error();
+      const events: AuthFlowEvent[] = [];
+      manager.subscribe(started.flowId, (e) => events.push(e));
+      ptys[0].print(CODEX_PTY);
+      await vi.advanceTimersByTimeAsync(MATCH_FALLBACK_MS * 2);
+      expect(events.filter((e) => e.type === "steps").at(-1)).toEqual({ type: "steps", steps: [OPEN_URL] });
+    });
   });
 
   it("success is decided by the status command, not the exit code", async () => {

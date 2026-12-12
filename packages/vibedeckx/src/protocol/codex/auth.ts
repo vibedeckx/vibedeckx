@@ -1,5 +1,5 @@
 import { CODEX_NPM_PACKAGE } from "./schema.js";
-import { errorText, type AgentAuthSpec, type AuthStatus, type CliOutput } from "../agent-auth.js";
+import { deviceCodeMatcher, errorText, type AgentAuthSpec, type AuthStatus, type CliOutput } from "../agent-auth.js";
 
 /**
  * `codex login status` (measured, codex-cli 0.175): logged out → stdout EMPTY,
@@ -59,6 +59,17 @@ export function isCodexLoginTransportWarning(text: string): boolean {
   return /\b401 Unauthorized\b/.test(text) && CODEX_MODEL_ENDPOINT.test(text);
 }
 
+/**
+ * `codex login --device-auth` (recorded: __fixtures__/login-device-auth.pty.txt):
+ * the link and the code each sit on their own line under a numbered
+ * instruction, possibly after unrelated WARNING lines.
+ */
+export const CODEX_DEVICE_MATCHER = deviceCodeMatcher({
+  url: /Open this link[^\n]*\n\s*(https:\/\/\S+)[ \t]*\n/i,
+  code: /one-time code[^\n]*\n\s*([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+)[ \t]*\n/i,
+  expiresInMinutes: /one-time code[^\n]*expires in (\d+) minutes?/i,
+});
+
 export const codexAuthSpec: AgentAuthSpec = {
   agentType: "codex",
   manualCommand: "codex login",
@@ -69,7 +80,13 @@ export const codexAuthSpec: AgentAuthSpec = {
   },
   methods: [
     // Prints a link and a one-time code (valid 15 minutes).
-    { id: "codex.device", label: "ChatGPT (device code)", argv: ["login", "--device-auth"], pty: true, matchers: [] },
+    {
+      id: "codex.device",
+      label: "ChatGPT (device code)",
+      argv: ["login", "--device-auth"],
+      pty: true,
+      matchers: [CODEX_DEVICE_MATCHER],
+    },
     // Callback on the worker's localhost:1455 — needs loopback_paste (P3).
     { id: "codex.browser", label: "ChatGPT (browser)", argv: ["login"], pty: true, matchers: [], needsLoopbackCallback: true },
   ],
