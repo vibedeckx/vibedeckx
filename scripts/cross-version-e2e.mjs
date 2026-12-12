@@ -123,6 +123,7 @@ const COVERED_BY = {
   "http:POST /api/agent-install/:param/flows": { file: "packages/vibedeckx/src/routes/agent-install-routes.test.ts", marker: '"/api/agent-install/fx/flows"' },
   "http:DELETE /api/agent-install/flows/:param": { file: "packages/vibedeckx/src/routes/agent-install-routes.test.ts", marker: "`/api/agent-install/flows/${flowId}`" },
   "ws:/api/agent-install/flows/:param": { file: "packages/vibedeckx/src/routes/agent-install-routes.test.ts", marker: "/api/agent-install/flows/${flowId}`" },
+  "http:PUT /api/agent-install/:param/npx": { file: "packages/vibedeckx/src/routes/agent-install-routes.test.ts", marker: "`/api/agent-install/${agent}/npx`" },
   "passthrough:preview-proxy": { file: "packages/vibedeckx/src/preview/preview-proxy.test.ts", marker: "forwards the remote branch's bytes" },
 };
 
