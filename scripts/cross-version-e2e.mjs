@@ -114,6 +114,15 @@ const COVERED_BY = {
   "http:POST /api/agent-auth/flows/:param/input": { file: "packages/vibedeckx/src/routes/agent-auth-routes.test.ts", marker: "`/api/agent-auth/flows/${flowId}/input`" },
   "http:DELETE /api/agent-auth/flows/:param": { file: "packages/vibedeckx/src/routes/agent-auth-routes.test.ts", marker: "`/api/agent-auth/flows/${flowId}`" },
   "ws:/api/agent-auth/flows/:param": { file: "packages/vibedeckx/src/routes/agent-auth-routes.test.ts", marker: "/api/agent-auth/flows/${flowId}`" },
+  // Agent install: a smoke would download and run a real vendor installer
+  // (hundreds of MB) on the CI worker. The route tests drive the worker routes
+  // (status, start by method id, 409s, cancel, channel replay + input + the
+  // status-based result) with a fake PTY; the hub half (owner check, run
+  // capability gate, re-attach) is in the same file.
+  "http:GET /api/agent-install/:param": { file: "packages/vibedeckx/src/routes/agent-install-routes.test.ts", marker: '"/api/agent-install/claude-code"' },
+  "http:POST /api/agent-install/:param/flows": { file: "packages/vibedeckx/src/routes/agent-install-routes.test.ts", marker: '"/api/agent-install/fx/flows"' },
+  "http:DELETE /api/agent-install/flows/:param": { file: "packages/vibedeckx/src/routes/agent-install-routes.test.ts", marker: "`/api/agent-install/flows/${flowId}`" },
+  "ws:/api/agent-install/flows/:param": { file: "packages/vibedeckx/src/routes/agent-install-routes.test.ts", marker: "/api/agent-install/flows/${flowId}`" },
   "passthrough:preview-proxy": { file: "packages/vibedeckx/src/preview/preview-proxy.test.ts", marker: "forwards the remote branch's bytes" },
 };
 

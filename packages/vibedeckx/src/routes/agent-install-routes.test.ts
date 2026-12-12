@@ -288,4 +288,51 @@ describe("agent-install worker flow routes", () => {
       expect(blocked.json().code).toBe("login_in_progress");
     } finally { await app.close(); }
   });
+
+  it("the flow channel replays the output to a late subscriber, takes terminal input and ends with the status-based result", async () => {
+    const ptys: FakePty[] = [];
+    let installed = false;
+    const app = Fastify({ logger: false });
+    app.decorate("isReverseConnectWorker", true);
+    await app.register(fastifyWebsocket);
+    await app.register(agentInstallRoutes, {
+      statusDeps: deps({
+        findAgentBinary: () => (installed ? "/h/.local/bin/fx" : null),
+        runVersion: async () => ({ stdout: "0.0.20\n", stderr: "", exitCode: 0 }),
+        readAuth: async () => ({ state: "missing" }),
+      }),
+      managerDeps: { spawnPty: (f, a) => { const p = new FakePty(f, a); ptys.push(p); return p; } },
+    });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    try {
+      const created = await app.inject({ method: "POST", url: "/api/agent-install/fx/flows", payload: { methodId: "fx.setup-sh" } });
+      const { flowId } = created.json() as { flowId: string };
+      ptys[0].print("Installing fx…\r\n");
+
+      const { port } = app.server.address() as { port: number };
+      const { default: WebSocket } = await import("ws");
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/api/agent-install/flows/${flowId}`);
+      const events: Array<Record<string, unknown>> = [];
+      ws.on("message", (d) => events.push(JSON.parse(String(d))));
+      await new Promise((r) => ws.on("open", r));
+      await vi.waitFor(() => expect(events[0]).toEqual({ type: "output", data: "Installing fx…\r\n" }));
+      ws.send(JSON.stringify({ type: "input", data: "y\r" }));
+      await vi.waitFor(() => expect(ptys[0].written).toEqual(["y\r"]));
+
+      installed = true;
+      ptys[0].exit(0);
+      await vi.waitFor(() => expect(events.at(-1)).toEqual({
+        type: "done",
+        result: "succeeded",
+        binary: { path: "/h/.local/bin/fx", version: "0.0.20" },
+        auth: { state: "missing" },
+        exitCode: 0,
+      }));
+      ws.close();
+      // An unknown flow answers with a final `done` and closes.
+      const gone = new WebSocket(`ws://127.0.0.1:${port}/api/agent-install/flows/nope`);
+      const first = await new Promise<Record<string, unknown>>((r) => gone.on("message", (d) => r(JSON.parse(String(d)))));
+      expect(first).toMatchObject({ type: "done", result: "failed" });
+    } finally { await app.close(); }
+  });
 });
