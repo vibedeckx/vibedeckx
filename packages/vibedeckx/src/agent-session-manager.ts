@@ -3,6 +3,7 @@ import { loginErrorMessage, type AgentAuthHint } from "./protocol/agent-auth.js"
 import { getAuthSpec } from "./protocol/auth-specs.js";
 import { installErrorMessage, type AgentInstallHint } from "./protocol/agent-install.js";
 import { getInstallSpec } from "./protocol/install-specs.js";
+import { mayRunViaNpx } from "./agent-install/npx-choice.js";
 import { randomUUID } from "crypto";
 import { existsSync } from "fs";
 import type { WebSocket } from "@fastify/websocket";
@@ -101,6 +102,15 @@ export function buildStartupFailure(
     };
   }
   return { message: details ? `Couldn't start ${name}.\n\nDetails:\n${details}` : `Couldn't start ${name}.` };
+}
+
+/** `npx -y <package> …args` → `<binaryName> …args`. */
+export function withoutNpx<T extends { command: string; args: string[] }>(
+  config: T,
+  spec: { binaryName: string; npxPackage?: string },
+): T {
+  const prefixed = config.args[0] === "-y" && config.args[1] === spec.npxPackage;
+  return { ...config, command: spec.binaryName, args: prefixed ? config.args.slice(2) : config.args };
 }
 
 // ============ Session Store Types ============
@@ -1718,9 +1728,18 @@ export class AgentSessionManager {
       }
     }
 
-    const config = provider.buildSpawnConfig(
+    let config = provider.buildSpawnConfig(
       cwd, session.permissionMode, session.crossRemoteMcp, session.model, sessionToolsMcp,
     );
+    // Native first: with no native binary, npx runs the agent only where the
+    // user chose it on the install card (or the platform has no installer to
+    // offer). Otherwise launch the bare command name with the agent's own
+    // arguments, as for an agent with no npm fallback: ENOENT takes the
+    // not-installed path (the install card), and should PATH resolve a CLI
+    // detection missed, it still gets the full protocol arguments.
+    if (config.command === "npx" && !(await mayRunViaNpx(this.storage, session.agentType))) {
+      config = withoutNpx(config, getInstallSpec(session.agentType));
+    }
     session.processHasCrossRemoteMcp = !!session.crossRemoteMcp;
 
     // Log the agent CLI version once per binary so protocol failures can be

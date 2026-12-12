@@ -11,6 +11,7 @@ import {
   cancelAgentInstallFlow,
   getAgentInstallStatus,
   getFreshToken,
+  setAgentNpxChoice,
   getWebSocketUrl,
   startAgentInstallFlow,
   type AgentAuthStatus,
@@ -83,6 +84,8 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
   const [check, setCheck] = useState<CheckState>({ kind: "loading" });
   const [copied, setCopied] = useState(false);
   const [retry, setRetry] = useState<"idle" | "sending" | "sent">("idle");
+  /** "Run with npx instead": saving the choice on the machine, then resending. */
+  const [npxPick, setNpxPick] = useState<{ kind: "idle"; error?: string } | { kind: "saving" }>({ kind: "idle" });
   const [run, setRun] = useState<RunPhase>({ kind: "idle" });
   /** The last run started from this card was an update of an out-of-date CLI. */
   const [updating, setUpdating] = useState(false);
@@ -210,6 +213,20 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
     setRetry(ok ? "sent" : "idle");
   }, [conversation, retryContent]);
 
+  const chooseNpx = useCallback(async () => {
+    if (!serverId) return;
+    setNpxPick({ kind: "saving" });
+    try {
+      await setAgentNpxChoice(serverId, install.agentType, true);
+    } catch (err) {
+      setNpxPick({ kind: "idle", error: err instanceof Error ? err.message : "Could not save the choice on the machine." });
+      return;
+    }
+    setNpxPick({ kind: "idle" });
+    setCheck((c) => (c.kind === "ready" && c.status.npx ? { ...c, status: { ...c.status, npx: { ...c.status.npx, chosen: true } } } : c));
+    if (retryContent !== null) await resend();
+  }, [serverId, install.agentType, retryContent, resend]);
+
   if (!serverId) return <>{fallback}</>;
 
   const installed = status?.installed === true;
@@ -225,6 +242,8 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
   const failed = run.kind === "done" && run.result !== "succeeded" && !current;
   const justInstalled = run.kind === "done" && run.result === "succeeded";
   const signInNext = current && needsSignIn(status?.auth);
+  // Native is the default; npx is the user's alternative while it is not installed.
+  const offerNpx = !installed && !broken && !running && status?.npx?.available === true && !status.npx.chosen && retry === "idle";
   // A failed install shows what the installer printed (its tail is the reason).
   const showTerminal = run.kind === "running" || (failed && run.result === "failed" && feed.snapshot().length > 0);
 
@@ -260,7 +279,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
     : `Follow the install guide on ${where}, as the user running the worker, then check again.`;
 
   const resendButton = (primary: boolean) => retryContent !== null && (
-    <Button size="sm" variant={primary ? "default" : "outline"} className="h-7" onClick={resend} disabled={retry !== "idle"}>
+    <Button size="sm" variant={primary ? "default" : "outline"} className="h-7" onClick={resend} disabled={retry !== "idle" || npxPick.kind === "saving"}>
       {retry === "sending" ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="mr-1.5 h-3.5 w-3.5" />}
       {retry === "sent" ? "Sent" : "Resend"}
     </Button>
@@ -330,7 +349,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
           ) : (
             <>
               {canRun && (
-                <Button size="sm" className="h-7" onClick={start} disabled={check.kind === "loading"}>
+                <Button size="sm" className="h-7" onClick={start} disabled={check.kind === "loading" || npxPick.kind === "saving"}>
                   <Download className="mr-1.5 h-3.5 w-3.5" />
                   {failed ? "Try again" : outdated ? "Update" : "Install"}
                 </Button>
@@ -363,6 +382,21 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
         </div>
 
         {run.kind === "idle" && run.error && <p className="text-destructive break-words">{run.error}</p>}
+
+        {offerNpx && (
+          <p className="text-muted-foreground break-words" data-testid="agent-install-npx">
+            Or run {agentName} through npx without installing it; it is downloaded on first use.{" "}
+            <button
+              type="button"
+              className="font-medium text-foreground underline underline-offset-2 hover:no-underline disabled:opacity-50"
+              onClick={chooseNpx}
+              disabled={npxPick.kind === "saving"}
+            >
+              {npxPick.kind === "saving" ? "Saving…" : retryContent !== null ? "Use npx and resend" : "Use npx"}
+            </button>
+          </p>
+        )}
+        {npxPick.kind === "idle" && npxPick.error && <p className="text-destructive break-words">{npxPick.error}</p>}
 
         {current && !signInNext && status?.auth === undefined && (
           <p className="text-muted-foreground break-words">

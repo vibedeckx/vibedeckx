@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AGENT_CLI_COMMANDS, AGENT_TYPES } from "../agent-types.js";
-import { describeInstallMethods, parseVersionOutput } from "./agent-install.js";
+import { describeInstallMethods, parseVersionOutput, npxFallbackAllowed } from "./agent-install.js";
 import { getInstallSpec } from "./install-specs.js";
 
 describe("agent install specs", () => {
@@ -49,5 +49,20 @@ describe("agent install specs", () => {
     expect(parseVersionOutput(out("1.2.3-beta.1+build5\n"))).toBe("1.2.3-beta.1+build5");
     expect(parseVersionOutput(out("no version here"))).toBeNull();
     expect(parseVersionOutput(out("9.9.9", 1))).toBeNull();
+  });
+});
+
+describe("npxFallbackAllowed", () => {
+  const unix = { platforms: ["linux", "darwin"] as NodeJS.Platform[] };
+  const spec = (over: object = {}) => ({ methods: [unix as never], npxPackage: "@x/y", ...over });
+  it("native first: only when chosen where an installer exists", () => {
+    expect(npxFallbackAllowed(spec(), "linux", false)).toBe(false);
+    expect(npxFallbackAllowed(spec(), "linux", true)).toBe(true);
+  });
+  it("automatic where the platform has no install method", () => {
+    expect(npxFallbackAllowed(spec(), "win32", false)).toBe(true);
+  });
+  it("never without an npm package", () => {
+    expect(npxFallbackAllowed(spec({ npxPackage: undefined }), "win32", true)).toBe(false);
   });
 });

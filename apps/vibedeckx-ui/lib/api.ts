@@ -1516,6 +1516,12 @@ export interface AgentInstallStatus {
   canRun?: boolean;
   /** Installed, but below the version vibedeckx needs: the card offers an update (same installer). */
   outdated?: { minVersion: string };
+  /**
+   * Only for agents with an npm fallback. `available`: npx is on the machine.
+   * `chosen`: the user picked npx over installing; sessions there run through
+   * npx while there is no native binary.
+   */
+  npx?: { available: boolean; chosen: boolean };
 }
 
 export type AgentInstallFlowEvent =
@@ -1557,6 +1563,18 @@ export async function cancelAgentInstallFlow(flowId: string): Promise<void> {
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error(typeof data.error === "string" ? data.error : "Could not cancel the install");
+  }
+}
+
+/** Save, on the machine, whether this agent runs through npx while it is not installed. */
+export async function setAgentNpxChoice(serverId: string, agentType: AgentType, chosen: boolean): Promise<void> {
+  const res = await authFetch(
+    `${getApiBase()}/api/remote-servers/${encodeURIComponent(serverId)}/agent-install/${encodeURIComponent(agentType)}/npx`,
+    { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chosen }) },
+  );
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(typeof data.error === "string" ? data.error : "Could not save the choice on the machine.");
   }
 }
 

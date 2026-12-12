@@ -36,7 +36,8 @@ import { proxyToRemoteAuto } from "../utils/remote-proxy.js";
 import { requireUserFacingUserId } from "./user-facing-auth.js";
 import { authenticateWs } from "./ws-authz.js";
 import { createHubFlowTable, parseFlowClientMessage, pipeFlowStream } from "./agent-flow-hub.js";
-import { AGENT_INSTALL_CAPABILITY, AGENT_INSTALL_RUN_CAPABILITY } from "../reverse-connect-capabilities.js";
+import { AGENT_INSTALL_CAPABILITY, AGENT_INSTALL_NPX_CAPABILITY, AGENT_INSTALL_RUN_CAPABILITY } from "../reverse-connect-capabilities.js";
+import { isNpxChosen, setNpxChoice } from "../agent-install/npx-choice.js";
 import "../server-types.js";
 
 export interface InstallStatusDeps {
@@ -46,6 +47,8 @@ export interface InstallStatusDeps {
   /** The agent's login status, read with the installed binary. */
   readAuth(agentType: AgentType, binaryPath: string): Promise<AuthStatus>;
   platform: NodeJS.Platform;
+  /** The user chose npx for this agent on this machine. Absent: never chosen. */
+  npxChosen?(agentType: AgentType): Promise<boolean>;
 }
 
 function workerEnv(): Record<string, string> {
@@ -96,6 +99,9 @@ export async function readInstallStatus(
     docsUrl: spec.docsUrl,
     ...(auth ? { auth } : {}),
     ...(spec.minVersion && isBelowMinVersion(version, spec.minVersion) ? { outdated: { minVersion: spec.minVersion } } : {}),
+    ...(spec.npxPackage
+      ? { npx: { available: deps.hasCommand("npx"), chosen: (await deps.npxChosen?.(agentType)) === true } }
+      : {}),
   };
 }
 
@@ -120,7 +126,11 @@ const routes: FastifyPluginAsync<AgentInstallRoutesOptions> = async (fastify, op
 
   // ---------------------------------------------------------------- worker
   function registerWorkerRoutes(): void {
-    const deps = { ...defaultDeps, ...opts.statusDeps };
+    const deps: InstallStatusDeps = {
+      ...defaultDeps,
+      npxChosen: (agentType) => isNpxChosen(fastify.storage, agentType),
+      ...opts.statusDeps,
+    };
     const cliFlows = agentCliFlowsOf(fastify);
     const manager = new AgentInstallManager({
       getSpec: getInstallSpec,
@@ -158,6 +168,22 @@ const routes: FastifyPluginAsync<AgentInstallRoutesOptions> = async (fastify, op
           });
         }
         return reply.code(201).send({ flowId: result.flowId });
+      },
+    );
+
+    // The card's "Run with npx instead" (and its undo). Stored here, on the
+    // machine: every launch path reads it locally.
+    fastify.put<{ Params: { agentType: string }; Body: { chosen?: unknown } }>(
+      "/api/agent-install/:agentType/npx",
+      async (req, reply) => {
+        const { agentType } = req.params;
+        if (!isAgentType(agentType)) return reply.code(400).send({ error: invalidAgentTypeMessage() });
+        if (!getInstallSpec(agentType).npxPackage) return reply.code(400).send({ error: "This agent has no npx fallback", code: "npx_unsupported" });
+        const chosen = req.body?.chosen;
+        if (typeof chosen !== "boolean") return reply.code(400).send({ error: "chosen must be a boolean" });
+        await setNpxChoice(fastify.storage, agentType, chosen);
+        audit({ side: "worker", agent: agentType, event: chosen ? "npx_chosen" : "npx_cleared" });
+        return reply.code(200).send({ ok: true });
       },
     );
 
@@ -273,6 +299,35 @@ const routes: FastifyPluginAsync<AgentInstallRoutesOptions> = async (fastify, op
       },
     );
 
+    fastify.put<{ Params: { serverId: string; agentType: string }; Body: { chosen?: unknown } }>(
+      "/api/remote-servers/:serverId/agent-install/:agentType/npx",
+      async (req, reply) => {
+        const userId = requireUserFacingUserId(req, reply);
+        if (userId === null) return;
+        const { serverId, agentType } = req.params;
+        if (!isAgentType(agentType)) return reply.code(400).send({ error: invalidAgentTypeMessage() });
+        if (!getInstallSpec(agentType).npxPackage) return reply.code(400).send({ error: "This agent has no npx fallback", code: "npx_unsupported" });
+        const chosen = req.body?.chosen;
+        if (typeof chosen !== "boolean") return reply.code(400).send({ error: "chosen must be a boolean" });
+        const server = await fastify.storage.remoteServers.getById(serverId, userId);
+        if (!server) return reply.code(404).send({ error: "Machine not found" });
+        if (!server.worker_capabilities?.includes(AGENT_INSTALL_NPX_CAPABILITY)) {
+          return reply.code(409).send({ error: "This machine's worker is too old for this. Update the worker.", code: "worker_unsupported" });
+        }
+        const result = await proxyToRemoteAuto(
+          serverId,
+          "PUT",
+          `/api/agent-install/${encodeURIComponent(agentType)}/npx`,
+          { chosen },
+          { reverseConnectManager: fastify.reverseConnectManager },
+        );
+        audit({ side: "hub", user: userId, server: serverId, agent: agentType, event: chosen ? "npx_chosen" : "npx_cleared", status: String(result.status) });
+        if (result.status === 0) return reply.code(503).send({ error: "The machine is offline.", code: "offline" });
+        if (!result.ok) return reply.code(502).send({ error: "Could not save the choice on the machine." });
+        return reply.code(200).send({ ok: true });
+      },
+    );
+
     fastify.delete<{ Params: { flowId: string } }>("/api/agent-install/flows/:flowId", async (req, reply) => {
       const userId = requireUserFacingUserId(req, reply);
       if (userId === null) return;
@@ -344,6 +399,9 @@ function publicStatus(raw: unknown, agentType: AgentType): AgentInstallStatus {
       }
     : undefined;
   const { minVersion } = getInstallSpec(agentType);
+  const npx = data.npx && typeof data.npx === "object"
+    ? { available: data.npx.available === true, chosen: data.npx.chosen === true }
+    : undefined;
   const outdated = installed && minVersion && isBelowMinVersion(binary?.version ?? null, minVersion) ? { minVersion } : undefined;
   return {
     installed,
@@ -352,6 +410,7 @@ function publicStatus(raw: unknown, agentType: AgentType): AgentInstallStatus {
     docsUrl: typeof data.docsUrl === "string" ? data.docsUrl : "",
     ...(auth ? { auth } : {}),
     ...(outdated ? { outdated } : {}),
+    ...(npx ? { npx } : {}),
   };
 }
 

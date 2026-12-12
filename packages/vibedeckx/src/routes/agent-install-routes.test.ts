@@ -6,7 +6,8 @@ import { tmpdir } from "os";
 import path from "path";
 import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
-import { AGENT_INSTALL_CAPABILITY, AGENT_INSTALL_RUN_CAPABILITY } from "../reverse-connect-capabilities.js";
+import { AGENT_INSTALL_CAPABILITY, AGENT_INSTALL_NPX_CAPABILITY, AGENT_INSTALL_RUN_CAPABILITY } from "../reverse-connect-capabilities.js";
+import { isNpxChosen } from "../agent-install/npx-choice.js";
 import agentInstallRoutes, { readInstallStatus, type InstallStatusDeps } from "./agent-install-routes.js";
 import agentAuthRoutes from "./agent-auth-routes.js";
 import type { PtyLike } from "../agent-auth/pty-flow-core.js";
@@ -82,10 +83,40 @@ describe("agent-install worker route", () => {
       const res = await app.inject({ method: "GET", url: "/api/agent-install/claude-code" });
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({ installed: false, methods: [{ id: "claude.native-sh", available: true }] });
+      // An agent with an npm fallback reports it; nothing chosen without storage.
+      expect(res.json().npx).toEqual({ available: true, chosen: false });
+      expect((await app.inject({ method: "GET", url: "/api/agent-install/fx" })).json()).not.toHaveProperty("npx");
       expect((await app.inject({ method: "GET", url: "/api/agent-install/nope" })).statusCode).toBe(400);
       // The browser-facing route is the hub's.
       expect((await app.inject({ method: "GET", url: "/api/remote-servers/x/agent-install/fx" })).statusCode).toBe(404);
     } finally { await app.close(); }
+  });
+});
+
+describe("agent-install worker npx choice", () => {
+  it("stores the choice on the machine and reports it in the status", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "vdx-agent-install-npx-"));
+    const storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
+    const app = Fastify({ logger: false });
+    app.decorate("isReverseConnectWorker", true);
+    app.decorate("storage", storage);
+    await app.register(agentInstallRoutes, { statusDeps: deps({ hasCommand: (n) => n !== "npx" }) });
+    await app.ready();
+    try {
+      const put = (agent: string, payload: object) => app.inject({ method: "PUT", url: `/api/agent-install/${agent}/npx`, payload });
+      expect((await put("codex", { chosen: true })).statusCode).toBe(200);
+      expect(await isNpxChosen(storage, "codex")).toBe(true);
+      expect((await app.inject({ method: "GET", url: "/api/agent-install/codex" })).json().npx).toEqual({ available: false, chosen: true });
+      expect((await put("codex", { chosen: false })).statusCode).toBe(200);
+      expect(await isNpxChosen(storage, "codex")).toBe(false);
+      expect((await put("fx", { chosen: true })).statusCode).toBe(400);
+      expect((await put("codex", { chosen: "yes" })).statusCode).toBe(400);
+      expect((await put("nope", { chosen: true })).statusCode).toBe(400);
+    } finally {
+      await app.close();
+      await storage.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -217,6 +248,31 @@ describe("agent-install hub route", () => {
     expect(sendHttpRequest).not.toHaveBeenCalled();
     // An unknown flow cannot be cancelled.
     expect((await app.inject({ method: "DELETE", url: "/api/agent-install/flows/nope" })).statusCode).toBe(404);
+  });
+
+  it("saves the npx choice on the owner's machine, gated on the worker's capability", async () => {
+    const npxCapable = (await storage.remoteServers.create({ name: "npx" }, "local")).id;
+    await storage.remoteServers.updateWorkerVersion(npxCapable, "0.3.63", [AGENT_INSTALL_CAPABILITY, AGENT_INSTALL_NPX_CAPABILITY]);
+    const put = (serverId: string, agent: string, payload: object) =>
+      app.inject({ method: "PUT", url: `/api/remote-servers/${serverId}/agent-install/${agent}/npx`, payload });
+    expect((await put(npxCapable, "fx", { chosen: true })).statusCode).toBe(400);
+    expect((await put(npxCapable, "codex", {})).statusCode).toBe(400);
+    expect((await put(theirs, "codex", { chosen: true })).statusCode).toBe(404);
+    const oldRes = await put(runnable, "codex", { chosen: true });
+    expect(oldRes.statusCode).toBe(409);
+    expect(oldRes.json().code).toBe("worker_unsupported");
+    expect(sendHttpRequest).not.toHaveBeenCalled();
+
+    sendHttpRequest.mockResolvedValue({ ok: true, status: 200, data: { ok: true } });
+    expect((await put(npxCapable, "codex", { chosen: true })).statusCode).toBe(200);
+    expect(sendHttpRequest.mock.calls[0]).toEqual(expect.arrayContaining([npxCapable, "PUT", "/api/agent-install/codex/npx", { chosen: true }]));
+    sendHttpRequest.mockResolvedValue({ ok: false, status: 0, data: null });
+    expect((await put(npxCapable, "codex", { chosen: true })).statusCode).toBe(503);
+  });
+
+  it("relays the npx field, contract fields only", async () => {
+    sendHttpRequest.mockResolvedValue({ ok: true, status: 200, data: { installed: false, methods: [], docsUrl: "d", npx: { available: true, chosen: "x", extra: 1 } } });
+    expect((await get(mine, "codex")).json().npx).toEqual({ available: true, chosen: false });
   });
 
   it("re-attaches to an install already running, and relays what the machine lacks", async () => {

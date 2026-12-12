@@ -22,6 +22,7 @@ vi.mock("next/dynamic", () => ({ default: () => () => <div data-testid="terminal
 const getAgentInstallStatus = vi.fn();
 const startAgentInstallFlow = vi.fn();
 const cancelAgentInstallFlow = vi.fn();
+const setAgentNpxChoice = vi.fn();
 vi.mock("@/lib/api", async (orig) => {
   const actual = await orig<typeof import("@/lib/api")>();
   return {
@@ -29,6 +30,7 @@ vi.mock("@/lib/api", async (orig) => {
     getAgentInstallStatus: (...a: unknown[]) => getAgentInstallStatus(...a),
     startAgentInstallFlow: (...a: unknown[]) => startAgentInstallFlow(...a),
     cancelAgentInstallFlow: (...a: unknown[]) => cancelAgentInstallFlow(...a),
+    setAgentNpxChoice: (...a: unknown[]) => setAgentNpxChoice(...a),
     getFreshToken: async () => "tok",
     getWebSocketUrl: (path: string) => `ws://hub${path}`,
   };
@@ -85,6 +87,7 @@ afterEach(() => {
   getAgentInstallStatus.mockReset();
   startAgentInstallFlow.mockReset();
   cancelAgentInstallFlow.mockReset();
+  setAgentNpxChoice.mockReset();
   FakeWebSocket.instances = [];
 });
 
@@ -194,6 +197,59 @@ describe("AgentInstallCard", () => {
     await flush();
     expect(container.textContent).toBe("fallback");
     expect(getAgentInstallStatus).not.toHaveBeenCalled();
+  });
+
+  it("offers npx instead of installing: saves the choice on the machine, then resends", async () => {
+    getAgentInstallStatus.mockResolvedValue(missing({ canRun: true, npx: { available: true, chosen: false } }));
+    setAgentNpxChoice.mockResolvedValue(undefined);
+    sendMessage.mockResolvedValue(true);
+    render();
+    await flush();
+    expect(button("Install")).toBeTruthy();
+    await act(async () => button("Use npx and resend")!.click());
+    await flush();
+    expect(setAgentNpxChoice).toHaveBeenCalledWith(SERVER, "codex", true);
+    expect(sendMessage).toHaveBeenCalledWith("fix the bug");
+    expect(container.querySelector('[data-testid="agent-install-npx"]')).toBeNull();
+  });
+
+  it("while the npx choice is saving, Resend and Install wait: the message is sent once", async () => {
+    getAgentInstallStatus.mockResolvedValue(missing({ canRun: true, npx: { available: true, chosen: false } }));
+    let save!: () => void;
+    setAgentNpxChoice.mockReturnValue(new Promise<void>((r) => { save = r; }));
+    sendMessage.mockResolvedValue(true);
+    render();
+    await flush();
+    await act(async () => button("Use npx and resend")!.click());
+    await flush();
+    expect(button("Resend")!.disabled).toBe(true);
+    expect(button("Install")!.disabled).toBe(true);
+    await act(async () => button("Resend")!.click());
+    await act(async () => save());
+    await flush();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("no npx offer when the machine lacks npx, or npx was already chosen", async () => {
+    getAgentInstallStatus.mockResolvedValue(missing({ npx: { available: false, chosen: false } }));
+    render();
+    await flush();
+    expect(container.querySelector('[data-testid="agent-install-npx"]')).toBeNull();
+    getAgentInstallStatus.mockResolvedValue(missing({ npx: { available: true, chosen: true } }));
+    await act(async () => button("Check again")!.click());
+    await flush();
+    expect(container.querySelector('[data-testid="agent-install-npx"]')).toBeNull();
+  });
+
+  it("a choice the machine refused says so and sends nothing", async () => {
+    getAgentInstallStatus.mockResolvedValue(missing({ npx: { available: true, chosen: false } }));
+    setAgentNpxChoice.mockRejectedValue(new Error("The machine is offline."));
+    render();
+    await flush();
+    await act(async () => button("Use npx and resend")!.click());
+    await flush();
+    expect(container.textContent).toContain("The machine is offline.");
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it("lists missing commands in words", () => {

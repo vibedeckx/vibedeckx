@@ -55,6 +55,14 @@ export interface AgentInstallSpec {
    * installed or kept at this version.
    */
   minVersion?: string;
+  /**
+   * npm package that runs the agent through `npx -y <package>` when there is
+   * no native binary. Native is preferred: where the spec has an install
+   * method for the platform, npx is used only after the user chose it on the
+   * install card (stored per machine and agent, on the worker). Where it has
+   * none (Windows today), npx is the only way and is used without asking.
+   */
+  npxPackage?: string;
 }
 
 /** Rides on a session's error entry when the agent CLI is not installed on the machine. */
@@ -85,6 +93,12 @@ export interface AgentInstallStatus {
   auth?: AuthStatus;
   /** Since P3, only when installed: the version found is below the agent's minimum. */
   outdated?: { minVersion: string };
+  /**
+   * Only for agents with an npm fallback (`npxPackage`). `available`: npx is
+   * on this machine. `chosen`: the user picked npx over installing, so
+   * sessions run through npx while there is no native binary.
+   */
+  npx?: { available: boolean; chosen: boolean };
 }
 
 export type InstallFlowResult = "succeeded" | "failed" | "cancelled" | "timeout";
@@ -115,6 +129,21 @@ export type InstallFlowEvent =
 export function isBelowMinVersion(version: string | null, minVersion: string | undefined): boolean {
   if (!version || !minVersion) return false;
   return (compareVersionStrings(version, minVersion) ?? 0) < 0;
+}
+
+/**
+ * Whether an agent with no native binary on the machine may run through npx.
+ * Native first: npx needs the user's choice wherever the card can offer an
+ * install instead; with no install method for the platform it is the only
+ * way, so it stays automatic there.
+ */
+export function npxFallbackAllowed(
+  spec: Pick<AgentInstallSpec, "methods" | "npxPackage">,
+  platform: NodeJS.Platform,
+  chosen: boolean,
+): boolean {
+  if (!spec.npxPackage) return false;
+  return chosen || !spec.methods.some((m) => m.platforms.includes(platform));
 }
 
 /** The methods a platform has, with what the machine lacks for each. */

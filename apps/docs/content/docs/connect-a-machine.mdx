@@ -15,7 +15,7 @@ The worker looks for an agent's command on its `PATH` and in `~/.local/bin`, whe
 
 ### Install from a session
 
-When an agent can't start because it isn't installed on the machine, the message ends with an install card instead of an error. (Claude Code and Codex fall back to running through `npx` when it is available, so with Node.js on the machine they may start without being installed, only more slowly.) The card shows the agent's official install command for that machine:
+When an agent can't start because it isn't installed on the machine, the message ends with an install card instead of an error. The card shows the agent's official install command for that machine:
 
 | Agent | macOS and Linux |
 | --- | --- |
@@ -32,6 +32,8 @@ Once the agent is installed, a [sign-in card](#sign-in-from-a-session) follows r
 If the agent is installed but older than the version Vibedeckx needs (fx before 0.0.17), the card says it's out of date and offers **Update**, which runs the same official installer again; each installer replaces the old version in place. Vibedeckx never updates an agent on its own and never pins a version.
 
 The card also appears when you try to [sign in](#sign-in-from-a-session) to an agent that isn't installed on the machine: the sign-in card turns into the install card, and the sign-in comes back once the agent is installed.
+
+For Claude Code and Codex, when the machine has `npx` (Node.js), the card also offers **Use npx and resend**: the agent then runs through `npx` without being installed. It's downloaded on first use, starts more slowly than an installed agent, and runs whatever version npm resolves. Vibedeckx remembers this choice for that agent on that machine, so later sessions there use `npx` without asking. Once you install the agent, the installed one is used instead. Sessions never fall back to `npx` on their own, except on Windows, where the card has no install command to offer. Scheduled and other one-shot runs still use `npx` when the agent isn't installed, since they have no card to ask on.
 
 You can also run the command yourself in a terminal on that machine, as the user running the worker, then click **Check again**. That's also what the card offers when the machine lacks something the installer needs (it names it, for example `curl`) and when the machine's worker is too old to install from the card. On Windows the card links to the agent's install guide instead of showing a command.
 

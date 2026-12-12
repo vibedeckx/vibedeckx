@@ -210,6 +210,10 @@ export const WORKER_CAPABILITIES: Record<string, WorkerCapability> = {
   "http:POST /api/agent-install/:param/flows": { since: "0.3.63", summary: "agent 安装:按 method id 在 PTY 中运行规格里写死的安装命令" },
   "http:DELETE /api/agent-install/flows/:param": { since: "0.3.63", summary: "agent 安装:取消安装 flow(杀进程树)" },
   "ws:/api/agent-install/flows/:param": { since: "0.3.63", summary: "agent 安装:安装输出+结果(首次订阅补发)" },
+  // Native first: the card's "Run with npx instead", stored on the worker.
+  // Gated on AGENT_INSTALL_NPX_CAPABILITY; a worker without it still falls
+  // back to npx on its own, so its card never needs to offer it.
+  "http:PUT /api/agent-install/:param/npx": { since: "0.3.63", summary: "agent 安装:用户选择不装原生、改用 npx 运行(存于 worker,按 agent)" },
 
   // --- Raw passthrough ---
   // Preview links (docs/preview-links-design.md) forward caller-supplied
@@ -240,6 +244,8 @@ export const AGENT_AUTH_CAPABILITY = "agent-auth:v1";
 export const AGENT_INSTALL_CAPABILITY = "agent-install:v1";
 /** The worker can run an install from the card (start/cancel/stream), not just report status. */
 export const AGENT_INSTALL_RUN_CAPABILITY = "http:POST /api/agent-install/:param/flows";
+/** The worker keeps the user's npx choice and no longer falls back to npx unasked. */
+export const AGENT_INSTALL_NPX_CAPABILITY = "http:PUT /api/agent-install/:param/npx";
 export const WORKER_FEATURE_CAPABILITIES: readonly string[] = [AGENT_AUTH_CAPABILITY, AGENT_INSTALL_CAPABILITY];
 
 export const WORKER_CAPABILITY_KEYS = [...Object.keys(WORKER_CAPABILITIES), ...WORKER_FEATURE_CAPABILITIES];
