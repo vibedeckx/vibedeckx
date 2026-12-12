@@ -242,11 +242,37 @@ describe("AgentInstallCard", () => {
 
     it("failed: the message, the installer's output and Try again", async () => {
       await installWith({ result: "failed", exitCode: 0, message: "The installer finished, but codex wasn't found afterwards." });
+      // Confirmed with the machine, not taken from the result alone.
+      expect(getAgentInstallStatus).toHaveBeenCalledTimes(2);
       expect(container.textContent).toContain("Install didn't complete");
       expect(container.textContent).toContain("but codex wasn't found afterwards");
       expect(container.querySelector('[data-testid="terminal"]')).toBeTruthy();
       expect(button("Try again")).toBeTruthy();
       expect(container.querySelector('[data-testid="agent-install-command"]')!.textContent).toBe(COMMAND);
+    });
+
+    it("a result that expired while disconnected: the machine is asked, and an install that finished shows as installed", async () => {
+      vi.stubGlobal("WebSocket", FakeWebSocket);
+      getAgentInstallStatus.mockResolvedValue(runnable());
+      startAgentInstallFlow.mockResolvedValue({ flowId: "f-1" });
+      render();
+      await flush();
+      await act(async () => button("Install")!.click());
+      await flush();
+      await act(async () => FakeWebSocket.instances[0].emit({ type: "output", data: "Downloading…" }));
+      await act(async () => FakeWebSocket.instances[0].close());
+      expect(container.textContent).toContain("Connection to the machine was lost.");
+      // Installed meanwhile; the flow's result is gone by the time the card reconnects.
+      getAgentInstallStatus.mockResolvedValue({ ...present, canRun: true, auth: { state: "ok" } });
+      await act(async () => button("Reconnect")!.click());
+      await flush();
+      await act(async () => FakeWebSocket.instances[1].emit({ type: "done", result: "failed", message: "This install has ended or expired." }));
+      await flush();
+      expect(getAgentInstallStatus).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain('Codex 0.177.3 is installed on "box"');
+      expect(button("Try again")).toBeUndefined();
+      expect(button("Resend")).toBeTruthy();
+      expect(startAgentInstallFlow).toHaveBeenCalledTimes(1);
     });
 
     it("cancel asks the machine; an install already running is re-attached", async () => {

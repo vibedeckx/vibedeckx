@@ -11,6 +11,9 @@ import agentInstallRoutes, { readInstallStatus, type InstallStatusDeps } from ".
 import agentAuthRoutes from "./agent-auth-routes.js";
 import type { PtyLike } from "../agent-auth/pty-flow-core.js";
 
+// Cancel and shutdown must never signal a real process group (FakePty's pid is made up).
+vi.mock("../utils/process-tree.js", () => ({ killProcessTree: vi.fn(() => false), treeSpawnOptions: () => ({}) }));
+
 const deps = (over: Partial<InstallStatusDeps> = {}): InstallStatusDeps => ({
   findAgentBinary: () => null,
   hasCommand: () => true,

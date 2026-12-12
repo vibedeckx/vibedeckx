@@ -127,15 +127,17 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
       else if (event.type === "done") {
         finished = true;
         setRun({ kind: "done", result: event.result, message: event.message });
+        if (event.result !== "succeeded") {
+          // Not proof the CLI is missing: a result that expired while the
+          // connection was down reads as failed too. Ask the machine before
+          // offering to run the installer again.
+          void load(false);
+          return;
+        }
         // The machine's own reading after the installer exited.
         setCheck((c) => {
           const base = c.kind === "ready" ? c.status : { installed: false, methods: [], docsUrl: "" };
-          const status: AgentInstallStatus = {
-            ...base,
-            installed: event.result === "succeeded",
-            binary: event.binary,
-            auth: event.result === "succeeded" ? event.auth : undefined,
-          };
+          const status: AgentInstallStatus = { ...base, installed: true, binary: event.binary, auth: event.auth };
           return { kind: "ready", status, rechecked: false };
         });
       }
@@ -144,7 +146,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
       if (wsRef.current === ws) wsRef.current = null;
       if (!finished) setRun((p) => (p.kind === "running" && p.flowId === flowId ? { ...p, connection: "lost" } : p));
     };
-  }, [feed]);
+  }, [feed, load]);
 
   const status = check.kind === "ready" ? check.status : null;
   // The first method the machine can run, else the first one (shown with what is missing).
