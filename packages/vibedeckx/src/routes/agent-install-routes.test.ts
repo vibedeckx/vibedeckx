@@ -55,6 +55,14 @@ describe("readInstallStatus", () => {
     expect(await readInstallStatus("fx", broken, { withAuth: true })).toMatchObject({ installed: true, auth: { state: "unknown", detail: "boom" } });
   });
 
+  it("below the agent's minimum version: installed, and out of date", async () => {
+    const at = (v: string) => deps({ findAgentBinary: () => "/h/.local/bin/fx", runVersion: async () => ({ stdout: `${v}\n`, stderr: "", exitCode: 0 }) });
+    expect(await readInstallStatus("fx", at("0.0.16"))).toMatchObject({ installed: true, outdated: { minVersion: "0.0.17" } });
+    expect(await readInstallStatus("fx", at("0.0.17"))).not.toHaveProperty("outdated");
+    // No minimum declared: never out of date.
+    expect(await readInstallStatus("codex", deps({ findAgentBinary: () => "/c", runVersion: async () => ({ stdout: "codex-cli 0.0.1", stderr: "", exitCode: 0 }) }))).not.toHaveProperty("outdated");
+  });
+
   it("a CLI that is there but does not report a version is not installed", async () => {
     const status = await readInstallStatus("claude-code", deps({ findAgentBinary: () => "C:\\a\\claude.exe\r\nC:\\b\\claude.cmd", platform: "win32" }));
     expect(status).toMatchObject({ installed: false, binary: { path: "C:\\a\\claude.exe", version: null }, methods: [] });
@@ -146,6 +154,19 @@ describe("agent-install hub route", () => {
       canRun: false,
     });
     expect(sendHttpRequest.mock.calls[0]).toEqual(expect.arrayContaining([mine, "GET", "/api/agent-install/fx"]));
+  });
+
+  it("decides out of date itself, from the reported version and this hub's minimum", async () => {
+    const reply = (version: string, extra: object = {}) => sendHttpRequest.mockResolvedValueOnce({
+      ok: true, status: 200,
+      data: { installed: true, binary: { path: "/h/fx", version }, methods: [], docsUrl: "", ...extra },
+    });
+    // An older worker knows no minimum: the hub's applies.
+    reply("0.0.16");
+    expect((await get(mine)).json()).toMatchObject({ installed: true, outdated: { minVersion: "0.0.17" } });
+    // A worker's own (possibly stale) verdict is not relayed.
+    reply("0.0.20", { outdated: { minVersion: "9.9.9" } });
+    expect((await get(mine)).json()).not.toHaveProperty("outdated");
   });
 
   it("another user's machine is not found, and nothing is sent", async () => {

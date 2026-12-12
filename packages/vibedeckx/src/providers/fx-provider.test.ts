@@ -36,7 +36,7 @@ describe("FxProvider lifecycle", () => {
     p.formatUserInput("queued", "a");
     p.parseStdoutLine(response(1, { protocolVersion: 1 }), "a");
     const events = p.parseStdoutLine(response(2, { sessionId: "native", ...(mode ? { modes: { currentModeId: mode } } : {}) }), "a");
-    expect(events).toEqual([expect.objectContaining({ type: "result", subtype: "error", error: expect.stringContaining("full-access permission mode") })]);
+    expect(events).toEqual([expect.objectContaining({ type: "result", subtype: "error", error: expect.stringContaining("full-access permission mode"), install: { agentType: "fx" } })]);
     expect(writes(events)).toEqual([]);
   });
   it("serializes multiple turns, preserves result usage, and never treats occupancy as usage", () => {

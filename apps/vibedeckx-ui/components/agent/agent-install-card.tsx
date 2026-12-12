@@ -84,6 +84,9 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
   const [copied, setCopied] = useState(false);
   const [retry, setRetry] = useState<"idle" | "sending" | "sent">("idle");
   const [run, setRun] = useState<RunPhase>({ kind: "idle" });
+  /** The last run started from this card was an update of an out-of-date CLI. */
+  const [updating, setUpdating] = useState(false);
+  const updatingRef = useRef(false);
   // Bumped when a (re)connection starts replaying: remounts the terminal so
   // the replay is not written on top of what it already shows.
   const [terminalKey, setTerminalKey] = useState(0);
@@ -91,13 +94,14 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
   const wsRef = useRef<WebSocket | null>(null);
   const sizeRef = useRef<{ cols: number; rows: number } | null>(null);
 
-  const load = useCallback(async (rechecked: boolean) => {
+  // `quiet`: keep what is shown while asking, and keep it if asking fails.
+  const load = useCallback(async (rechecked: boolean, quiet = false) => {
     if (!serverId) return;
-    setCheck({ kind: "loading" });
+    if (!quiet) setCheck({ kind: "loading" });
     try {
       setCheck({ kind: "ready", status: await getAgentInstallStatus(serverId, install.agentType), rechecked });
     } catch (err) {
-      setCheck({ kind: "error", message: err instanceof Error ? err.message : "Could not check the machine." });
+      if (!quiet) setCheck({ kind: "error", message: err instanceof Error ? err.message : "Could not check the machine." });
     }
   }, [serverId, install.agentType]);
 
@@ -137,9 +141,13 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
         // The machine's own reading after the installer exited.
         setCheck((c) => {
           const base = c.kind === "ready" ? c.status : { installed: false, methods: [], docsUrl: "" };
-          const status: AgentInstallStatus = { ...base, installed: true, binary: event.binary, auth: event.auth };
+          const status: AgentInstallStatus = { ...base, installed: true, binary: event.binary, auth: event.auth, outdated: undefined };
           return { kind: "ready", status, rechecked: false };
         });
+        // After an update: "out of date" is the hub's call (from its own
+        // minimum; an older worker reports success without one), so ask once
+        // more rather than assume the update cleared it.
+        if (updatingRef.current) void load(false, true);
       }
     };
     ws.onclose = () => {
@@ -156,6 +164,8 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
   const start = useCallback(async () => {
     if (!serverId || !method) return;
     setRun({ kind: "starting" });
+    updatingRef.current = status?.outdated !== undefined;
+    setUpdating(updatingRef.current);
     feed.reset();
     try {
       const { flowId } = await startAgentInstallFlow(serverId, install.agentType, method.id);
@@ -171,7 +181,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
       // The machine may have changed (a tool removed, installed elsewhere).
       if (err instanceof AgentInstallStartError && err.code === "method_unavailable") void load(false);
     }
-  }, [serverId, method, install.agentType, connect, feed, load]);
+  }, [serverId, method, status?.outdated, install.agentType, connect, feed, load]);
 
   const cancel = useCallback(async () => {
     if (run.kind !== "running") return;
@@ -203,14 +213,18 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
   if (!serverId) return <>{fallback}</>;
 
   const installed = status?.installed === true;
+  /** Installed, but too old: offered an update, which is the same installer run again. */
+  const outdated = installed ? status?.outdated ?? null : null;
+  /** Installed and new enough: nothing left to do here. */
+  const current = installed && !outdated;
   const where = `"${machineName}"`;
   const version = status?.binary?.version;
   // Found but it did not report a version: a broken install, not an install.
   const broken = status && !installed && status.binary ? status.binary.path : null;
   const running = run.kind === "starting" || run.kind === "running";
-  const failed = run.kind === "done" && run.result !== "succeeded" && !installed;
+  const failed = run.kind === "done" && run.result !== "succeeded" && !current;
   const justInstalled = run.kind === "done" && run.result === "succeeded";
-  const signInNext = installed && needsSignIn(status?.auth);
+  const signInNext = current && needsSignIn(status?.auth);
   // A failed install shows what the installer printed (its tail is the reason).
   const showTerminal = run.kind === "running" || (failed && run.result === "failed" && feed.snapshot().length > 0);
 
@@ -222,19 +236,24 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
     } catch { /* permission denied: the command is selectable */ }
   };
 
+  const outdatedAtStart = updating && run.kind !== "idle";
   const named = `${agentName}${version ? ` ${version}` : ""}`;
-  const title = installed
-    ? (justInstalled ? `Installed ${named} on ${where}` : `${named} is installed on ${where}`)
-    : running ? `Installing ${agentName} on ${where}`
-    : failed ? "Install didn't complete"
+  const title = current
+    ? (justInstalled ? `${outdatedAtStart ? "Updated" : "Installed"} ${named} on ${where}` : `${named} is installed on ${where}`)
+    : running ? `${outdatedAtStart ? "Updating" : "Installing"} ${agentName} on ${where}`
+    : failed ? (outdatedAtStart ? "Update didn't complete" : "Install didn't complete")
+    : outdated ? `${named} on ${where} is out of date`
     : broken ? `${agentName} on ${where} didn't run`
     : `${agentName} isn't installed on ${where}`;
-  const subtitle = installed
+  const subtitle = current
     ? (signInNext ? `Sign in to ${agentName} on ${where} next.` : "Resend your message to continue.")
     : running ? (run.kind === "starting" ? "Starting the installer…" : "This usually takes a minute. The output shows below.")
     : failed ? (run.kind === "done" ? run.message : undefined) ?? "The installer ended without installing it."
     : check.kind === "loading" ? `Checking ${where}…`
     : check.kind === "error" ? check.message
+    : outdated ? (canRun
+      ? `Vibedeckx needs ${outdated.minVersion} or newer. Update it from here, or run the command in a terminal there.`
+      : `Vibedeckx needs ${outdated.minVersion} or newer. Run this in a terminal on ${where} as the user running the worker, then check again.`)
     : broken ? `Found ${broken}, but it didn't report a version. Reinstall it on ${where}, then check again.`
     : canRun ? `Install it on ${where} from here, or run the command in a terminal there.`
     : method ? `Run this in a terminal on ${where} as the user running the worker, then check again.`
@@ -253,12 +272,12 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
         <span
           className={cn(
             "grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] border",
-            installed
+            current
               ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
               : "border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400",
           )}
         >
-          {installed ? <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
+          {current ? <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
             : running ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
             : failed ? <TriangleAlert className="h-3.5 w-3.5" />
             : <Download className="h-3.5 w-3.5" />}
@@ -270,7 +289,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
       </div>
 
       <div className="space-y-2 px-3 py-2.5 text-[12px]">
-        {!installed && method && (
+        {!current && method && (
           <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2">
             <code className="min-w-0 flex-1 select-all break-all font-mono text-[11.5px] text-foreground" data-testid="agent-install-command">
               {method.display}
@@ -282,7 +301,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
           </div>
         )}
 
-        {!installed && !running && method && !method.available && (
+        {!current && !running && method && !method.available && (
           <p className="text-amber-600 dark:text-amber-400 break-words">
             This needs {listMissing(method.missing)}, which {method.missing.length > 1 ? "aren't" : "isn't"} on {where}.
           </p>
@@ -299,7 +318,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
         )}
 
         <div className="flex flex-wrap items-center gap-2">
-          {installed ? (!signInNext && resendButton(true)) : running ? (
+          {current ? (!signInNext && resendButton(true)) : running ? (
             run.kind === "running" && run.connection === "lost" ? (
               <>
                 <span className="text-amber-600 dark:text-amber-400">Connection to the machine was lost.</span>
@@ -313,7 +332,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
               {canRun && (
                 <Button size="sm" className="h-7" onClick={start} disabled={check.kind === "loading"}>
                   <Download className="mr-1.5 h-3.5 w-3.5" />
-                  {failed ? "Try again" : "Install"}
+                  {failed ? "Try again" : outdated ? "Update" : "Install"}
                 </Button>
               )}
               <Button
@@ -331,7 +350,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
               {resendButton(false)}
             </>
           )}
-          {status?.docsUrl && !installed && (
+          {status?.docsUrl && !current && (
             <a
               href={status.docsUrl}
               target="_blank"
@@ -345,7 +364,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
 
         {run.kind === "idle" && run.error && <p className="text-destructive break-words">{run.error}</p>}
 
-        {installed && !signInNext && status?.auth === undefined && (
+        {current && !signInNext && status?.auth === undefined && (
           <p className="text-muted-foreground break-words">
             If {agentName} isn&apos;t signed in on {where} yet, a sign-in card follows.
           </p>
@@ -369,7 +388,13 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
       <div className="space-y-2">
         {installCard}
         {/* Same message, same machine: its Resend is the one that continues the turn. */}
-        <AgentLoginCard auth={{ agentType: install.agentType }} messageIndex={messageIndex} fallback={null} />
+        <AgentLoginCard
+          auth={{ agentType: install.agentType }}
+          messageIndex={messageIndex}
+          fallback={null}
+          // Gone again (uninstalled meanwhile): this card asks the machine and shows it.
+          onCliMissing={() => { setRun({ kind: "idle" }); void load(false); }}
+        />
       </div>
     ) : installCard,
   );

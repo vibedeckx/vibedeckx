@@ -27,7 +27,7 @@ import { isAgentType, invalidAgentTypeMessage, type AgentType } from "../agent-t
 import { pipeSpawner, runStatusCommand } from "../agent-auth/flow-manager.js";
 import { agentCliFlowsOf } from "../agent-auth/agent-cli-flows.js";
 import { AgentInstallManager, type InstallManagerDeps } from "../agent-install/install-manager.js";
-import { describeInstallMethods, type AgentInstallStatus, type InstallFlowEvent } from "../protocol/agent-install.js";
+import { describeInstallMethods, isBelowMinVersion, type AgentInstallStatus, type InstallFlowEvent } from "../protocol/agent-install.js";
 import { detectAgentBinary, getInstallSpec } from "../protocol/install-specs.js";
 import { getAuthSpec } from "../protocol/auth-specs.js";
 import { detectBinary } from "../protocol/shared/binary.js";
@@ -95,6 +95,7 @@ export async function readInstallStatus(
     methods: describeInstallMethods(spec, deps.platform, deps.hasCommand),
     docsUrl: spec.docsUrl,
     ...(auth ? { auth } : {}),
+    ...(spec.minVersion && isBelowMinVersion(version, spec.minVersion) ? { outdated: { minVersion: spec.minVersion } } : {}),
   };
 }
 
@@ -219,7 +220,7 @@ const routes: FastifyPluginAsync<AgentInstallRoutesOptions> = async (fastify, op
         if (result.status === 0) return reply.code(503).send({ error: "The machine is offline.", code: "offline" });
         if (!result.ok) return reply.code(502).send({ error: "Could not read the install status from the machine." });
         return reply.code(200).send({
-          ...publicStatus(result.data),
+          ...publicStatus(result.data, agentType),
           // A worker that cannot run installs: the card stays manual.
           canRun: server.worker_capabilities.includes(AGENT_INSTALL_RUN_CAPABILITY),
         });
@@ -319,8 +320,12 @@ const routes: FastifyPluginAsync<AgentInstallRoutesOptions> = async (fastify, op
 
 const AUTH_STATES: ReadonlySet<string> = new Set(["ok", "missing", "expired", "unknown"]);
 
-/** Only the contract's fields, whatever the worker sent. */
-function publicStatus(raw: unknown): AgentInstallStatus {
+/**
+ * Only the contract's fields, whatever the worker sent. `outdated` is decided
+ * here from the reported version and this hub's minimum, so a raised minimum
+ * reaches every worker without a worker release.
+ */
+function publicStatus(raw: unknown, agentType: AgentType): AgentInstallStatus {
   const data = (raw ?? {}) as Partial<AgentInstallStatus>;
   const binary = data.binary && typeof data.binary.path === "string"
     ? { path: data.binary.path, version: typeof data.binary.version === "string" ? data.binary.version : null }
@@ -338,12 +343,15 @@ function publicStatus(raw: unknown): AgentInstallStatus {
         ...(typeof data.auth.detail === "string" ? { detail: data.auth.detail } : {}),
       }
     : undefined;
+  const { minVersion } = getInstallSpec(agentType);
+  const outdated = installed && minVersion && isBelowMinVersion(binary?.version ?? null, minVersion) ? { minVersion } : undefined;
   return {
     installed,
     ...(binary ? { binary } : {}),
     methods,
     docsUrl: typeof data.docsUrl === "string" ? data.docsUrl : "",
     ...(auth ? { auth } : {}),
+    ...(outdated ? { outdated } : {}),
   };
 }
 

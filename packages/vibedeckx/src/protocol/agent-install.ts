@@ -9,6 +9,7 @@
  */
 import type { AgentType } from "../agent-types.js";
 import type { AuthStatus, CliOutput } from "./agent-auth.js";
+import { compareVersionStrings } from "../update-check.js";
 
 export interface InstallContext {
   platform: NodeJS.Platform;
@@ -47,6 +48,13 @@ export interface AgentInstallSpec {
   methods: InstallMethod[];
   /** The agent's official install page. */
   docsUrl: string;
+  /**
+   * Oldest version vibedeckx works with. Below it the CLI counts as installed
+   * but out of date, and the card offers to re-run the installer (all three
+   * official installers upgrade in place). Not a pin: nothing is ever
+   * installed or kept at this version.
+   */
+  minVersion?: string;
 }
 
 /** Rides on a session's error entry when the agent CLI is not installed on the machine. */
@@ -75,6 +83,8 @@ export interface AgentInstallStatus {
   docsUrl: string;
   /** Since P2, only when installed: the agent's login status on the machine. */
   auth?: AuthStatus;
+  /** Since P3, only when installed: the version found is below the agent's minimum. */
+  outdated?: { minVersion: string };
 }
 
 export type InstallFlowResult = "succeeded" | "failed" | "cancelled" | "timeout";
@@ -97,6 +107,15 @@ export type InstallFlowEvent =
       exitCode?: number | null;
       message?: string;
     };
+
+/**
+ * True only when both versions parse and `version` is below `minVersion`: a
+ * version the check can't read is never reported as out of date.
+ */
+export function isBelowMinVersion(version: string | null, minVersion: string | undefined): boolean {
+  if (!version || !minVersion) return false;
+  return (compareVersionStrings(version, minVersion) ?? 0) < 0;
+}
 
 /** The methods a platform has, with what the machine lacks for each. */
 export function describeInstallMethods(

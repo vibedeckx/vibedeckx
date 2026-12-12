@@ -10,6 +10,7 @@ import type { AgentType, ContentPart } from "./agent-types.js";
 import type { CrossRemoteMcpConfig } from "./cross-remote-mcp-config.js";
 import type { SessionToolsMcpConfig } from "./session-tools-mcp.js";
 import type { AgentAuthHint } from "./protocol/agent-auth.js";
+import type { AgentInstallHint } from "./protocol/agent-install.js";
 export type { AgentType };
 
 // ============ SpawnConfig (task 1.3) ============
@@ -40,7 +41,9 @@ export type ParsedAgentEvent =
   // (protocol/<agent>/auth.ts classifyError). Carried onto the error entry so
   // the UI can offer an in-window login.
   | { type: "error"; message: string; auth?: AgentAuthHint }
-  | { type: "result"; subtype: "success" | "error"; restartRequired?: true; error?: string; auth?: AgentAuthHint; duration_ms?: number; cost_usd?: number; input_tokens?: number; output_tokens?: number }
+  // `install` on a result: the CLI on the machine is too old for what was asked
+  // (the UI shows the install card, which offers the update).
+  | { type: "result"; subtype: "success" | "error"; restartRequired?: true; error?: string; auth?: AgentAuthHint; install?: AgentInstallHint; duration_ms?: number; cost_usd?: number; input_tokens?: number; output_tokens?: number }
   // Background-task lifecycle (Claude Code `system/task_started` and
   // `system/task_notification` stream events). The session manager keeps a
   // per-session ledger of these so a `result` arriving while background tasks

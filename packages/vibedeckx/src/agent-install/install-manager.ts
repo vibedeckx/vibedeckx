@@ -148,10 +148,14 @@ export class AgentInstallManager {
     } catch { /* reported as not found */ }
     let result: InstallFlowResult;
     let message: string | undefined;
-    if (status?.installed) {
+    if (status?.installed && !status.outdated) {
       // The status is the only truth: even a cancelled installer may have
       // finished first.
       result = "succeeded";
+    } else if (status?.installed && status.outdated && !flow.endReason) {
+      // An update that ran to the end and left the old version in place.
+      result = "failed";
+      message = `The installer finished, but ${status.binary?.path ?? spec.binaryName} is still ${status.binary?.version ?? "an older version"}; ${status.outdated.minVersion} or newer is needed.`;
     } else if (flow.endReason) {
       result = flow.endReason;
       message = flow.endReason === "timeout"

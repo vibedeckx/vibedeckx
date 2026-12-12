@@ -2540,6 +2540,9 @@ export class AgentSessionManager {
             type: "error",
             timestamp,
             ...this.errorEntryText(event.error, event.auth),
+            // The CLI's own words stay the message (no shared wording for
+            // "too old"); the card repeats them under Details.
+            ...(event.install && !event.auth ? { install: event.install, detail: event.error } : {}),
           }, true);
           if (event.auth) session.needsAuthRecovery = true;
         }

@@ -1514,6 +1514,8 @@ export interface AgentInstallStatus {
   auth?: AgentAuthStatus;
   /** The machine's worker can run the install from the card; otherwise the card is manual only. */
   canRun?: boolean;
+  /** Installed, but below the version vibedeckx needs: the card offers an update (same installer). */
+  outdated?: { minVersion: string };
 }
 
 export type AgentInstallFlowEvent =

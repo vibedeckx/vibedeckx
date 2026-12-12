@@ -44,6 +44,12 @@ vi.mock("@/lib/api", async (orig) => {
   };
 });
 
+// The install card has its own tests; here only that it is what a missing CLI shows.
+vi.mock("./agent-install-card", () => ({
+  AgentInstallCard: ({ install, detail }: { install: { agentType: string }; detail?: string }) =>
+    <div data-testid="install-card">install {install.agentType} {detail}</div>,
+}));
+
 import { AgentLoginCard, flowView } from "./agent-login-card";
 import { formatRemaining } from "./agent-login-open-url";
 import { AgentAuthStartError, cancelAgentAuthFlow, getAgentAuthMethods } from "@/lib/api";
@@ -111,6 +117,28 @@ describe("AgentLoginCard", () => {
     const ws = await signInAndSucceed();
     expect(ws.url).toBe("ws://test/api/agent-auth/flows/flow-running/stream");
     expect(container.textContent).toContain('Codex is signed in on "box"');
+  });
+
+  it("no CLI on the machine: becomes the install card", async () => {
+    startAgentAuthFlow.mockRejectedValueOnce(new AgentAuthStartError("The codex CLI is not installed on this machine.", "cli_missing"));
+    act(() => root.render(<AgentLoginCard auth={{ agentType: "codex" }} detail="Not logged in" messageIndex={1} fallback={<p>fallback</p>} />));
+    await flush();
+    await act(async () => button("Sign in")!.click());
+    await flush();
+    expect(container.querySelector('[data-testid="install-card"]')!.textContent).toBe("install codex Not logged in");
+    expect(container.querySelector('[data-testid="agent-login-card"]')).toBeNull();
+    expect(container.textContent).not.toContain("not installed on this machine");
+  });
+
+  it("no CLI, inside an install card: hands it back instead of nesting another", async () => {
+    const onCliMissing = vi.fn();
+    startAgentAuthFlow.mockRejectedValueOnce(new AgentAuthStartError("missing", "cli_missing"));
+    act(() => root.render(<AgentLoginCard auth={{ agentType: "codex" }} messageIndex={1} fallback={null} onCliMissing={onCliMissing} />));
+    await flush();
+    await act(async () => button("Sign in")!.click());
+    await flush();
+    expect(onCliMissing).toHaveBeenCalledOnce();
+    expect(container.querySelector('[data-testid="install-card"]')).toBeNull();
   });
 
   it("keeps Retry available when the send fails, and resends the failed turn's message", async () => {

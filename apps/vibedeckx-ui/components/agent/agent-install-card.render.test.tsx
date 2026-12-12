@@ -251,6 +251,41 @@ describe("AgentInstallCard", () => {
       expect(container.querySelector('[data-testid="agent-install-command"]')!.textContent).toBe(COMMAND);
     });
 
+    it("out of date: offers Update (same installer), then re-checks with the machine", async () => {
+      vi.stubGlobal("WebSocket", FakeWebSocket);
+      const old = { ...present, canRun: true, binary: { path: "/root/.local/bin/codex", version: "0.1.0" }, outdated: { minVersion: "0.2.0" } };
+      getAgentInstallStatus.mockResolvedValue(old);
+      startAgentInstallFlow.mockResolvedValue({ flowId: "f-up" });
+      render();
+      await flush();
+      expect(container.textContent).toContain('Codex 0.1.0 on "box" is out of date');
+      expect(container.textContent).toContain("needs 0.2.0 or newer");
+      expect(container.querySelector('[data-testid="agent-install-command"]')!.textContent).toBe(COMMAND);
+      expect(button("Resend")).toBeTruthy();
+      await act(async () => button("Update")!.click());
+      await flush();
+      expect(startAgentInstallFlow).toHaveBeenCalledWith(SERVER, "codex", "codex.standalone-sh");
+      const ws = FakeWebSocket.instances[0];
+      await act(async () => ws.emit({ type: "output", data: "x" }));
+      expect(container.textContent).toContain('Updating Codex on "box"');
+      getAgentInstallStatus.mockResolvedValue({ ...present, auth: { state: "ok" } });
+      await act(async () => ws.emit({ type: "done", result: "succeeded", binary: { path: "/root/.local/bin/codex", version: "0.3.0" }, auth: { state: "ok" }, exitCode: 0 }));
+      await flush();
+      expect(getAgentInstallStatus).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain('Updated Codex 0.177.3 on "box"');
+      expect(container.querySelector('[data-testid="agent-install-command"]')).toBeNull();
+      expect(button("Resend")).toBeTruthy();
+    });
+
+    it("out of date on a worker that can't run installs: the command to run there", async () => {
+      getAgentInstallStatus.mockResolvedValue({ ...present, outdated: { minVersion: "999.0.0" } });
+      render();
+      await flush();
+      expect(container.textContent).toContain("Run this in a terminal on");
+      expect(button("Update")).toBeUndefined();
+      expect(button("Check again")).toBeTruthy();
+    });
+
     it("a result that expired while disconnected: the machine is asked, and an install that finished shows as installed", async () => {
       vi.stubGlobal("WebSocket", FakeWebSocket);
       getAgentInstallStatus.mockResolvedValue(runnable());

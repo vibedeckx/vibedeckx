@@ -111,6 +111,29 @@ describe("AgentInstallManager", () => {
     });
   });
 
+  it("an update succeeds only once the version is no longer below the minimum", async () => {
+    const outdated: AgentInstallStatus = { installed: true, binary: { path: "/h/.local/bin/fx", version: "0.0.16" }, methods: [], docsUrl: "d", outdated: { minVersion: "0.0.17" } };
+    const { manager, ptys, readStatus } = setup(outdated);
+    const id = startOk(manager, "fx", "fx.setup-sh");
+    const events: InstallFlowEvent[] = [];
+    manager.subscribe(id, (e) => events.push(e));
+    ptys[0].exit(0);
+    await settle(); await settle();
+    expect(events.at(-1)).toMatchObject({
+      result: "failed",
+      binary: outdated.binary,
+      message: "The installer finished, but /h/.local/bin/fx is still 0.0.16; 0.0.17 or newer is needed.",
+    });
+
+    readStatus.mockResolvedValue({ ...outdated, binary: { path: "/h/.local/bin/fx", version: "0.0.20" }, outdated: undefined });
+    const id2 = startOk(manager, "fx", "fx.setup-sh");
+    const events2: InstallFlowEvent[] = [];
+    manager.subscribe(id2, (e) => events2.push(e));
+    ptys[1].exit(0);
+    await settle(); await settle();
+    expect(events2.at(-1)).toMatchObject({ result: "succeeded", binary: { version: "0.0.20" } });
+  });
+
   it("refuses unknown methods, methods for another agent or platform, and missing tools", () => {
     const { manager, ptys } = setup(INSTALLED, { hasCommand: (n) => n !== "curl" });
     expect(manager.start("codex", "nope")).toMatchObject({ ok: false, status: 400, code: "unknown_method" });

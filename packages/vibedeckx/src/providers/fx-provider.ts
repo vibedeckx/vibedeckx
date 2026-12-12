@@ -8,6 +8,7 @@ import { buildFxModelsSpawnConfig, buildFxSpawnConfig, parseFxModelsResult } fro
 import { formatFxRequestFailure, isFxLoginFailure } from "../protocol/fx/diagnostics.js";
 import { fxAuthSpec } from "../protocol/fx/auth.js";
 import type { AgentAuthHint } from "../protocol/agent-auth.js";
+import type { AgentInstallHint } from "../protocol/agent-install.js";
 import { buildInitialize, buildSessionNew, buildPrompt, buildCancel, buildPermissionDenied, withFxPlanModeInstructions, buildUnsupportedRequest, parseFxLine, toolOutput, unwrapFxMcpOutput, type FxSessionOptions } from "../protocol/fx/codec.js";
 import { FX_BINARY_NAME, FX_METHODS, FxInitializeResultSchema, FxNewResultSchema, FxPromptResultSchema } from "../protocol/fx/schema.js";
 import { getLogger } from "../logger.js";
@@ -109,12 +110,12 @@ export class FxProvider implements AgentProvider {
     if (!state.nativeId || state.promptId === null) return null;
     return buildCancel(state.nativeId);
   }
-  private fail(state: FxSessionState, message: string, auth?: AgentAuthHint): ParsedAgentEvent[] {
+  private fail(state: FxSessionState, message: string, auth?: AgentAuthHint, install?: AgentInstallHint): ParsedAgentEvent[] {
     const cancel = state.nativeId && state.promptId !== null ? buildCancel(state.nativeId) : "";
     state.phase = "failed";
     state.failure = message;
     state.pending.clear(); state.queue = []; state.promptId = null;
-    return [...(cancel ? [{ type: "stdin_write" as const, content: cancel }] : []), { type: "result", subtype: "error", error: message, restartRequired: true, ...(auth ? { auth } : {}) }];
+    return [...(cancel ? [{ type: "stdin_write" as const, content: cancel }] : []), { type: "result", subtype: "error", error: message, restartRequired: true, ...(auth ? { auth } : {}), ...(install ? { install } : {}) }];
   }
   private finishPrompt(state: FxSessionState, events: ParsedAgentEvent[]): ParsedAgentEvent[] {
     const content = this.flush(state);
@@ -171,7 +172,7 @@ export class FxProvider implements AgentProvider {
         const result = FxNewResultSchema.safeParse(incoming.result);
         if (!result.success) return this.fail(state, "fx returned an invalid session/new response.");
         if (result.data.modes?.currentModeId !== "full-access") {
-          return this.fail(state, "fx requires full-access permission mode for edit sessions. Upgrade to fx 0.0.17 or newer, or select full-access in fx before retrying. No global permission settings were changed.");
+          return this.fail(state, "fx requires full-access permission mode for edit sessions. Upgrade to fx 0.0.17 or newer, or select full-access in fx before retrying. No global permission settings were changed.", undefined, { agentType: "fx" });
         }
         state.nativeId = result.data.sessionId;
         state.phase = "ready";

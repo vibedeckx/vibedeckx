@@ -31,6 +31,7 @@ import { remoteServerIdOf } from "@/lib/remote-session-id";
 import type { AgentMessage, ContentPart } from "@/hooks/use-agent-session";
 import type { LoginTerminalFeed } from "./agent-login-terminal";
 import { useOptionalAgentConversation } from "./agent-conversation";
+import { AgentInstallCard } from "./agent-install-card";
 
 const AgentLoginTerminal = dynamic(() => import("./agent-login-terminal"), { ssr: false });
 
@@ -93,9 +94,11 @@ export function createFeed(): LoginTerminalFeed & { push(data: string): void; re
  * CLI's login in a terminal on that machine and offers to resend the message
  * whose turn failed — never on its own. The entry's `message` is for UIs
  * without this card; here the title says it, and `detail` (the CLI's own
- * words) sits under Details.
+ * words) sits under Details. A sign-in that finds no CLI on the machine
+ * (`cli_missing`) turns into the install card: there is nothing to sign in to
+ * yet, and the install card brings the sign-in back once it is installed.
  */
-export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (card) => card }: {
+export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (card) => card, onCliMissing }: {
   auth: AgentAuthHint;
   detail?: string;
   messageIndex: number;
@@ -103,6 +106,11 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
   fallback: ReactNode;
   /** Wraps the card (the message row it sits in). */
   frame?: (card: ReactNode) => ReactNode;
+  /**
+   * The CLI is not on the machine. Set by an install card that shows this one:
+   * it re-checks itself. Without it this card becomes the install card.
+   */
+  onCliMissing?: () => void;
 }) {
   const conversation = useOptionalAgentConversation();
   const sessionId = conversation?.sessionId ?? null;
@@ -114,6 +122,8 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
   const [manualCommand, setManualCommand] = useState<string | null>(null);
   const [methodId, setMethodId] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  /** Sign-in found no CLI on the machine: shown as the install card from then on. */
+  const [cliMissing, setCliMissing] = useState(false);
   const [retry, setRetry] = useState<"idle" | "sending" | "sent">("idle");
   /** The user picked a method from the menu (then it is "known" even without a suggestion). */
   const [picked, setPicked] = useState(false);
@@ -232,9 +242,15 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
         await connect(err.flowId);
         return;
       }
+      if (err instanceof AgentAuthStartError && err.code === "cli_missing") {
+        setPhase({ kind: "idle" });
+        if (onCliMissing) onCliMissing();
+        else setCliMissing(true);
+        return;
+      }
       setPhase({ kind: "idle", error: err instanceof Error ? err.message : "Could not start sign-in." });
     }
-  }, [serverId, methodId, methods, auth.agentType, connect, feed]);
+  }, [serverId, methodId, methods, auth.agentType, connect, feed, onCliMissing]);
 
   const cancel = useCallback(async () => {
     if (phase.kind !== "running") return;
@@ -293,6 +309,9 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
   }, [conversation, retryContent]);
 
   if (!serverId) return <>{fallback}</>;
+  if (cliMissing) {
+    return <AgentInstallCard install={{ agentType: auth.agentType }} detail={detail} messageIndex={messageIndex} fallback={fallback} frame={frame} />;
+  }
 
   const available = methods?.filter((m) => m.available) ?? [];
   const suggested = methods?.find((m) => m.id === auth.suggestedMethodId);

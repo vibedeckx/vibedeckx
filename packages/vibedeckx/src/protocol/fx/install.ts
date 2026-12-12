@@ -12,4 +12,6 @@ export const fxInstallSpec: AgentInstallSpec = {
     shellPipeMethod({ id: "fx.setup-sh", label: "Official installer", url: "https://fx.sh/setup.sh", shell: "bash" }),
   ],
   docsUrl: "https://fx.sh/docs/getting-started/installation",
+  // Process-local permission mode override (`session/new` reports full-access).
+  minVersion: "0.0.17",
 };
