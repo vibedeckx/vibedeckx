@@ -1,0 +1,126 @@
+/**
+ * Agent CLI install — the agent-agnostic contract (design: .dev/agent-install-design.md §3).
+ *
+ * Each agent declares an AgentInstallSpec in `protocol/<agent>/install.ts`:
+ * where its installer puts the binary, how to read its version, and which
+ * install commands exist. Nothing here is agent-specific: a new agent is a new
+ * spec. What crosses the tunnel (`AgentInstallStatus`, `AgentInstallHint`) is
+ * append-only once shipped.
+ */
+import type { AgentType } from "../agent-types.js";
+import type { CliOutput } from "./agent-auth.js";
+
+export interface InstallContext {
+  platform: NodeJS.Platform;
+  /** The worker user's home directory. */
+  home: string;
+  env: NodeJS.ProcessEnv;
+}
+
+export interface InstallMethod {
+  /** Globally stable, e.g. "claude.native-sh". */
+  id: string;
+  /** Shown in the UI; English. */
+  label: string;
+  platforms: NodeJS.Platform[];
+  /** Commands the machine must already have; one missing makes the method unavailable there. */
+  requires: string[];
+  /** What runs. Fixed in the spec — never built from a request. */
+  run: { file: string; args: string[]; env?: Record<string, string> };
+  /** The same command as shell text: shown to the user and offered for copying. */
+  display: string;
+}
+
+export interface AgentInstallSpec {
+  agentType: AgentType;
+  /** The CLI's command name. */
+  binaryName: string;
+  /**
+   * Directories the agent's own installer uses, searched after PATH. A worker
+   * service's PATH is a snapshot taken at `connect install` and the installers
+   * only edit shell startup files, so a CLI installed later is not on it.
+   */
+  binDirs(ctx: InstallContext): string[];
+  /** Proof of an install: the CLI runs and names its version. */
+  version: { argv: string[]; parse(out: CliOutput): string | null };
+  /** In order of preference; the first one available on the machine is the default. */
+  methods: InstallMethod[];
+  /** The agent's official install page. */
+  docsUrl: string;
+}
+
+/** Rides on a session's error entry when the agent CLI is not installed on the machine. */
+export interface AgentInstallHint {
+  agentType: AgentType;
+}
+
+/** A method as the UI sees it, for one machine. */
+export interface PublicInstallMethod {
+  id: string;
+  label: string;
+  display: string;
+  available: boolean;
+  /** The `requires` entries this machine lacks. */
+  missing: string[];
+}
+
+/** `GET /api/agent-install/:agentType` — one machine's answer. */
+export interface AgentInstallStatus {
+  /** The CLI was found and reported its version. */
+  installed: boolean;
+  /** What was found. `version: null` with `installed: false`: the file is there but did not run. */
+  binary?: { path: string; version: string | null };
+  /** Only the methods for this machine's platform. */
+  methods: PublicInstallMethod[];
+  docsUrl: string;
+}
+
+/** The methods a platform has, with what the machine lacks for each. */
+export function describeInstallMethods(
+  spec: Pick<AgentInstallSpec, "methods">,
+  platform: NodeJS.Platform,
+  hasCommand: (name: string) => boolean,
+): PublicInstallMethod[] {
+  return spec.methods
+    .filter((m) => m.platforms.includes(platform))
+    .map((m) => {
+      const missing = m.requires.filter((name) => !hasCommand(name));
+      return { id: m.id, label: m.label, display: m.display, available: missing.length === 0, missing };
+    });
+}
+
+/** First version-looking token of `--version` output ("2.1.346 (Claude Code)", "codex-cli 0.177.3"). */
+export function parseVersionOutput(out: CliOutput): string | null {
+  if (out.exitCode !== 0) return null;
+  return /\d+\.\d+\.\d+[0-9A-Za-z.+-]*/.exec(out.stdout)?.[0] ?? null;
+}
+
+/**
+ * The one not-installed text every agent shows. Written for the UI that shows
+ * the install card below it, and still actionable on an old UI that shows only
+ * this text.
+ */
+export function installErrorMessage(
+  displayName: string,
+  spec: Pick<AgentInstallSpec, "methods" | "docsUrl">,
+  platform: NodeJS.Platform,
+): string {
+  const method = spec.methods.find((m) => m.platforms.includes(platform));
+  const how = method
+    ? `Run \`${method.display}\` in a terminal on that machine as the user running the worker (${spec.docsUrl}).`
+    : `See ${spec.docsUrl} to install it on that machine, as the user running the worker.`;
+  return `${displayName} isn't installed on this machine. ${how} Then resend your message.`;
+}
+
+/** POSIX-shell methods (`curl … | sh`) share this shape. */
+export function shellPipeMethod(opts: { id: string; label: string; url: string; shell: "bash" | "sh" }): InstallMethod {
+  const display = `curl -fsSL ${opts.url} | ${opts.shell}`;
+  return {
+    id: opts.id,
+    label: opts.label,
+    platforms: ["linux", "darwin"],
+    requires: [opts.shell, "curl"],
+    run: { file: opts.shell, args: ["-c", display] },
+    display,
+  };
+}

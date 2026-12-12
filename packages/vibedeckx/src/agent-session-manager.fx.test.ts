@@ -416,12 +416,26 @@ describe("fx manager lifecycle", () => {
     expect(wire().filter(m => m.method === "session/prompt").at(-1)?.model).toBe("default");
   });
 
-  it("puts the installation hint in conversation history when the fx executable is missing", async () => {
+  it("marks the error not-installed in conversation history when the fx executable is missing", async () => {
     vi.mocked(provider.buildSpawnConfig).mockReturnValue({ command: join(dir, "missing-fx"), args: [] });
+    const detection = vi.spyOn(provider, "detectBinary").mockReturnValue(null);
     const id = await newSession();
-    await waitFor(async () => (await entries(id)).some(e => e.type === "error" && e.message.includes("https://fx.sh")));
+    await waitFor(async () => (await entries(id)).some(e => e.type === "error" && e.install?.agentType === "fx" && e.message.includes("https://fx.sh")));
+    detection.mockRestore();
     await waitFor(() => manager.getSession(id)?.process === null);
     expect(manager.getSession(id)?.status).toBe("error");
+  });
+
+  it("offers no install when fx is on the machine but its process cannot start", async () => {
+    vi.mocked(provider.buildSpawnConfig).mockReturnValue({ command: join(dir, "missing-fx"), args: [] });
+    const detection = vi.spyOn(provider, "detectBinary").mockReturnValue("/usr/local/bin/fx");
+    const id = await newSession();
+    await waitFor(async () => (await entries(id)).some(e => e.type === "error"));
+    detection.mockRestore();
+    const error = (await entries(id)).find(e => e.type === "error");
+    expect(error).toMatchObject({ message: expect.stringContaining("Couldn't start fx.") });
+    expect(error && "install" in error ? error.install : undefined).toBeUndefined();
+    expect(error?.type === "error" && error.message).toContain("ENOENT");
   });
 
   it("runs plan sessions with prompt instructions, keeps the transcript raw, and drops them after switching to edit", async () => {

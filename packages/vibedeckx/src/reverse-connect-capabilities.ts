@@ -199,6 +199,12 @@ export const WORKER_CAPABILITIES: Record<string, WorkerCapability> = {
   "http:DELETE /api/agent-auth/flows/:param": { since: "0.3.63", summary: "agent 登录:取消 flow(杀进程树)" },
   "ws:/api/agent-auth/flows/:param": { since: "0.3.63", summary: "agent 登录:flow 事件+PTY 字节(首次订阅补发)" },
 
+  // --- Agent CLI install (.dev/agent-install-design.md §3.2, P1) ---
+  // Additive and explicitly gated: the hub checks AGENT_INSTALL_CAPABILITY
+  // before asking. Old workers never put `install` on an error entry, so
+  // their UI shows the plain text and never asks.
+  "http:GET /api/agent-install/:param": { since: "0.3.63", summary: "agent 安装:本机是否已装、版本、本机可用的安装方式" },
+
   // --- Raw passthrough ---
   // Preview links (docs/preview-links-design.md) forward caller-supplied
   // paths and ports through the tunnel; the path set is unbounded by design,
@@ -225,6 +231,7 @@ export const LOOP_V2_CAPABILITY = "http:POST /api/path/workflow-runs/:param/sche
  * reconciliation test checks.
  */
 export const AGENT_AUTH_CAPABILITY = "agent-auth:v1";
-export const WORKER_FEATURE_CAPABILITIES: readonly string[] = [AGENT_AUTH_CAPABILITY];
+export const AGENT_INSTALL_CAPABILITY = "agent-install:v1";
+export const WORKER_FEATURE_CAPABILITIES: readonly string[] = [AGENT_AUTH_CAPABILITY, AGENT_INSTALL_CAPABILITY];
 
 export const WORKER_CAPABILITY_KEYS = [...Object.keys(WORKER_CAPABILITIES), ...WORKER_FEATURE_CAPABILITIES];

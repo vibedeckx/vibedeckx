@@ -770,6 +770,32 @@ describe("evidence hook ordering: entry durable → hook → stdin", () => {
     expect(session(manager).status).toBe("running");
   });
 
+  // The transcript is replayed as text, but the message being sent is not
+  // history: its images must reach the agent as they do on a resident send.
+  it("wake: the message being sent keeps its images", async () => {
+    const image = { type: "image" as const, mediaType: "image/png", data: "QUJD" };
+    const source = { type: "base64", media_type: "image/png", data: "QUJD" };
+    const sent = async (message: Parameters<AgentSessionManager["sendUserMessage"]>[1]) => {
+      const { manager } = await restored();
+      const writes: string[] = [];
+      spawnWithStdin(manager, (d) => { writes.push(d); return true; });
+      expect(await manager.sendUserMessage("s1", message, "/tmp/p1", "local")).toBe(true);
+      expect(writes).toHaveLength(1);
+      return JSON.parse(writes[0]).message.content;
+    };
+
+    const mixed = await sent([{ type: "text", text: "what is this" }, image]);
+    expect(mixed).toEqual([{ type: "text", text: expect.stringContaining("<user_message>what is this</user_message>") }, { type: "image", source }]);
+    // History rides in the same text block.
+    expect(mixed[0].text).toContain("<user_message>hello</user_message>");
+
+    const imageOnly = await sent([image, image]);
+    expect(imageOnly).toEqual([{ type: "text", text: expect.stringContaining("<conversation_summary>") }, { type: "image", source }, { type: "image", source }]);
+
+    // Text alone is still one plain string.
+    expect(await sent("just text")).toEqual(expect.stringContaining("<user_message>just text</user_message>"));
+  });
+
   it("wake: a throwing hook aborts before stdin and leaves the session idle", async () => {
     const { manager } = await restored();
     const writes: string[] = [];

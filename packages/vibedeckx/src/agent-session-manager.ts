@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "child_process";
 import { loginErrorMessage, type AgentAuthHint } from "./protocol/agent-auth.js";
 import { getAuthSpec } from "./protocol/auth-specs.js";
+import { installErrorMessage, type AgentInstallHint } from "./protocol/agent-install.js";
+import { getInstallSpec } from "./protocol/install-specs.js";
 import { randomUUID } from "crypto";
 import { existsSync } from "fs";
 import type { WebSocket } from "@fastify/websocket";
@@ -66,41 +68,39 @@ import {
 import { killProcessTree, treeSpawnOptions } from "./utils/process-tree.js";
 
 /**
- * Build a user-facing message for when an agent process fails to start.
+ * The error entry for an agent process that failed to start.
  *
- * Both streams are folded in: claude reports an unusable --model on STDOUT
- * (verified 2026-07-26 against claude 2.1.220 — exit 1, stderr empty), and
- * that line is not stream-json so it never becomes a parsed event. Without the
- * stdout tail the user would see only a "did you install it?" hint for a CLI
- * that is plainly installed.
+ * Both streams are folded into the details: claude reports an unusable --model
+ * on STDOUT (verified 2026-07-26 against claude 2.1.220 — exit 1, stderr
+ * empty), and that line is not stream-json so it never becomes a parsed event.
  *
- * The install hint is suppressed only when the agent spoke on STDOUT: that is
- * the stream a launched CLI diagnoses itself on, so output there means the
- * binary plainly exists and the problem is its arguments. STDERR is NOT
- * evidence of that — the primary "not installed" path after ENOENT is the npx
- * fallback failing to fetch the package, which writes `npm ERR! …` to stderr
- * and exits non-zero. Keying off stderr would drop the hint in exactly the
- * case it was written for. Codex is a second instance: its JSON-RPC `response`
- * frames parse to zero events, so a codex process that dies after `initialize`
- * has an unparsed stdout tail full of protocol noise and no hint would be
- * lost — but that noise is on stdout, which is the correct signal.
- *
- * Hint and details are independent: both can appear in one message.
+ * "Not installed" (`install` on the entry — the UI shows the install card)
+ * needs both: the CLI is found neither on PATH nor where its installer puts
+ * it, and the agent said nothing on STDOUT. STDOUT is the stream a launched
+ * CLI diagnoses itself on, so output there means a CLI ran (through the npx
+ * fallback) and the problem is its arguments. STDERR is NOT evidence of that:
+ * with no native binary the spawn falls back to npx, and npx failing to fetch
+ * the package writes `npm ERR! …` to stderr and exits non-zero — the primary
+ * not-installed path after ENOENT. A CLI that is installed and still fails to
+ * start is not offered an install: the details are all there is to say.
  */
-export function buildStartupFailureMessage(
+export function buildStartupFailure(
   agentType: AgentType,
   stderrTail: string,
   stdoutTail: string,
-): string {
-  const provider = getProvider(agentType);
-  const name = provider.getDisplayName();
+  binaryMissing: boolean,
+  platform: NodeJS.Platform = process.platform,
+): { message: string; install?: AgentInstallHint; detail?: string } {
+  const name = getProvider(agentType).getDisplayName();
   const details = [stdoutTail.trim(), stderrTail.trim()].filter(Boolean).join("\n");
-  const hint = stdoutTail.trim() ? undefined : provider.getInstallHint?.();
-
-  let msg = `Couldn't start ${name}.`;
-  if (hint) msg += `\n\n${hint}`;
-  if (details) msg += `\n\nDetails:\n${details}`;
-  return msg;
+  if (binaryMissing && !stdoutTail.trim()) {
+    return {
+      message: installErrorMessage(name, getInstallSpec(agentType), platform),
+      install: { agentType },
+      ...(details ? { detail: details } : {}),
+    };
+  }
+  return { message: details ? `Couldn't start ${name}.\n\nDetails:\n${details}` : `Couldn't start ${name}.` };
 }
 
 // ============ Session Store Types ============
@@ -1828,7 +1828,7 @@ export class AgentSessionManager {
         try {
           await this.pushEntry(session.id, {
             type: "error",
-            message: buildStartupFailureMessage(session.agentType, stderrTail, session.unparsedStdoutTail ?? ""),
+            ...this.startupFailure(session, stderrTail),
             timestamp: Date.now(),
           }, true);
         } catch (err) {
@@ -1890,9 +1890,8 @@ export class AgentSessionManager {
       // matching note in the "close" handler above).
       this.pushEntry(session.id, {
         type: "error",
-        message: isNotFound
-          ? buildStartupFailureMessage(session.agentType, stderrTail, session.unparsedStdoutTail ?? "")
-          : error.message,
+        // The spawn error itself is the detail when the CLI printed nothing (a missing cwd is ENOENT too).
+        ...(isNotFound ? this.startupFailure(session, stderrTail.trim() ? stderrTail : error.message) : { message: error.message }),
         timestamp: Date.now(),
       }, true).catch((err) => {
         console.error(`[AgentSession] Failed to push spawn-error entry for ${session.id}:`, err);
@@ -4042,6 +4041,12 @@ export class AgentSessionManager {
     });
   }
 
+  /** A failed start's error entry; the CLI is looked up afresh, as the next spawn will. */
+  private startupFailure(session: RunningSession, stderrTail: string): { message: string; install?: AgentInstallHint; detail?: string } {
+    const binaryMissing = getProvider(session.agentType).detectBinary() === null;
+    return buildStartupFailure(session.agentType, stderrTail, session.unparsedStdoutTail ?? "", binaryMissing);
+  }
+
   /**
    * An error entry's text. A login failure gets the one wording every agent
    * shares (with Sign in below it in the UI); the CLI's own text moves to
@@ -4420,7 +4425,11 @@ export class AgentSessionManager {
           const context = this.buildFullConversationContext(session.store.entries);
           const stdin = session.process?.stdin;
           if (!context || !stdin) return resolve(false);
-          stdin.write(getProvider(session.agentType).formatUserInput(context, session.id));
+          // The context carries this message's text; its images ride along as
+          // they would on a resident send. Older messages stay text-only.
+          const images = typeof userMessage === "string" ? [] : userMessage.filter((part) => part.type === "image");
+          const input: string | ContentPart[] = images.length ? [{ type: "text", text: context }, ...images] : context;
+          stdin.write(getProvider(session.agentType).formatUserInput(input, session.id));
           resolve(true);
         } catch (error) {
           console.error(`[AgentSession] Failed to send context to woken session:`, error);

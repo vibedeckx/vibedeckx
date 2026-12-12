@@ -3,7 +3,7 @@ import type { AgentProvider, SpawnConfig, ParsedAgentEvent } from "../agent-prov
 import type { CrossRemoteMcpConfig } from "../cross-remote-mcp-config.js";
 import { canonicalizeSessionToolName, type SessionToolsMcpConfig } from "../session-tools-mcp.js";
 import { qualifiedMcpToolName } from "../protocol/mcp/tool-names.js";
-import { detectBinary } from "../protocol/shared/binary.js";
+import { detectAgentBinary } from "../protocol/install-specs.js";
 import { codexAuthSpec, codexErrorHttpStatus, isCodexLoginTransportWarning } from "../protocol/codex/auth.js";
 import { runLineProbe } from "../protocol/shared/line-probe.js";
 import {
@@ -113,9 +113,6 @@ export class CodexProvider implements AgentProvider {
     return "Codex";
   }
 
-  getInstallHint(): string {
-    return "Codex doesn't seem to be installed. Install it with `npm i -g @openai/codex`, or make sure the `codex` binary is on your PATH. (It also runs via `npx`, which requires network access on first use.)";
-  }
 
   /**
    * This machine's catalog over the CLI's own handshake (no prompt sent).
@@ -130,7 +127,7 @@ export class CodexProvider implements AgentProvider {
   }
 
   detectBinary(): string | null {
-    return detectBinary(CODEX_BINARY_NAME, { refresh: true });
+    return detectAgentBinary("codex", { refresh: true });
   }
 
   buildSpawnConfig(

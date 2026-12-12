@@ -45,6 +45,7 @@ import eventRoutes from "./routes/event-routes.js";
 import terminalRoutes from "./routes/terminal-routes.js";
 import previewLinkRoutes from "./routes/preview-link-routes.js";
 import agentAuthRoutes from "./routes/agent-auth-routes.js";
+import agentInstallRoutes from "./routes/agent-install-routes.js";
 import crossRemoteTargetRoutes from "./routes/cross-remote-target-routes.js";
 import crossRemoteMcpRoutes from "./routes/cross-remote-mcp-routes.js";
 import { crossRemoteMcpEnabled } from "./cross-remote-mcp-config.js";
@@ -470,6 +471,7 @@ export const createServer = async (opts: {
   server.register(terminalRoutes);
   server.register(previewLinkRoutes);
   server.register(agentAuthRoutes);
+  server.register(agentInstallRoutes);
   server.register(crossRemoteTargetRoutes);
 
   // The preview proxy needs storage and the tunnel manager, which exist once

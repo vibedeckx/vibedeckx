@@ -9,7 +9,7 @@ import {
   sessionToolsSystemPromptHint,
   type SessionToolsMcpConfig,
 } from "../session-tools-mcp.js";
-import { detectBinary } from "../protocol/shared/binary.js";
+import { detectAgentBinary } from "../protocol/install-specs.js";
 import { claudeAuthSpec } from "../protocol/claude-code/auth.js";
 import { runLineProbe } from "../protocol/shared/line-probe.js";
 import { parseClaudeLine, serializeUserInput, extractImageToolResults } from "../protocol/claude-code/codec.js";
@@ -51,9 +51,6 @@ export class ClaudeCodeProvider implements AgentProvider {
     return "Claude Code";
   }
 
-  getInstallHint(): string {
-    return "Claude Code doesn't seem to be installed. Install it with `npm i -g @anthropic-ai/claude-code`, or make sure the `claude` binary is on your PATH. (It also runs via `npx`, which requires network access on first use.)";
-  }
 
   /**
    * This machine's catalog over the CLI's own handshake (no prompt sent).
@@ -68,7 +65,7 @@ export class ClaudeCodeProvider implements AgentProvider {
   }
 
   detectBinary(): string | null {
-    return detectBinary(CLAUDE_BINARY_NAME, { refresh: true });
+    return detectAgentBinary("claude-code", { refresh: true });
   }
 
   buildSpawnConfig(

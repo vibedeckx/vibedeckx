@@ -1489,6 +1489,40 @@ export async function getAgentModels(scope: ModelListScope, agentType: AgentType
   return res.json();
 }
 
+// ---- Agent CLI install (is the agent installed on a machine, and how to install it) ----
+// Mirrors packages/vibedeckx/src/protocol/agent-install.ts — keep in step.
+
+export interface AgentInstallMethod {
+  id: string;
+  label: string;
+  /** The install command as shell text. */
+  display: string;
+  /** False when the machine lacks a command the installer needs (`missing`). */
+  available: boolean;
+  missing: string[];
+}
+
+export interface AgentInstallStatus {
+  /** The CLI was found and reported its version. */
+  installed: boolean;
+  /** What was found. `version: null` with `installed: false`: the file is there but did not run. */
+  binary?: { path: string; version: string | null };
+  /** Only the methods for that machine's platform; may be empty. */
+  methods: AgentInstallMethod[];
+  docsUrl: string;
+}
+
+export async function getAgentInstallStatus(serverId: string, agentType: AgentType): Promise<AgentInstallStatus> {
+  const res = await authFetch(
+    `${getApiBase()}/api/remote-servers/${encodeURIComponent(serverId)}/agent-install/${encodeURIComponent(agentType)}`,
+  );
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(typeof data.error === "string" ? data.error : "Could not check the machine.");
+  }
+  return res.json();
+}
+
 // ---- Agent CLI login (in-window sign-in on a machine) ----
 // Mirrors packages/vibedeckx/src/protocol/agent-auth.ts — keep in step.
 

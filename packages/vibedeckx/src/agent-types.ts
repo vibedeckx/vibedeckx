@@ -6,12 +6,12 @@
 
 /**
  * The single source of truth for which coding agents exist. Adding an agent
- * type means: add an entry here, implement its AgentProvider, and register it
- * in providers/index.ts. The type union, zod enums and request validation all
- * derive from this table.
+ * type means: add an entry here, implement its AgentProvider, register it in
+ * providers/index.ts, and declare its login and install specs
+ * (protocol/auth-specs.ts, protocol/install-specs.ts). The type union, zod
+ * enums and request validation all derive from this table.
  *
- * Each entry's value is the agent's CLI command name, used only for
- * diagnostics (e.g. `connect install` warning when it is not on PATH).
+ * Each entry's value is the agent's CLI command name.
  */
 const AGENT_TYPE_CLI = {
   "claude-code": "claude",
@@ -105,7 +105,7 @@ export type AgentMessage =
   // machine running the session. Old hubs/frontends ignore it and show `message`.
   // `detail` (optional, additive): the CLI's original error text when
   // `message` is our own wording (login errors) — shown collapsed.
-  | { type: 'error'; message: string; timestamp: number; auth?: { agentType: AgentType; suggestedMethodId?: string }; detail?: string }
+  | { type: 'error'; message: string; timestamp: number; auth?: { agentType: AgentType; suggestedMethodId?: string }; install?: { agentType: AgentType }; detail?: string }
   | { type: 'system'; content: string; timestamp: number }
   | { type: 'turn_end'; timestamp: number; durationMs?: number; outcome?: TurnOutcome; notificationDisposition?: NotificationDisposition }
   | { type: 'approval_request'; requestType: 'command' | 'fileChange'; requestId: string; command?: string; cwd?: string; changes?: Array<{path: string; diff?: string; kind: string}>; timestamp: number }

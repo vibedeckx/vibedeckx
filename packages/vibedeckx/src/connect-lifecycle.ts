@@ -1,5 +1,7 @@
 import fs from "node:fs";
-import { AGENT_CLI_COMMANDS } from "./agent-types.js";
+import { AGENT_TYPES } from "./agent-types.js";
+import { getInstallSpec } from "./protocol/install-specs.js";
+import { findInDirs } from "./protocol/shared/binary.js";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -624,9 +626,16 @@ export async function installService(options: InstallServiceOptions): Promise<Da
 
   // 3. Service definition (registered for auto-start, not started yet).
   const pathEnv = sanitizeServicePath(env.PATH ?? "");
-  for (const cli of [...AGENT_CLI_COMMANDS, "git"]) {
-    if (!findOnPath(cli, pathEnv, env)) {
-      log(`Note: \`${cli}\` is not on PATH; the service will not find it either.`);
+  if (!findOnPath("git", pathEnv, env)) {
+    log("Note: `git` is not on PATH; the service will not find it either.");
+  }
+  // An agent CLI is also found where its own installer puts it (detectAgentBinary).
+  const installContext = { platform: process.platform, home: env.HOME ?? env.USERPROFILE ?? os.homedir(), env };
+  for (const agentType of AGENT_TYPES) {
+    const spec = getInstallSpec(agentType);
+    const cli = spec.binaryName;
+    if (!findOnPath(cli, pathEnv, env) && !findInDirs(cli, spec.binDirs(installContext), process.platform, env)) {
+      log(`Note: \`${cli}\` is not on PATH; install it before starting a session with it.`);
     }
   }
   const wasActive = await (async () => {

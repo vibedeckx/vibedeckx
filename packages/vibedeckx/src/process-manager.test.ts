@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearBinaryCaches, detectBinary } from "./protocol/shared/binary.js";
+import { clearBinaryCaches } from "./protocol/shared/binary.js";
+import { detectAgentBinary } from "./protocol/install-specs.js";
 import { ProcessEffectConflictError, ProcessManager } from "./process-manager.js";
 import type { Executor } from "./storage/types.js";
 
@@ -17,7 +18,8 @@ describe("ProcessManager prompt commands (protocol layer)", () => {
 
   it("routes codex prompts through buildCodexExecCommand", () => {
     clearBinaryCaches();
-    const nativeCodex = detectBinary("codex");
+    // The executor's own lookup: PATH, then the installer's directory.
+    const nativeCodex = detectAgentBinary("codex", { refresh: true });
     const expectedBase = nativeCodex ?? "npx -y @openai/codex";
     expect(pm.buildPromptCommand("do it", "codex", "/tmp/last.txt")).toBe(
       `${expectedBase} --dangerously-bypass-approvals-and-sandbox exec 'do it' --output-last-message '/tmp/last.txt'`,
@@ -30,6 +32,48 @@ describe("ProcessManager prompt commands (protocol layer)", () => {
     expect(pm.pipedPromptRun("hi", "fx")).toMatchObject({ shell: false, args: ["ask", "--permission-mode", "full-access", "--json", "--", "hi"] });
     expect(pm.pipedPromptRun("hi", "codex")).toBeUndefined();
     expect(() => pm.buildPromptCommand("hi", "claude")).toThrow(/Unsupported shell prompt provider/);
+  });
+});
+
+// A worker outlives the install: an executor launched before the agent CLI was
+// installed must not pin "not found" for the executors launched after it.
+describe.skipIf(process.platform === "win32")("ProcessManager prompt commands after an install", () => {
+  const pm = new ProcessManager(null as never) as unknown as WithBuildPromptCommand;
+  const saved = { HOME: process.env.HOME, PATH: process.env.PATH, FX_INSTALL_DIR: process.env.FX_INSTALL_DIR };
+  let home: string;
+
+  beforeEach(() => {
+    home = mkdtempSync(path.join(tmpdir(), "pm-install-"));
+    mkdirSync(path.join(home, "empty"));
+    process.env.HOME = home;
+    process.env.PATH = path.join(home, "empty");
+    delete process.env.FX_INSTALL_DIR;
+    clearBinaryCaches();
+  });
+  afterEach(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    clearBinaryCaches();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const commands = () => ({
+    claude: pm.pipedPromptRun("hi", "claude")!.command,
+    fx: pm.pipedPromptRun("hi", "fx")!.command,
+    codex: pm.buildPromptCommand("hi", "codex").split(" ")[0],
+  });
+
+  it("finds a CLI installed after an earlier launch did not", () => {
+    expect(commands()).toEqual({ claude: "npx", fx: "fx", codex: "npx" });
+
+    const bin = path.join(home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    for (const name of ["claude", "codex", "fx"]) {
+      writeFileSync(path.join(bin, name), "#!/bin/sh\n");
+      chmodSync(path.join(bin, name), 0o755);
+    }
+    expect(commands()).toEqual({ claude: path.join(bin, "claude"), fx: path.join(bin, "fx"), codex: path.join(bin, "codex") });
   });
 });
 

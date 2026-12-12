@@ -152,13 +152,6 @@ export interface AgentProvider {
   /** Human-readable display name for this agent. */
   getDisplayName(): string;
 
-  /**
-   * Install/setup instructions shown to the user when the agent process fails
-   * to start (e.g. neither a native binary nor the npx fallback is runnable).
-   * Optional — providers without a clear install path can omit it.
-   */
-  getInstallHint?(): string;
-
   /** The agent type identifier. */
   getAgentType(): AgentType;
 }

@@ -2,7 +2,7 @@ import type { AgentProvider, AgentInitializationContext, ParsedAgentEvent, Spawn
 import type { ContentPart } from "../agent-types.js";
 import type { CrossRemoteMcpConfig } from "../cross-remote-mcp-config.js";
 import type { SessionToolsMcpConfig } from "../session-tools-mcp.js";
-import { detectBinary } from "../protocol/shared/binary.js";
+import { detectAgentBinary } from "../protocol/install-specs.js";
 import { execFile } from "child_process";
 import { buildFxModelsSpawnConfig, buildFxSpawnConfig, parseFxModelsResult } from "../protocol/fx/cli.js";
 import { formatFxRequestFailure, isFxLoginFailure } from "../protocol/fx/diagnostics.js";
@@ -43,8 +43,7 @@ export class FxProvider implements AgentProvider {
   private sessions = new Map<string, FxSessionState>();
   getAgentType() { return "fx" as const; }
   getDisplayName() { return "fx"; }
-  getInstallHint() { return "fx is not installed. Install it from https://fx.sh and make sure the fx binary is on PATH; use fx 0.0.17 or newer and run fx login before starting a session."; }
-  detectBinary() { return detectBinary(FX_BINARY_NAME, { refresh: true }); }
+  detectBinary() { return detectAgentBinary("fx", { refresh: true }); }
   // Both modes start full-access: fx has no read-only mode. Plan is carried by
   // the per-prompt instructions (see flush), not by the process.
   buildSpawnConfig(_cwd: string, _mode: "plan" | "edit", _cross?: CrossRemoteMcpConfig, model?: string | null, _tools?: SessionToolsMcpConfig): SpawnConfig {

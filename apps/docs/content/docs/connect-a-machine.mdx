@@ -9,7 +9,23 @@ In **Settings → Remote Servers**, add a server for the machine and open its co
 
 ## Install and sign in to an agent
 
-Install Claude Code, Codex or fx on the machine that runs your sessions, and sign in as the same user that runs the worker. Installing the worker service does not install an agent CLI. The service needs to find the agent command on its `PATH`; `connect install` reports missing commands without preventing installation.
+Install Claude Code, Codex or fx on the machine that runs your sessions, and sign in as the same user that runs the worker. Installing the worker service does not install an agent CLI; `connect install` reports missing ones without preventing installation.
+
+The worker looks for an agent's command on its `PATH` and in `~/.local/bin`, where the official installers of all three agents put it. An agent you install after the worker started is found on the next message, without restarting the worker or changing its `PATH`.
+
+### Install from a session
+
+When an agent can't start because it isn't installed on the machine, the message ends with an install card instead of an error. (Claude Code and Codex fall back to running through `npx` when it is available, so with Node.js on the machine they may start without being installed, only more slowly.) The card shows the agent's official install command for that machine:
+
+| Agent | macOS and Linux |
+| --- | --- |
+| Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` |
+| Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` |
+| fx | `curl -fsSL https://fx.sh/setup.sh \| bash` |
+
+Run it in a terminal on that machine as the user running the worker, then click **Check again**. Once the card shows the agent as installed (the worker found it and it reported its version), click **Resend** to send your message again; if the agent isn't signed in yet, a [sign-in card](#sign-in-from-a-session) follows. None of these installers needs root or Node.js.
+
+The card names anything the installer needs that the machine lacks (for example `curl`). On Windows it links to the agent's install guide instead of showing a command.
 
 ### Sign in from a session
 

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
-import { clearBinaryCaches, detectBinary, getBinaryVersion } from "./binary.js";
+import { clearBinaryCaches, detectBinary, findInDirs, getBinaryVersion } from "./binary.js";
 
 describe("protocol/shared/binary", () => {
   beforeEach(() => clearBinaryCaches());
@@ -37,6 +37,35 @@ describe("protocol/shared/binary", () => {
       rmSync(binary);
       expect(detectBinary(name, { refresh: true })).toBeNull();
     } finally { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("finds a binary outside PATH in the extra directories, PATH first", () => {
+    const dir = mkdtempSync(join(tmpdir(), "binary-extra-"));
+    const name = "vibedeckx-binary-extra-test";
+    const binary = join(dir, name + (process.platform === "win32" ? ".cmd" : ""));
+    try {
+      expect(detectBinary(name, { refresh: true, extraDirs: [dir] })).toBeNull();
+      writeFileSync(binary, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", { mode: 0o644 });
+      // Not executable: not a CLI.
+      if (process.platform !== "win32") expect(detectBinary(name, { refresh: true, extraDirs: [dir] })).toBeNull();
+      chmodSync(binary, 0o755);
+      expect(detectBinary(name, { refresh: true, extraDirs: ["", join(dir, "missing"), dir] })).toBe(binary);
+      // Without the extra directories it stays unknown.
+      expect(detectBinary(name, { refresh: true })).toBeNull();
+      // A directory of that name is not a binary.
+      expect(findInDirs("sub", [dir])).toBeNull();
+      // PATH wins over the extra directories.
+      expect(detectBinary("node", { refresh: true, extraDirs: [dir] })).toBe(detectBinary("node", { refresh: true }));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("looks for PATHEXT extensions on Windows", () => {
+    const dir = mkdtempSync(join(tmpdir(), "binary-win-"));
+    try {
+      writeFileSync(join(dir, "tool.CMD"), "@echo off\r\n");
+      expect(findInDirs("tool", [dir], "win32", { PATHEXT: ".EXE;.CMD" })).toBe(join(dir, "tool.CMD"));
+      expect(findInDirs("tool", [dir], "win32", { PATHEXT: ".EXE" })).toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("probes a binary's --version output", () => {

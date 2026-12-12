@@ -9,11 +9,18 @@ import * as pty from "node-pty";
 import type { IPty } from "node-pty";
 import type { Executor, ExecutorProcessStatus, PromptProvider, Storage } from "./storage/types.js";
 import type { EventBus } from "./event-bus.js";
-import { detectBinary, getBinaryVersion } from "./protocol/shared/binary.js";
+import { getBinaryVersion } from "./protocol/shared/binary.js";
+import { detectAgentBinary } from "./protocol/install-specs.js";
 import { buildCodexExecCommand } from "./protocol/codex/cli.js";
 import { buildClaudeStreamExecutorRun } from "./protocol/claude-code/executor-run.js";
 import { passthroughDecoder, type PipedRunSpec } from "./protocol/shared/piped-run.js";
 import { killProcessTree, treeSpawnOptions } from "./utils/process-tree.js";
+
+/**
+ * Every executor launch looks for the agent CLI again, as the session
+ * providers do: a cached "not found" would outlive the install that fixes it.
+ */
+const FRESH = { refresh: true } as const;
 
 export type LogMessage =
   | { type: "stdout"; data: string }
@@ -273,7 +280,7 @@ export class ProcessManager {
    */
   private buildPromptCommand(prompt: string, provider: PromptProvider, finalResultFile?: string): string {
     if (provider !== "codex") throw new Error(`Unsupported shell prompt provider: ${provider}`);
-    const binary = detectBinary("codex");
+    const binary = detectAgentBinary("codex", FRESH);
     if (binary) console.log(`[ProcessManager] codex version: ${getBinaryVersion(binary) ?? "unknown"}`);
     return buildCodexExecCommand(binary, prompt, finalResultFile);
   }
@@ -603,12 +610,12 @@ export class ProcessManager {
   private pipedPromptRun(prompt: string, provider: PromptProvider): PipedRunSpec | undefined {
     switch (provider) {
       case "claude": {
-        const binary = detectBinary("claude");
+        const binary = detectAgentBinary("claude-code", FRESH);
         if (binary) console.log(`[ProcessManager] claude version: ${getBinaryVersion(binary) ?? "unknown"}`);
         return buildClaudeStreamExecutorRun(binary, prompt);
       }
       case "fx":
-        return buildFxAskRun(detectBinary("fx"), prompt);
+        return buildFxAskRun(detectAgentBinary("fx", FRESH), prompt);
       case "codex":
         return undefined;
       default: {

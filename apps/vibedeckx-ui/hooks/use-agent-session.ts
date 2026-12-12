@@ -42,8 +42,9 @@ export type AgentMessage =
   | { type: "thinking"; content: string; timestamp: number }
   // `auth`: the agent CLI is not logged in on the session's machine — the UI
   // offers an in-window sign-in (AgentLoginCard).
+  // `install`: the agent CLI is not installed on the session's machine.
   // `detail`: the CLI's original text when `message` is our own wording.
-  | { type: "error"; message: string; timestamp: number; auth?: { agentType: AgentType; suggestedMethodId?: string }; detail?: string }
+  | { type: "error"; message: string; timestamp: number; auth?: { agentType: AgentType; suggestedMethodId?: string }; install?: { agentType: AgentType }; detail?: string }
   | { type: "system"; content: string; timestamp: number }
   | { type: "approval_request"; requestType: "command" | "fileChange"; requestId: string; command?: string; cwd?: string; changes?: Array<{path: string; diff?: string; kind: string}>; timestamp: number }
   | { type: "turn_end"; timestamp: number; durationMs?: number; outcome?: "completed" | "failed" | "stopped" | "process_exit" | "server_restart" };

@@ -45,6 +45,7 @@ import { SpeakButton, speakOwnerKey } from "./speak-button";
 import { useTtsOwnedBy } from "@/lib/tts/tts-player";
 import { MessageRow } from "./message-row";
 import { AgentLoginCard, type AgentAuthHint } from "./agent-login-card";
+import { AgentInstallCard, type AgentInstallHint } from "./agent-install-card";
 import { VPasteChip, VFileCard, RemoteGrantMeta, ScheduleIntentMeta, TaskIntentMeta, splitVPasteMarkers, takeRemotesMarker, type VPasteSegment } from "./vpaste-chip";
 import { takeScheduleMarker } from "@/lib/schedule-intent";
 import { stripTasksCreatedNote, takeTaskMarker } from "@/lib/task-intent";
@@ -124,7 +125,7 @@ function renderBody(message: AgentMessage, messageIndex: number, streaming: bool
       return <ThinkingMessage content={message.content} />;
 
     case "error":
-      return <ErrorOrLoginCard message={message.message} detail={message.detail} auth={message.auth} messageIndex={messageIndex} />;
+      return <ErrorOrLoginCard message={message.message} detail={message.detail} auth={message.auth} install={message.install} messageIndex={messageIndex} />;
 
     case "system":
       return <SystemMessage content={message.content} />;
@@ -911,11 +912,15 @@ function ErrorMessage({ message, detail }: { message: string; detail?: string })
 
 /**
  * A login error is still its own Error message, with the sign-in card as its
- * body instead of the text (like the proposal cards inside their rows). The
- * plain text row is the fallback when there is no machine to sign in on.
+ * body instead of the text (like the proposal cards inside their rows); a
+ * not-installed error likewise, with the install card. The plain text row is
+ * the fallback when there is no machine to act on.
  */
-function ErrorOrLoginCard({ message, detail, auth, messageIndex }: { message: string; detail?: string; auth?: AgentAuthHint; messageIndex: number }) {
+function ErrorOrLoginCard({ message, detail, auth, install, messageIndex }: { message: string; detail?: string; auth?: AgentAuthHint; install?: AgentInstallHint; messageIndex: number }) {
   const row = <ErrorMessage message={message} detail={detail} />;
+  const frame = (card: React.ReactNode) => <MessageRow color="red" icon={AlertCircle} title="Error">{card}</MessageRow>;
+  // Not installed comes before not signed in: there is nothing to sign in to yet.
+  if (install) return <AgentInstallCard install={install} detail={detail} messageIndex={messageIndex} fallback={row} frame={frame} />;
   if (!auth) return row;
   return (
     <AgentLoginCard
