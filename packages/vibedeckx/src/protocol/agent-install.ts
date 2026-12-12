@@ -8,7 +8,7 @@
  * append-only once shipped.
  */
 import type { AgentType } from "../agent-types.js";
-import type { CliOutput } from "./agent-auth.js";
+import type { AuthStatus, CliOutput } from "./agent-auth.js";
 
 export interface InstallContext {
   platform: NodeJS.Platform;
@@ -73,7 +73,30 @@ export interface AgentInstallStatus {
   /** Only the methods for this machine's platform. */
   methods: PublicInstallMethod[];
   docsUrl: string;
+  /** Since P2, only when installed: the agent's login status on the machine. */
+  auth?: AuthStatus;
 }
+
+export type InstallFlowResult = "succeeded" | "failed" | "cancelled" | "timeout";
+
+/**
+ * Worker → browser frames on an install flow's channel. `succeeded` means the
+ * CLI was found afterwards AND reported a version — never the installer's
+ * exit code (`curl … | bash` exits 0 when curl fails).
+ */
+export type InstallFlowEvent =
+  | { type: "output"; data: string }
+  | {
+      type: "done";
+      result: InstallFlowResult;
+      /** What was found after the installer exited. */
+      binary?: { path: string; version: string | null };
+      /** Read once the CLI is installed, so the UI knows whether a sign-in comes next. */
+      auth?: AuthStatus;
+      /** The installer's own exit code; null when it was killed or never reported. */
+      exitCode?: number | null;
+      message?: string;
+    };
 
 /** The methods a platform has, with what the machine lacks for each. */
 export function describeInstallMethods(

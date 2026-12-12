@@ -203,7 +203,13 @@ export const WORKER_CAPABILITIES: Record<string, WorkerCapability> = {
   // Additive and explicitly gated: the hub checks AGENT_INSTALL_CAPABILITY
   // before asking. Old workers never put `install` on an error entry, so
   // their UI shows the plain text and never asks.
-  "http:GET /api/agent-install/:param": { since: "0.3.63", summary: "agent 安装:本机是否已装、版本、本机可用的安装方式" },
+  "http:GET /api/agent-install/:param": { since: "0.3.63", summary: "agent 安装:本机是否已装、版本、本机可用的安装方式(装好后带登录状态)" },
+  // P2: running an install from the card. Gated separately on
+  // AGENT_INSTALL_RUN_CAPABILITY, so a worker with only the status route
+  // keeps the manual card (command, Copy, Check again).
+  "http:POST /api/agent-install/:param/flows": { since: "0.3.63", summary: "agent 安装:按 method id 在 PTY 中运行规格里写死的安装命令" },
+  "http:DELETE /api/agent-install/flows/:param": { since: "0.3.63", summary: "agent 安装:取消安装 flow(杀进程树)" },
+  "ws:/api/agent-install/flows/:param": { since: "0.3.63", summary: "agent 安装:安装输出+结果(首次订阅补发)" },
 
   // --- Raw passthrough ---
   // Preview links (docs/preview-links-design.md) forward caller-supplied
@@ -232,6 +238,8 @@ export const LOOP_V2_CAPABILITY = "http:POST /api/path/workflow-runs/:param/sche
  */
 export const AGENT_AUTH_CAPABILITY = "agent-auth:v1";
 export const AGENT_INSTALL_CAPABILITY = "agent-install:v1";
+/** The worker can run an install from the card (start/cancel/stream), not just report status. */
+export const AGENT_INSTALL_RUN_CAPABILITY = "http:POST /api/agent-install/:param/flows";
 export const WORKER_FEATURE_CAPABILITIES: readonly string[] = [AGENT_AUTH_CAPABILITY, AGENT_INSTALL_CAPABILITY];
 
 export const WORKER_CAPABILITY_KEYS = [...Object.keys(WORKER_CAPABILITIES), ...WORKER_FEATURE_CAPABILITIES];

@@ -76,7 +76,7 @@ export function flowView(steps: readonly AgentAuthStep[] | null, preferTerminal:
 }
 
 /** A tiny pub/sub the terminal attaches to, so output that arrives before it mounts is not lost. */
-function createFeed(): LoginTerminalFeed & { push(data: string): void; reset(): void } {
+export function createFeed(): LoginTerminalFeed & { push(data: string): void; reset(): void } {
   let buffer = "";
   const listeners = new Set<(d: string) => void>();
   return {

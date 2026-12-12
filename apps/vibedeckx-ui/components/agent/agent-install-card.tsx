@@ -1,15 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Check, Copy, Download, ExternalLink, Loader2, RefreshCw, RotateCcw } from "lucide-react";
+import dynamic from "next/dynamic";
+import { Check, Copy, Download, ExternalLink, Loader2, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { getAgentInstallStatus, type AgentInstallStatus, type AgentType } from "@/lib/api";
+import {
+  AgentInstallStartError,
+  cancelAgentInstallFlow,
+  getAgentInstallStatus,
+  getFreshToken,
+  getWebSocketUrl,
+  startAgentInstallFlow,
+  type AgentAuthStatus,
+  type AgentInstallFlowEvent,
+  type AgentInstallStatus,
+  type AgentType,
+} from "@/lib/api";
 import { getAgentMetadata } from "@/lib/agent-metadata";
 import { remoteServerIdOf } from "@/lib/remote-session-id";
 import { useOptionalAgentConversation } from "./agent-conversation";
-import { triggeringUserMessage } from "./agent-login-card";
+import { AgentLoginCard, createFeed, triggeringUserMessage } from "./agent-login-card";
+
+const AgentLoginTerminal = dynamic(() => import("./agent-login-terminal"), { ssr: false });
 
 export interface AgentInstallHint {
   agentType: AgentType;
@@ -21,19 +35,36 @@ type CheckState =
   | { kind: "ready"; status: AgentInstallStatus; rechecked: boolean }
   | { kind: "error"; message: string };
 
+type InstallResult = "succeeded" | "failed" | "cancelled" | "timeout";
+
+/** An install run from this card. */
+type RunPhase =
+  | { kind: "idle"; error?: string }
+  | { kind: "starting" }
+  | { kind: "running"; flowId: string; connection: "connecting" | "open" | "lost" }
+  | { kind: "done"; result: InstallResult; message?: string };
+
 /** "curl and bash" / "curl" — the commands a machine lacks for an installer. */
 export function listMissing(missing: readonly string[]): string {
   if (missing.length <= 1) return missing[0] ?? "";
   return `${missing.slice(0, -1).join(", ")} and ${missing[missing.length - 1]}`;
 }
 
+/** Signed out (or expired) for sure: the sign-in card comes next. Unknown is not sure. */
+export function needsSignIn(auth: AgentAuthStatus | undefined): boolean {
+  return auth?.state === "missing" || auth?.state === "expired";
+}
+
 /**
  * Rendered in place of the error row for a not-installed error (error entry
  * with `install`): the agent CLI is not on the session's machine, or is there
- * and does not run. Shows the
- * agent's official install command for that machine, checks again on demand,
- * and offers to resend the message whose turn failed — never on its own. The
- * entry's `message` is for UIs without this card.
+ * and does not run. Shows the agent's official install command for that
+ * machine and, when the machine's worker can, runs it right here (Install →
+ * terminal output → result). Success is the machine's word that the CLI is
+ * found and reports a version — never the installer's exit code. Once
+ * installed, the sign-in card follows inline when the agent is not signed
+ * in; otherwise the card offers to resend the message whose turn failed —
+ * never on its own. The entry's `message` is for UIs without this card.
  */
 export function AgentInstallCard({ install, detail, messageIndex, fallback, frame = (card) => card }: {
   install: AgentInstallHint;
@@ -52,6 +83,13 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
   const [check, setCheck] = useState<CheckState>({ kind: "loading" });
   const [copied, setCopied] = useState(false);
   const [retry, setRetry] = useState<"idle" | "sending" | "sent">("idle");
+  const [run, setRun] = useState<RunPhase>({ kind: "idle" });
+  // Bumped when a (re)connection starts replaying: remounts the terminal so
+  // the replay is not written on top of what it already shows.
+  const [terminalKey, setTerminalKey] = useState(0);
+  const feed = useMemo(() => createFeed(), []);
+  const wsRef = useRef<WebSocket | null>(null);
+  const sizeRef = useRef<{ cols: number; rows: number } | null>(null);
 
   const load = useCallback(async (rechecked: boolean) => {
     if (!serverId) return;
@@ -64,6 +102,90 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
   }, [serverId, install.agentType]);
 
   useEffect(() => { void load(false); }, [load]);
+  useEffect(() => () => { wsRef.current?.close(); }, []);
+
+  const connect = useCallback(async (flowId: string) => {
+    wsRef.current?.close();
+    setRun({ kind: "running", flowId, connection: "connecting" });
+    const token = await getFreshToken().catch(() => null);
+    const ws = new WebSocket(getWebSocketUrl(`/api/agent-install/flows/${encodeURIComponent(flowId)}/stream`, token));
+    wsRef.current = ws;
+    let finished = false;
+    let first = true;
+    ws.onmessage = (msg) => {
+      let event: AgentInstallFlowEvent;
+      try { event = JSON.parse(String(msg.data)); } catch { return; }
+      if (first) {
+        // A (re)connection replays everything from the start of the install.
+        first = false;
+        feed.reset();
+        setTerminalKey((k) => k + 1);
+        setRun({ kind: "running", flowId, connection: "open" });
+        if (sizeRef.current) ws.send(JSON.stringify({ type: "resize", ...sizeRef.current }));
+      }
+      if (event.type === "output") feed.push(event.data);
+      else if (event.type === "done") {
+        finished = true;
+        setRun({ kind: "done", result: event.result, message: event.message });
+        // The machine's own reading after the installer exited.
+        setCheck((c) => {
+          const base = c.kind === "ready" ? c.status : { installed: false, methods: [], docsUrl: "" };
+          const status: AgentInstallStatus = {
+            ...base,
+            installed: event.result === "succeeded",
+            binary: event.binary,
+            auth: event.result === "succeeded" ? event.auth : undefined,
+          };
+          return { kind: "ready", status, rechecked: false };
+        });
+      }
+    };
+    ws.onclose = () => {
+      if (wsRef.current === ws) wsRef.current = null;
+      if (!finished) setRun((p) => (p.kind === "running" && p.flowId === flowId ? { ...p, connection: "lost" } : p));
+    };
+  }, [feed]);
+
+  const status = check.kind === "ready" ? check.status : null;
+  // The first method the machine can run, else the first one (shown with what is missing).
+  const method = status ? (status.methods.find((m) => m.available) ?? status.methods[0] ?? null) : null;
+  const canRun = status?.canRun === true && method?.available === true;
+
+  const start = useCallback(async () => {
+    if (!serverId || !method) return;
+    setRun({ kind: "starting" });
+    feed.reset();
+    try {
+      const { flowId } = await startAgentInstallFlow(serverId, install.agentType, method.id);
+      await connect(flowId);
+    } catch (err) {
+      // Already installing on that machine (another session's card, this one
+      // reloaded): re-attach — the replay shows everything printed so far.
+      if (err instanceof AgentInstallStartError && err.code === "install_in_progress" && err.flowId) {
+        await connect(err.flowId);
+        return;
+      }
+      setRun({ kind: "idle", error: err instanceof Error ? err.message : "Could not start the install." });
+      // The machine may have changed (a tool removed, installed elsewhere).
+      if (err instanceof AgentInstallStartError && err.code === "method_unavailable") void load(false);
+    }
+  }, [serverId, method, install.agentType, connect, feed, load]);
+
+  const cancel = useCallback(async () => {
+    if (run.kind !== "running") return;
+    // A refused cancel leaves the install running; its own `done` still comes.
+    await cancelAgentInstallFlow(run.flowId).catch((err) => console.warn("Install cancel failed:", err));
+  }, [run]);
+
+  const send = useCallback((payload: object) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+  }, []);
+  const onInput = useCallback((data: string) => send({ type: "input", data }), [send]);
+  const onResize = useCallback((cols: number, rows: number) => {
+    sizeRef.current = { cols, rows };
+    send({ type: "resize", cols, rows });
+  }, [send]);
 
   const retryContent = conversation ? triggeringUserMessage(conversation.messages, messageIndex) : null;
   const resend = useCallback(async () => {
@@ -78,14 +200,17 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
 
   if (!serverId) return <>{fallback}</>;
 
-  const status = check.kind === "ready" ? check.status : null;
   const installed = status?.installed === true;
-  // The first method the machine can run, else the first one (shown with what is missing).
-  const method = status ? (status.methods.find((m) => m.available) ?? status.methods[0] ?? null) : null;
   const where = `"${machineName}"`;
   const version = status?.binary?.version;
   // Found but it did not report a version: a broken install, not an install.
   const broken = status && !installed && status.binary ? status.binary.path : null;
+  const running = run.kind === "starting" || run.kind === "running";
+  const failed = run.kind === "done" && run.result !== "succeeded" && !installed;
+  const justInstalled = run.kind === "done" && run.result === "succeeded";
+  const signInNext = installed && needsSignIn(status?.auth);
+  // A failed install shows what the installer printed (its tail is the reason).
+  const showTerminal = run.kind === "running" || (failed && run.result === "failed" && feed.snapshot().length > 0);
 
   const copy = async () => {
     if (!method || !navigator?.clipboard?.writeText) return;
@@ -95,15 +220,21 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
     } catch { /* permission denied: the command is selectable */ }
   };
 
+  const named = `${agentName}${version ? ` ${version}` : ""}`;
   const title = installed
-    ? `${agentName}${version ? ` ${version}` : ""} is installed on ${where}`
+    ? (justInstalled ? `Installed ${named} on ${where}` : `${named} is installed on ${where}`)
+    : running ? `Installing ${agentName} on ${where}`
+    : failed ? "Install didn't complete"
     : broken ? `${agentName} on ${where} didn't run`
     : `${agentName} isn't installed on ${where}`;
   const subtitle = installed
-    ? "Resend your message to continue."
+    ? (signInNext ? `Sign in to ${agentName} on ${where} next.` : "Resend your message to continue.")
+    : running ? (run.kind === "starting" ? "Starting the installer…" : "This usually takes a minute. The output shows below.")
+    : failed ? (run.kind === "done" ? run.message : undefined) ?? "The installer ended without installing it."
     : check.kind === "loading" ? `Checking ${where}…`
     : check.kind === "error" ? check.message
     : broken ? `Found ${broken}, but it didn't report a version. Reinstall it on ${where}, then check again.`
+    : canRun ? `Install it on ${where} from here, or run the command in a terminal there.`
     : method ? `Run this in a terminal on ${where} as the user running the worker, then check again.`
     : `Follow the install guide on ${where}, as the user running the worker, then check again.`;
 
@@ -114,7 +245,7 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
     </Button>
   );
 
-  return frame(
+  const installCard = (
     <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs" data-testid="agent-install-card">
       <div className="flex items-start gap-2.5 border-b border-border/60 bg-muted/40 px-3 py-2.5">
         <span
@@ -125,7 +256,10 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
               : "border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400",
           )}
         >
-          {installed ? <Check className="h-3.5 w-3.5" strokeWidth={2.2} /> : <Download className="h-3.5 w-3.5" />}
+          {installed ? <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
+            : running ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            : failed ? <TriangleAlert className="h-3.5 w-3.5" />
+            : <Download className="h-3.5 w-3.5" />}
         </span>
         <div className="min-w-0">
           <div className="text-[13px] font-semibold tracking-tight text-foreground break-words">{title}</div>
@@ -146,22 +280,47 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
           </div>
         )}
 
-        {!installed && method && !method.available && (
+        {!installed && !running && method && !method.available && (
           <p className="text-amber-600 dark:text-amber-400 break-words">
             This needs {listMissing(method.missing)}, which {method.missing.length > 1 ? "aren't" : "isn't"} on {where}.
           </p>
         )}
 
-        {check.kind === "ready" && !installed && !broken && check.rechecked && (
+        {check.kind === "ready" && !installed && !broken && !running && !failed && check.rechecked && (
           <p className="text-muted-foreground break-words">
             Still not found on {where}. The worker looks on its PATH and in the installer&apos;s own directory.
           </p>
         )}
 
+        {showTerminal && (
+          <AgentLoginTerminal key={terminalKey} feed={feed} onInput={onInput} onResize={onResize} readOnly={run.kind !== "running"} />
+        )}
+
         <div className="flex flex-wrap items-center gap-2">
-          {installed ? resendButton(true) : (
+          {installed ? (!signInNext && resendButton(true)) : running ? (
+            run.kind === "running" && run.connection === "lost" ? (
+              <>
+                <span className="text-amber-600 dark:text-amber-400">Connection to the machine was lost.</span>
+                <Button size="sm" variant="outline" className="h-7" onClick={() => connect(run.flowId)}>Reconnect</Button>
+              </>
+            ) : (
+              <Button size="sm" variant="outline" className="h-7" onClick={cancel} disabled={run.kind !== "running"}>Cancel</Button>
+            )
+          ) : (
             <>
-              <Button size="sm" className="h-7" onClick={() => load(true)} disabled={check.kind === "loading"}>
+              {canRun && (
+                <Button size="sm" className="h-7" onClick={start} disabled={check.kind === "loading"}>
+                  <Download className="mr-1.5 h-3.5 w-3.5" />
+                  {failed ? "Try again" : "Install"}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant={canRun ? "outline" : "default"}
+                className="h-7"
+                onClick={() => { setRun({ kind: "idle" }); void load(true); }}
+                disabled={check.kind === "loading"}
+              >
                 {check.kind === "loading"
                   ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                   : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}
@@ -182,7 +341,9 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
           )}
         </div>
 
-        {installed && (
+        {run.kind === "idle" && run.error && <p className="text-destructive break-words">{run.error}</p>}
+
+        {installed && !signInNext && status?.auth === undefined && (
           <p className="text-muted-foreground break-words">
             If {agentName} isn&apos;t signed in on {where} yet, a sign-in card follows.
           </p>
@@ -198,6 +359,16 @@ export function AgentInstallCard({ install, detail, messageIndex, fallback, fram
           </details>
         )}
       </div>
-    </div>,
+    </div>
+  );
+
+  return frame(
+    signInNext ? (
+      <div className="space-y-2">
+        {installCard}
+        {/* Same message, same machine: its Resend is the one that continues the turn. */}
+        <AgentLoginCard auth={{ agentType: install.agentType }} messageIndex={messageIndex} fallback={null} />
+      </div>
+    ) : installCard,
   );
 }

@@ -23,9 +23,13 @@ When an agent can't start because it isn't installed on the machine, the message
 | Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` |
 | fx | `curl -fsSL https://fx.sh/setup.sh \| bash` |
 
-Run it in a terminal on that machine as the user running the worker, then click **Check again**. Once the card shows the agent as installed (the worker found it and it reported its version), click **Resend** to send your message again; if the agent isn't signed in yet, a [sign-in card](#sign-in-from-a-session) follows. None of these installers needs root or Node.js.
+Click **Install** to run that exact command on the machine, as the user running the worker. The card shows the installer's output while it runs; **Cancel** stops it. None of these installers needs root or Node.js, and Vibedeckx only ever runs the command shown on the card. Installs start only from the card: agents can't start one.
 
-The card names anything the installer needs that the machine lacks (for example `curl`). On Windows it links to the agent's install guide instead of showing a command.
+The card shows the agent as installed only once the worker finds it and it reports its version. The installer's exit code doesn't count, because `curl … | bash` can end without an error when the download failed. If the install doesn't complete, the card shows the end of the installer's output and **Try again**.
+
+Once the agent is installed, a [sign-in card](#sign-in-from-a-session) follows right away if the agent isn't signed in on that machine. Otherwise click **Resend** to send your message again.
+
+You can also run the command yourself in a terminal on that machine, as the user running the worker, then click **Check again**. That's also what the card offers when the machine lacks something the installer needs (it names it, for example `curl`) and when the machine's worker is too old to install from the card. On Windows the card links to the agent's install guide instead of showing a command.
 
 ### Sign in from a session
 

@@ -1510,6 +1510,52 @@ export interface AgentInstallStatus {
   /** Only the methods for that machine's platform; may be empty. */
   methods: AgentInstallMethod[];
   docsUrl: string;
+  /** Once installed (newer workers): the agent's login status on the machine. */
+  auth?: AgentAuthStatus;
+  /** The machine's worker can run the install from the card; otherwise the card is manual only. */
+  canRun?: boolean;
+}
+
+export type AgentInstallFlowEvent =
+  | { type: "output"; data: string }
+  | {
+      type: "done";
+      result: "succeeded" | "failed" | "cancelled" | "timeout";
+      binary?: { path: string; version: string | null };
+      auth?: AgentAuthStatus;
+      exitCode?: number | null;
+      message?: string;
+    };
+
+export class AgentInstallStartError extends Error {
+  /** `flowId`: on `install_in_progress`, the install already running — re-attach to it. */
+  constructor(message: string, readonly code?: string, readonly flowId?: string) { super(message); }
+}
+
+/** Run the method's install command on the machine. Only the method id is sent. */
+export async function startAgentInstallFlow(serverId: string, agentType: AgentType, methodId: string): Promise<{ flowId: string }> {
+  const res = await authFetch(
+    `${getApiBase()}/api/remote-servers/${encodeURIComponent(serverId)}/agent-install/${encodeURIComponent(agentType)}/flows`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ methodId }) },
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new AgentInstallStartError(
+      typeof data.error === "string" ? data.error : "Could not start the install",
+      data.code,
+      typeof data.flowId === "string" ? data.flowId : undefined,
+    );
+  }
+  return { flowId: data.flowId };
+}
+
+/** Throws when the machine did not accept the cancel (the install keeps running). */
+export async function cancelAgentInstallFlow(flowId: string): Promise<void> {
+  const res = await authFetch(`${getApiBase()}/api/agent-install/flows/${encodeURIComponent(flowId)}`, { method: "DELETE" });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(typeof data.error === "string" ? data.error : "Could not cancel the install");
+  }
 }
 
 export async function getAgentInstallStatus(serverId: string, agentType: AgentType): Promise<AgentInstallStatus> {

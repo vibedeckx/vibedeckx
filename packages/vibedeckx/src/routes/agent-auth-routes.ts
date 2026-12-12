@@ -19,37 +19,27 @@
  * pasted code or callback URL (`value` on input) — are relayed in memory and
  * never logged, echoed back or stored; the audit says only that input happened.
  */
-import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import fp from "fastify-plugin";
 import WebSocket from "ws";
 import * as pty from "node-pty";
-import { isAgentType, invalidAgentTypeMessage, type AgentType } from "../agent-types.js";
+import { isAgentType, invalidAgentTypeMessage } from "../agent-types.js";
 import { AgentAuthFlowManager, resolveAgentCliCommand, type FlowManagerDeps, type PtySpawner } from "../agent-auth/flow-manager.js";
 import { getAuthSpec } from "../protocol/auth-specs.js";
 import { detectBinary } from "../protocol/shared/binary.js";
-import { publicMethods, type AuthFlowClientMessage, type AuthFlowEvent } from "../protocol/agent-auth.js";
+import { publicMethods, type AuthFlowEvent } from "../protocol/agent-auth.js";
 import { getProvider } from "../providers/index.js";
 import { proxyToRemoteAuto } from "../utils/remote-proxy.js";
 import { requireUserFacingUserId } from "./user-facing-auth.js";
 import { authenticateWs } from "./ws-authz.js";
-import { attachWsHeartbeat } from "../utils/ws-heartbeat.js";
-import { VirtualWsAdapter } from "../virtual-ws-adapter.js";
+import { agentCliFlowsOf } from "../agent-auth/agent-cli-flows.js";
+import { createHubFlowTable, parseFlowClientMessage, pipeFlowStream } from "./agent-flow-hub.js";
 import { AGENT_AUTH_CAPABILITY } from "../reverse-connect-capabilities.js";
 import "../server-types.js";
 
 export interface AgentAuthRoutesOptions {
   /** Tests only: replace the PTY / command lookup / status runner. */
   flowManagerDeps?: Partial<FlowManagerDeps>;
-}
-
-/** Hub-side memory of who started (or re-attached to) which flow on which machine. */
-interface HubFlow {
-  serverId: string;
-  userId: string;
-  agentType: AgentType;
-  methodId: string;
-  expiresAt: number;
 }
 
 /** Flow timeout (15 min) + kill grace + done retention (60 s) + slack. */
@@ -63,29 +53,23 @@ function audit(fields: Record<string, string>): void {
 const nodePtySpawner: PtySpawner = (file, args, opts) =>
   pty.spawn(file, args, { name: "xterm-256color", cols: opts.cols, rows: opts.rows, cwd: opts.cwd, env: opts.env });
 
-function parseClientMessage(raw: string): AuthFlowClientMessage | null {
-  try {
-    const msg = JSON.parse(raw) as Partial<AuthFlowClientMessage>;
-    if (msg.type === "input" && typeof msg.data === "string" && msg.data.length <= 64 * 1024) return msg as AuthFlowClientMessage;
-    if (msg.type === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number") return msg as AuthFlowClientMessage;
-  } catch { /* not JSON */ }
-  return null;
-}
-
 const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts) => {
   if (fastify.isReverseConnectWorker) registerWorkerRoutes();
   else registerHubRoutes();
 
   // ---------------------------------------------------------------- worker
   function registerWorkerRoutes(): void {
+    const cliFlows = agentCliFlowsOf(fastify);
     const manager = new AgentAuthFlowManager({
       getSpec: getAuthSpec,
+      otherFlowFor: (agentType) => cliFlows.other("login", agentType),
       resolveCommand: (agentType) =>
         resolveAgentCliCommand(getProvider(agentType).detectBinary(), getAuthSpec(agentType), () => detectBinary("npx")),
       spawnPty: nodePtySpawner,
       audit: ({ flowId, agentType, methodId, event }) => audit({ side: "worker", flow: flowId, agent: agentType, method: methodId, event }),
       ...opts.flowManagerDeps,
     });
+    cliFlows.register("login", (agentType) => manager.runningFor(agentType));
     fastify.addHook("onClose", async () => manager.shutdown());
 
     fastify.post<{ Params: { agentType: string }; Body: { methodId?: unknown; skipIfSignedIn?: unknown; secret?: unknown } }>(
@@ -142,7 +126,7 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
           return;
         }
         socket.on("message", (data: Buffer) => {
-          const msg = parseClientMessage(data.toString());
+          const msg = parseFlowClientMessage(data.toString());
           if (msg?.type === "input") manager.write(req.params.flowId, msg.data);
           else if (msg?.type === "resize") manager.resize(req.params.flowId, msg.cols, msg.rows);
         });
@@ -153,30 +137,9 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
 
   // ------------------------------------------------------------------- hub
   function registerHubRoutes(): void {
-    const hubFlows = new Map<string, HubFlow>();
-    const sweep = () => {
-      const now = Date.now();
-      for (const [id, flow] of hubFlows) if (flow.expiresAt < now) hubFlows.delete(id);
-    };
-    const remember = (flowId: string, flow: Omit<HubFlow, "expiresAt">) => {
-      sweep();
-      hubFlows.set(flowId, { ...flow, expiresAt: Date.now() + HUB_FLOW_TTL_MS });
-    };
-
-    /**
-     * The flow, if this user started or re-attached to it AND still owns its
-     * machine right now — ownership is re-read, never trusted from the cache.
-     */
-    const ownedFlow = async (flowId: string, userId: string): Promise<HubFlow | null> => {
-      sweep();
-      const flow = hubFlows.get(flowId);
-      if (!flow || flow.userId !== userId) return null;
-      if (!(await fastify.storage.remoteServers.getById(flow.serverId, userId))) {
-        hubFlows.delete(flowId);
-        return null;
-      }
-      return flow;
-    };
+    const hubFlows = createHubFlowTable(fastify, HUB_FLOW_TTL_MS);
+    const remember = hubFlows.remember;
+    const ownedFlow = hubFlows.owned;
 
     // Static: the methods this server version knows for an agent. Labels only.
     fastify.get<{ Params: { agentType: string } }>("/api/agent-auth/:agentType/methods", async (req, reply) => {
@@ -309,50 +272,15 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
         };
         const flow = await ownedFlow(flowId, userId);
         if (!flow) return fail("This sign-in has ended or expired.");
-        const rcm = fastify.reverseConnectManager;
-        if (!rcm.isConnected(flow.serverId)) return fail("The machine is offline.");
-
-        const stopHeartbeat = attachWsHeartbeat(socket, { label: `AgentAuthWS flow=${flowId}` });
-        const channelId = randomUUID();
-        const adapter = new VirtualWsAdapter(
-          (data) => rcm.sendChannelData(flow.serverId, channelId, data),
-          () => rcm.closeChannel(flow.serverId, channelId),
-        );
-        rcm.setChannelAdapter(flow.serverId, channelId, adapter);
-        rcm.openVirtualChannel(flow.serverId, channelId, `/api/agent-auth/flows/${encodeURIComponent(flowId)}`);
-        setTimeout(() => adapter.emit("open"), 0);
-        const ping = setInterval(() => { if (adapter.readyState === WebSocket.OPEN) adapter.ping(); }, 30_000);
-
-        let resultLogged = false;
-        // Pass-through. The only field ever read is a `done` frame's `result`,
-        // for the audit line; output frames are never parsed or logged.
-        adapter.on("message", (data: Buffer | string) => {
-          const raw = data.toString();
-          if (raw.startsWith("{\"keepalive\"")) return;
-          if (!resultLogged && raw.startsWith("{\"type\":\"done\"")) {
-            try {
-              const result = (JSON.parse(raw) as { result?: unknown }).result;
-              if (typeof result === "string") {
-                resultLogged = true;
-                audit({ side: "hub", user: userId, server: flow.serverId, agent: flow.agentType, method: flow.methodId, flow: flowId, event: result });
-              }
-            } catch { /* not ours to judge */ }
-          }
-          try { socket.send(raw); } catch { /* closed */ }
+        if (!fastify.reverseConnectManager.isConnected(flow.serverId)) return fail("The machine is offline.");
+        pipeFlowStream(fastify, socket, {
+          flow,
+          flowId,
+          openChannel: (channelId) =>
+            fastify.reverseConnectManager.openVirtualChannel(flow.serverId, channelId, `/api/agent-auth/flows/${encodeURIComponent(flowId)}`),
+          label: "AgentAuthWS",
+          onResult: (result) => audit({ side: "hub", user: userId, server: flow.serverId, agent: flow.agentType, method: flow.methodId, flow: flowId, event: result }),
         });
-        const close = () => {
-          clearInterval(ping);
-          stopHeartbeat();
-          try { adapter.close(); } catch { /* closed */ }
-          try { socket.close(); } catch { /* closed */ }
-        };
-        adapter.on("close", close);
-        adapter.on("error", close);
-        socket.on("message", (data: Buffer) => {
-          const msg = parseClientMessage(data.toString());
-          if (msg && adapter.readyState === WebSocket.OPEN) adapter.send(JSON.stringify(msg));
-        });
-        socket.on("close", close);
       },
     );
   }

@@ -20,10 +20,36 @@ vi.mock("./agent-conversation", () => ({
 vi.mock("next/dynamic", () => ({ default: () => () => <div data-testid="terminal" /> }));
 
 const getAgentInstallStatus = vi.fn();
+const startAgentInstallFlow = vi.fn();
+const cancelAgentInstallFlow = vi.fn();
 vi.mock("@/lib/api", async (orig) => {
   const actual = await orig<typeof import("@/lib/api")>();
-  return { ...actual, getAgentInstallStatus: (...a: unknown[]) => getAgentInstallStatus(...a) };
+  return {
+    ...actual,
+    getAgentInstallStatus: (...a: unknown[]) => getAgentInstallStatus(...a),
+    startAgentInstallFlow: (...a: unknown[]) => startAgentInstallFlow(...a),
+    cancelAgentInstallFlow: (...a: unknown[]) => cancelAgentInstallFlow(...a),
+    getFreshToken: async () => "tok",
+    getWebSocketUrl: (path: string) => `ws://hub${path}`,
+  };
 });
+vi.mock("./agent-login-card", async (orig) => {
+  const actual = await orig<typeof import("./agent-login-card")>();
+  return { ...actual, AgentLoginCard: ({ auth }: { auth: { agentType: string } }) => <div data-testid="login-card">sign in {auth.agentType}</div> };
+});
+
+class FakeWebSocket {
+  static OPEN = 1;
+  static instances: FakeWebSocket[] = [];
+  readyState = 1;
+  sent: string[] = [];
+  onmessage: ((m: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor(public url: string) { FakeWebSocket.instances.push(this); }
+  send(d: string) { this.sent.push(d); }
+  close() { this.readyState = 3; this.onclose?.(); }
+  emit(event: object) { this.onmessage?.({ data: JSON.stringify(event) }); }
+}
 
 import { AgentInstallCard, listMissing } from "./agent-install-card";
 
@@ -57,6 +83,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
   sendMessage.mockReset();
   getAgentInstallStatus.mockReset();
+  startAgentInstallFlow.mockReset();
+  cancelAgentInstallFlow.mockReset();
+  FakeWebSocket.instances = [];
 });
 
 describe("AgentInstallCard", () => {
@@ -171,5 +200,96 @@ describe("AgentInstallCard", () => {
     expect(listMissing(["curl"])).toBe("curl");
     expect(listMissing(["curl", "bash"])).toBe("curl and bash");
     expect(listMissing(["a", "b", "c"])).toBe("a, b and c");
+  });
+
+  describe("Install from the card", () => {
+    const runnable = (over: Partial<AgentInstallStatus> = {}) => missing({ canRun: true, ...over });
+    const installWith = async (done: object) => {
+      vi.stubGlobal("WebSocket", FakeWebSocket);
+      getAgentInstallStatus.mockResolvedValue(runnable());
+      startAgentInstallFlow.mockResolvedValue({ flowId: "f-1" });
+      render();
+      await flush();
+      expect(container.textContent).toContain('Install it on "box" from here');
+      await act(async () => button("Install")!.click());
+      await flush();
+      expect(startAgentInstallFlow).toHaveBeenCalledWith(SERVER, "codex", "codex.standalone-sh");
+      const ws = FakeWebSocket.instances[0];
+      expect(ws.url).toBe("ws://hub/api/agent-install/flows/f-1/stream");
+      await act(async () => ws.emit({ type: "output", data: "Downloading…\r\n" }));
+      expect(container.textContent).toContain('Installing Codex on "box"');
+      expect(container.querySelector('[data-testid="terminal"]')).toBeTruthy();
+      expect(button("Cancel")).toBeTruthy();
+      await act(async () => ws.emit({ type: "done", ...done }));
+      await flush();
+    };
+
+    it("installed and not signed in: the sign-in card follows inline, no Resend of its own", async () => {
+      await installWith({ result: "succeeded", binary: { path: "/root/.local/bin/codex", version: "0.177.3" }, auth: { state: "missing" }, exitCode: 0 });
+      expect(container.textContent).toContain('Installed Codex 0.177.3 on "box"');
+      expect(container.textContent).toContain("Sign in to Codex");
+      expect(container.querySelector('[data-testid="login-card"]')!.textContent).toBe("sign in codex");
+      expect(button("Resend")).toBeUndefined();
+      expect(container.querySelector('[data-testid="agent-install-command"]')).toBeNull();
+    });
+
+    it("installed and signed in: Resend", async () => {
+      await installWith({ result: "succeeded", binary: { path: "/root/.local/bin/codex", version: "0.177.3" }, auth: { state: "ok" }, exitCode: 0 });
+      expect(container.querySelector('[data-testid="login-card"]')).toBeNull();
+      expect(button("Resend")).toBeTruthy();
+      expect(container.textContent).not.toContain("a sign-in card follows");
+    });
+
+    it("failed: the message, the installer's output and Try again", async () => {
+      await installWith({ result: "failed", exitCode: 0, message: "The installer finished, but codex wasn't found afterwards." });
+      expect(container.textContent).toContain("Install didn't complete");
+      expect(container.textContent).toContain("but codex wasn't found afterwards");
+      expect(container.querySelector('[data-testid="terminal"]')).toBeTruthy();
+      expect(button("Try again")).toBeTruthy();
+      expect(container.querySelector('[data-testid="agent-install-command"]')!.textContent).toBe(COMMAND);
+    });
+
+    it("cancel asks the machine; an install already running is re-attached", async () => {
+      vi.stubGlobal("WebSocket", FakeWebSocket);
+      getAgentInstallStatus.mockResolvedValue(runnable());
+      const { AgentInstallStartError } = await import("@/lib/api");
+      startAgentInstallFlow.mockRejectedValue(new AgentInstallStartError("busy", "install_in_progress", "f-9"));
+      cancelAgentInstallFlow.mockResolvedValue(undefined);
+      render();
+      await flush();
+      await act(async () => button("Install")!.click());
+      await flush();
+      expect(FakeWebSocket.instances[0].url).toBe("ws://hub/api/agent-install/flows/f-9/stream");
+      await act(async () => FakeWebSocket.instances[0].emit({ type: "output", data: "x" }));
+      await act(async () => button("Cancel")!.click());
+      expect(cancelAgentInstallFlow).toHaveBeenCalledWith("f-9");
+    });
+
+    it("a refused start says why and keeps the card usable", async () => {
+      getAgentInstallStatus.mockResolvedValue(runnable());
+      const { AgentInstallStartError } = await import("@/lib/api");
+      startAgentInstallFlow.mockRejectedValue(new AgentInstallStartError("A sign-in for this agent is in progress on this machine.", "login_in_progress"));
+      render();
+      await flush();
+      await act(async () => button("Install")!.click());
+      await flush();
+      expect(container.textContent).toContain("A sign-in for this agent is in progress");
+      expect(button("Install")).toBeTruthy();
+    });
+
+    it("no Install when the worker can't run it or the machine lacks a tool", async () => {
+      getAgentInstallStatus.mockResolvedValue(missing({ canRun: false }));
+      render();
+      await flush();
+      expect(button("Install")).toBeUndefined();
+      expect(button("Check again")).toBeTruthy();
+      getAgentInstallStatus.mockResolvedValue(runnable({
+        methods: [{ id: "codex.standalone-sh", label: "Standalone installer", display: COMMAND, available: false, missing: ["curl"] }],
+      }));
+      await act(async () => button("Check again")!.click());
+      await flush();
+      expect(button("Install")).toBeUndefined();
+      expect(container.textContent).toContain("This needs curl");
+    });
   });
 });
