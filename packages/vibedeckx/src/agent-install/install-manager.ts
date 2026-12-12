@@ -1,9 +1,14 @@
 /**
  * Worker-side agent CLI install flows (design: .dev/agent-install-design.md §5).
  *
- * Runs one of an agent's declared install methods in a PTY on this machine,
- * as the worker's own user — the identity the agent processes run under. The
+ * Runs one of an agent's declared install methods on this machine, as the
+ * worker's own user — the identity the agent processes run under. The
  * request names only a method id; what runs is the spec's fixed `run`.
+ *
+ * Over plain pipes, not a PTY, and without a controlling terminal: with a
+ * terminal the installers turn interactive (Codex's ends with "Start Codex
+ * now? [y/N]" read from the TTY and waits until the timeout). Without one all
+ * three run to the end unattended (measured, design §1.1).
  *
  * Success is decided by reading the install status after the installer
  * exited (the CLI is found AND reports a version), never by its exit code:
@@ -24,7 +29,8 @@ export interface InstallManagerDeps {
   platform: NodeJS.Platform;
   /** Is a command on this machine (fresh lookup)? */
   hasCommand(name: string): boolean;
-  spawnPty: PtySpawner;
+  /** Starts the installer over pipes, in its own process group (no controlling terminal). */
+  spawn: PtySpawner;
   /** The machine's install status, with the login status once installed. */
   readStatus(agentType: AgentType): Promise<AgentInstallStatus>;
   /** A sign-in for this agent on the machine: an install waits for it. */
@@ -92,13 +98,17 @@ export class AgentInstallManager {
       return { ok: false, status: 429, code: "too_many_flows", error: "Too many installs in progress on this machine." };
     }
 
-    const pty = this.deps.spawnPty(method.run.file, method.run.args, {
+    const pty = this.deps.spawn(method.run.file, method.run.args, {
       cwd: homedir(),
       env: ptyEnv(method.run.env),
       cols: 100,
       rows: 24,
     });
-    const flow = this.core.add(pty, { agentType, method }, { complete: (f) => this.complete(f) }, this.deps.timeoutMs ?? INSTALL_TIMEOUT_MS);
+    const flow = this.core.add(pty, { agentType, method }, {
+      // Pipe output has bare newlines; the card's terminal needs CR LF.
+      transformOutput: (_f, data) => data.replace(/\r?\n/g, "\r\n"),
+      complete: (f) => this.complete(f),
+    }, this.deps.timeoutMs ?? INSTALL_TIMEOUT_MS);
     this.deps.audit?.({ flowId: flow.id, agentType, methodId, event: "started" });
     return { ok: true, flowId: flow.id };
   }
@@ -116,7 +126,7 @@ export class AgentInstallManager {
     return this.core.subscribe(flowId, listener);
   }
 
-  /** An installer may ask y/n; the user answers in the terminal. */
+  /** Written to the installer's stdin (a `curl | sh` script reads the pipe, so this is rarely used). */
   write(flowId: string, data: string): void {
     this.core.write(flowId, data);
   }

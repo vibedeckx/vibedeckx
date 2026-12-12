@@ -38,7 +38,7 @@ function setup(status: AgentInstallStatus = INSTALLED, extra: Partial<InstallMan
     getSpec: getInstallSpec,
     platform: "linux",
     hasCommand: () => true,
-    spawnPty: (file, args, opts) => { const p = new FakePty(file, args, opts.env); ptys.push(p); return p; },
+    spawn: (file, args, opts) => { const p = new FakePty(file, args, opts.env); ptys.push(p); return p; },
     readStatus,
     audit,
     retainMs: 60_000,
@@ -58,13 +58,14 @@ function startOk(manager: AgentInstallManager, agent: Parameters<AgentInstallMan
 afterEach(() => { vi.useRealTimers(); });
 
 describe("AgentInstallManager", () => {
-  it("runs the spec's fixed command in a PTY and replays output + done (with the login status) to a late subscriber", async () => {
+  it("runs the spec's fixed command and replays output + done (with the login status) to a late subscriber", async () => {
     const { manager, ptys } = setup();
     const flowId = startOk(manager);
     expect(ptys[0].file).toBe("sh");
     expect(ptys[0].args).toEqual(["-c", "curl -fsSL https://chatgpt.com/codex/install.sh | sh"]);
     expect(ptys[0].env.TERM).toBe("xterm-256color");
-    ptys[0].print("Installing codex…\r\n");
+    // Pipe output has bare newlines; the terminal view gets CR LF.
+    ptys[0].print("Installing codex…\n");
     ptys[0].exit(0);
     await settle(); await settle();
     const events: InstallFlowEvent[] = [];

@@ -241,7 +241,7 @@ describe("agent-install worker flow routes", () => {
     });
     await app.register(agentInstallRoutes, {
       statusDeps: deps(),
-      managerDeps: { spawnPty: (f, a) => { const p = new FakePty(f, a); ptys.push(p); return p; } },
+      managerDeps: { spawn: (f, a) => { const p = new FakePty(f, a); ptys.push(p); return p; } },
     });
     await app.ready();
     try {
@@ -277,7 +277,7 @@ describe("agent-install worker flow routes", () => {
     });
     await app.register(agentInstallRoutes, {
       statusDeps: deps(),
-      managerDeps: { spawnPty: (f, a) => new FakePty(f, a), hasCommand: (n) => n !== "curl" || hasCurl },
+      managerDeps: { spawn: (f, a) => new FakePty(f, a), hasCommand: (n) => n !== "curl" || hasCurl },
     });
     await app.ready();
     try {
@@ -304,7 +304,7 @@ describe("agent-install worker flow routes", () => {
         runVersion: async () => ({ stdout: "0.0.20\n", stderr: "", exitCode: 0 }),
         readAuth: async () => ({ state: "missing" }),
       }),
-      managerDeps: { spawnPty: (f, a) => { const p = new FakePty(f, a); ptys.push(p); return p; } },
+      managerDeps: { spawn: (f, a) => { const p = new FakePty(f, a); ptys.push(p); return p; } },
     });
     await app.listen({ port: 0, host: "127.0.0.1" });
     try {

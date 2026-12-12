@@ -7,7 +7,7 @@
  * - Worker (`vibedeckx connect`): `GET /api/agent-install/:agentType` answers
  *   for this machine — is the CLI installed, which version, which install
  *   commands this machine can run, and (once installed) its login status.
- *   `POST …/flows` runs one of the spec's install methods in a PTY, chosen by
+ *   `POST …/flows` runs one of the spec's install methods, chosen by
  *   id only; `DELETE` cancels it; the channel streams its output and result.
  *   Never registered on a hub, so no request can make a hub install anything
  *   on itself.
@@ -23,11 +23,9 @@ import { homedir } from "node:os";
 import type { FastifyPluginAsync } from "fastify";
 import fp from "fastify-plugin";
 import WebSocket from "ws";
-import * as pty from "node-pty";
 import { isAgentType, invalidAgentTypeMessage, type AgentType } from "../agent-types.js";
-import { runStatusCommand } from "../agent-auth/flow-manager.js";
+import { pipeSpawner, runStatusCommand } from "../agent-auth/flow-manager.js";
 import { agentCliFlowsOf } from "../agent-auth/agent-cli-flows.js";
-import type { PtySpawner } from "../agent-auth/pty-flow-core.js";
 import { AgentInstallManager, type InstallManagerDeps } from "../agent-install/install-manager.js";
 import { describeInstallMethods, type AgentInstallStatus, type InstallFlowEvent } from "../protocol/agent-install.js";
 import { detectAgentBinary, getInstallSpec } from "../protocol/install-specs.js";
@@ -115,9 +113,6 @@ function audit(fields: Record<string, string>): void {
   console.log(`[AgentInstallAudit] ${Object.entries(fields).map(([k, v]) => `${k}=${v}`).join(" ")}`);
 }
 
-const nodePtySpawner: PtySpawner = (file, args, opts) =>
-  pty.spawn(file, args, { name: "xterm-256color", cols: opts.cols, rows: opts.rows, cwd: opts.cwd, env: opts.env });
-
 const routes: FastifyPluginAsync<AgentInstallRoutesOptions> = async (fastify, opts) => {
   if (fastify.isReverseConnectWorker) registerWorkerRoutes();
   else registerHubRoutes();
@@ -130,7 +125,7 @@ const routes: FastifyPluginAsync<AgentInstallRoutesOptions> = async (fastify, op
       getSpec: getInstallSpec,
       platform: deps.platform,
       hasCommand: deps.hasCommand,
-      spawnPty: nodePtySpawner,
+      spawn: pipeSpawner,
       readStatus: (agentType) => readInstallStatus(agentType, deps, { withAuth: true }),
       otherFlowFor: (agentType) => cliFlows.other("install", agentType),
       audit: ({ flowId, agentType, methodId, event }) => audit({ side: "worker", flow: flowId, agent: agentType, method: methodId, event }),
