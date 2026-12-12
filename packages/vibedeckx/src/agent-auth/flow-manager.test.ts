@@ -168,8 +168,9 @@ describe("AgentAuthFlowManager", () => {
 
   it("one flow per agent, at most three per machine", () => {
     const { manager } = setup();
-    expect(manager.start("fx", "fx.vercel-device").ok).toBe(true);
-    const first = [...(manager as unknown as { flows: Map<string, unknown> }).flows.keys()][0];
+    const started = manager.start("fx", "fx.vercel-device");
+    if (!started.ok) throw new Error("start failed");
+    const first = started.flowId;
     // The 409 names the running flow, so its owner can re-attach or cancel it.
     expect(manager.start("fx", "fx.grok")).toMatchObject({ ok: false, status: 409, flowId: first });
     expect(manager.start("codex", "codex.device").ok).toBe(true);

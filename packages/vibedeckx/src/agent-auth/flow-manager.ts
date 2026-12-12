@@ -28,7 +28,6 @@
  * Success is decided by re-running the agent's status command after the
  * process exits (`state === "ok"`), never by the exit code or output.
  */
-import { randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import http from "node:http";
 import { homedir } from "node:os";
@@ -47,20 +46,17 @@ import {
   type LoopbackExpectation,
   type StepMatch,
 } from "../protocol/agent-auth.js";
-import { killProcessTree, treeSpawnOptions } from "../utils/process-tree.js";
+import { treeSpawnOptions } from "../utils/process-tree.js";
 import { SecretRedactor } from "./redact.js";
+import { PtyFlowCore, type CoreFlow, type PtySpawner } from "./pty-flow-core.js";
 
 export const FLOW_TIMEOUT_MS = 15 * 60 * 1000;
-/** How long a finished flow stays readable for a late subscriber. */
-export const FLOW_RETAIN_AFTER_DONE_MS = 60 * 1000;
+export { FLOW_RETAIN_AFTER_DONE_MS, KILL_GRACE_MS } from "./pty-flow-core.js";
+export type { PtyLike, PtySpawner } from "./pty-flow-core.js";
 export const MAX_FLOWS_PER_MACHINE = 3;
-/** After SIGTERM, how long before SIGKILL; and again before the flow is closed without an exit. */
-export const KILL_GRACE_MS = 5 * 1000;
 const STATUS_TIMEOUT_MS = 30 * 1000;
 /** Without a matcher hit by then, a flow with matchers shows the terminal. */
 export const MATCH_FALLBACK_MS = 10 * 1000;
-/** Replay buffer cap; a login prints a few KB. Keeps the tail. */
-const MAX_OUTPUT_CHARS = 256 * 1024;
 /**
  * After the CLI accepted a pasted callback, how often / how many times its
  * status is re-read. Codex answers the callback with a 302 to its own
@@ -75,19 +71,6 @@ export const CALLBACK_TIMEOUT_MS = 30 * 1000;
 
 const TERMINAL_STEP: AuthStep = { kind: "raw_terminal", id: "terminal" };
 
-/** The slice of node-pty this module uses — injectable for tests. */
-export interface PtyLike {
-  pid: number;
-  onData(listener: (data: string) => void): unknown;
-  onExit(listener: (e: { exitCode: number; signal?: number }) => void): unknown;
-  write(data: string): void;
-  resize(cols: number, rows: number): void;
-  kill(signal?: string): void;
-  /** Close stdin (pipe mode only — a PTY has no end-of-input). */
-  endInput?(): void;
-}
-
-export type PtySpawner = (file: string, args: string[], opts: { cwd: string; env: Record<string, string>; cols: number; rows: number }) => PtyLike;
 export type StatusRunner = (file: string, args: string[], env: Record<string, string>) => Promise<CliOutput>;
 
 export interface FlowManagerDeps {
@@ -104,6 +87,11 @@ export interface FlowManagerDeps {
   runStatus?: StatusRunner;
   /** Deliver a validated loopback callback: ONE GET, redirects not followed. */
   deliverCallback?(url: string): Promise<{ status: number }>;
+  /**
+   * Another flow that runs this agent's CLI setup on the machine (an
+   * install): a sign-in waits for it. Null when there is none.
+   */
+  otherFlowFor?(agentType: AgentType): { kind: string; flowId: string } | null;
   /** Audit line (no input or output content). */
   audit?(entry: { flowId: string; agentType: AgentType; methodId: string; event: "started" | "input" | AuthFlowResult; step?: AuthStep["kind"] }): void;
   now?: () => number;
@@ -120,13 +108,13 @@ export interface CliCommand {
 
 export type FlowListener = (event: AuthFlowEvent) => void;
 
-interface Flow {
-  id: string;
+type AuthDone = Extract<AuthFlowEvent, { type: "done" }>;
+
+/** The login's own state; the core adds the process, output and lifecycle. */
+interface LoginFields {
   agentType: AgentType;
   method: AuthMethod;
-  pty: PtyLike;
   steps: AuthStep[];
-  output: string;
   /** Per matcher, its first hit (kept as is: an expiry is dated from that moment). */
   hits: Array<StepMatch | null>;
   /** From the loopback_paste hit: what a pasted callback must match. */
@@ -140,23 +128,13 @@ interface Flow {
    * or — after a fallback to the terminal — typed there by the user.
    */
   secretWritten: boolean;
-  /** The login process exited by itself with code 0 (no signal). */
-  cleanExit: boolean;
   redactor: SecretRedactor;
   /** Status re-reads after an accepted callback (see CALLBACK_CONFIRM_INTERVAL_MS). */
   confirmTimer: ReturnType<typeof setTimeout> | null;
   matchFallback: ReturnType<typeof setTimeout> | null;
-  done: Extract<AuthFlowEvent, { type: "done" }> | null;
-  /** Set by cancel/timeout before the kill, so the exit reports why. */
-  endReason: "cancelled" | "timeout" | null;
-  listeners: Set<FlowListener>;
-  timeout: ReturnType<typeof setTimeout> | null;
-  discard: ReturnType<typeof setTimeout> | null;
-  /** SIGKILL escalation / forced finish after a kill that did not end the process. */
-  killTimers: Array<ReturnType<typeof setTimeout>>;
-  /** True from the first finish() call — exit and a forced finish may race. */
-  finishing: boolean;
 }
+
+type Flow = CoreFlow<LoginFields, AuthDone>;
 
 export type FlowInputResult =
   | { ok: true; httpStatus?: number }
@@ -168,9 +146,16 @@ export type StartFlowResult =
   | { ok: false; status: 400 | 404 | 409 | 429; error: string; code: string; flowId?: string };
 
 export class AgentAuthFlowManager {
-  private flows = new Map<string, Flow>();
+  private readonly core: PtyFlowCore<LoginFields, AuthFlowEvent, AuthDone>;
 
-  constructor(private readonly deps: FlowManagerDeps) {}
+  constructor(private readonly deps: FlowManagerDeps) {
+    this.core = new PtyFlowCore({ label: "AgentAuth", retainMs: deps.retainMs });
+  }
+
+  /** The live sign-in for an agent on this machine, if any. */
+  runningFor(agentType: AgentType): string | null {
+    return this.core.live().find((f) => f.agentType === agentType)?.id ?? null;
+  }
 
   /**
    * `secret`: the API key for a `secretInput` method (required there, refused
@@ -187,10 +172,13 @@ export class AgentAuthFlowManager {
     } else if (opts.secret !== undefined) {
       return { ok: false, status: 400, code: "unexpected_secret", error: `${method.label} does not take a key.` };
     }
-    const live = [...this.flows.values()].filter((f) => !f.done);
+    const live = this.core.live();
     const running = live.find((f) => f.agentType === agentType);
     if (running) {
       return { ok: false, status: 409, code: "flow_in_progress", error: "A sign-in for this agent is already in progress on this machine.", flowId: running.id };
+    }
+    if (this.deps.otherFlowFor?.(agentType)) {
+      return { ok: false, status: 409, code: "install_in_progress", error: "This agent is being installed on this machine. Sign in once the install has finished." };
     }
     if (live.length >= MAX_FLOWS_PER_MACHINE) {
       return { ok: false, status: 429, code: "too_many_flows", error: "Too many sign-ins in progress on this machine." };
@@ -204,62 +192,49 @@ export class AgentAuthFlowManager {
     const pty = spawner(launch.file, launch.args, { cwd: homedir(), env, cols: 100, rows: 30 });
     const redactor = new SecretRedactor();
     if (secret) redactor.add(secret);
-    const flow: Flow = {
-      id: randomUUID(),
+    const fields: LoginFields = {
       agentType,
       method,
-      pty,
       // Structured methods start with nothing to show ("starting"); an
       // API-key method shows no steps at all unless it falls back.
       steps: method.matchers.length || method.secretInput ? [] : [TERMINAL_STEP],
-      output: "",
       hits: method.matchers.map(() => null),
       loopback: null,
       callback: "none",
       pendingSecret: secret,
       secretWritten: false,
-      cleanExit: false,
       redactor,
       confirmTimer: null,
       matchFallback: null,
-      done: null,
-      endReason: null,
-      listeners: new Set(),
-      timeout: null,
-      discard: null,
-      killTimers: [],
-      finishing: false,
     };
-    this.flows.set(flow.id, flow);
-    this.deps.audit?.({ flowId: flow.id, agentType, methodId, event: "started" });
-
-    pty.onData((data) => {
-      if (flow.done) return;
+    const flow = this.core.add(pty, fields, {
+      replayPrefix: (f) => [{ type: "steps", steps: f.steps }],
       // A tail that may be the start of a secret stays held until later
       // output decides it — never released on a timer (redact.ts).
-      this.appendOutput(flow, flow.redactor.push(data));
-    });
-    pty.onExit((e) => {
-      // node-pty reports a SIGTERM kill as { exitCode: 0, signal: 15 }: not clean.
-      flow.cleanExit = e?.exitCode === 0 && !e?.signal;
-      void this.finish(flow, command, spec);
-    });
+      transformOutput: (f, data) => f.redactor.push(data),
+      afterOutput: (f) => {
+        this.runMatchers(f);
+        this.writeSecretIfPrompted(f);
+      },
+      clearTimers: (f) => {
+        if (f.matchFallback) { clearTimeout(f.matchFallback); f.matchFallback = null; }
+        if (f.confirmTimer) { clearTimeout(f.confirmTimer); f.confirmTimer = null; }
+      },
+      complete: (f) => this.complete(f, command, spec),
+    }, this.deps.timeoutMs ?? FLOW_TIMEOUT_MS);
+    this.deps.audit?.({ flowId: flow.id, agentType, methodId, event: "started" });
+
     if (!method.pty && flow.pendingSecret !== null) {
       // Pipe mode (`codex login --with-api-key`): the key, then end-of-input.
       try {
         pty.write(`${flow.pendingSecret}\n`);
         pty.endInput?.();
         flow.secretWritten = true;
-      } catch { /* exited; finish() reports it */ }
+      } catch { /* exited; complete() reports it */ }
       flow.pendingSecret = null;
     } else {
       this.writeSecretIfPrompted(flow);
     }
-    flow.timeout = setTimeout(() => {
-      flow.endReason ??= "timeout";
-      this.kill(flow);
-    }, this.deps.timeoutMs ?? FLOW_TIMEOUT_MS);
-    flow.timeout.unref?.();
     if (method.pty && (method.matchers.length || flow.pendingSecret !== null)) {
       flow.matchFallback = setTimeout(() => {
         flow.matchFallback = null;
@@ -267,7 +242,7 @@ export class AgentAuthFlowManager {
         // An API-key prompt that never came: the key is not typed blind.
         flow.pendingSecret = null;
         flow.steps = [TERMINAL_STEP];
-        this.emit(flow, { type: "steps", steps: flow.steps });
+        this.core.emit(flow, { type: "steps", steps: flow.steps });
       }, this.deps.matchFallbackMs ?? MATCH_FALLBACK_MS);
       flow.matchFallback.unref?.();
     }
@@ -297,17 +272,12 @@ export class AgentAuthFlowManager {
   }
 
   has(flowId: string): boolean {
-    return this.flows.has(flowId);
+    return this.core.has(flowId);
   }
 
   /** False when the flow is unknown (never existed, or discarded). */
   cancel(flowId: string): boolean {
-    const flow = this.flows.get(flowId);
-    if (!flow) return false;
-    if (flow.done) return true;
-    flow.endReason ??= "cancelled";
-    this.kill(flow);
-    return true;
+    return this.core.cancel(flowId);
   }
 
   /**
@@ -316,16 +286,7 @@ export class AgentAuthFlowManager {
    * null for an unknown flow.
    */
   subscribe(flowId: string, listener: FlowListener): (() => void) | null {
-    const flow = this.flows.get(flowId);
-    if (!flow) return null;
-    listener({ type: "steps", steps: flow.steps });
-    if (flow.output) listener({ type: "output", data: flow.output });
-    if (flow.done) {
-      listener(flow.done);
-      return () => {};
-    }
-    flow.listeners.add(listener);
-    return () => { flow.listeners.delete(listener); };
+    return this.core.subscribe(flowId, listener);
   }
 
   /**
@@ -335,7 +296,7 @@ export class AgentAuthFlowManager {
    * is never logged; the audit records only that input happened.
    */
   async input(flowId: string, stepId: unknown, raw: unknown): Promise<FlowInputResult> {
-    const flow = this.flows.get(flowId);
+    const flow = this.core.get(flowId);
     if (!flow) return { ok: false, status: 404, code: "not_found", error: "Sign-in not found" };
     if (flow.done || flow.finishing) return { ok: false, status: 409, code: "flow_ended", error: "This sign-in has already ended." };
     const step = flow.steps.find((s) => s.id === stepId);
@@ -346,7 +307,7 @@ export class AgentAuthFlowManager {
       const value = cleanTextInput(raw);
       if (!value) return { ok: false, status: 400, code: "invalid_input", error: "Paste the code as a single line." };
       flow.redactor.add(value);
-      try { flow.pty.write(`${value}\r`); } catch { /* exited; finish() reports it */ }
+      try { flow.pty.write(`${value}\r`); } catch { /* exited; complete() reports it */ }
       this.auditInput(flow, step.kind);
       return { ok: true };
     }
@@ -374,46 +335,30 @@ export class AgentAuthFlowManager {
   }
 
   write(flowId: string, data: string): void {
-    const flow = this.flows.get(flowId);
+    const flow = this.core.get(flowId);
     if (!flow || flow.done) return;
-    try {
-      flow.pty.write(data);
-      // An API-key method that fell back to the terminal: the user typed the
-      // key there. The clean exit and the status still have to confirm it.
-      if (flow.method.secretInput && flow.pendingSecret === null && data.length > 0) flow.secretWritten = true;
-    } catch { /* exited */ }
+    // An API-key method that fell back to the terminal: the user typed the
+    // key there. The clean exit and the status still have to confirm it.
+    if (this.core.write(flowId, data) && flow.method.secretInput && flow.pendingSecret === null && data.length > 0) {
+      flow.secretWritten = true;
+    }
   }
 
   resize(flowId: string, cols: number, rows: number): void {
-    const flow = this.flows.get(flowId);
-    if (!flow || flow.done) return;
-    if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 10 || rows < 2 || cols > 500 || rows > 200) return;
-    try { flow.pty.resize(cols, rows); } catch { /* exited */ }
+    this.core.resize(flowId, cols, rows);
   }
 
   /** Kill every live flow (worker shutdown). */
   shutdown(): void {
-    for (const flow of this.flows.values()) {
-      if (!flow.done) { flow.endReason ??= "cancelled"; this.kill(flow); }
-      if (flow.timeout) clearTimeout(flow.timeout);
-      if (flow.matchFallback) clearTimeout(flow.matchFallback);
-      if (flow.confirmTimer) clearTimeout(flow.confirmTimer);
-      if (flow.discard) clearTimeout(flow.discard);
-      for (const t of flow.killTimers) clearTimeout(t);
-    }
+    this.core.shutdown();
   }
 
-  private async finish(flow: Flow, command: CliCommand, spec: AgentAuthSpec): Promise<void> {
-    if (flow.done || flow.finishing) return;
-    flow.finishing = true;
-    if (flow.timeout) { clearTimeout(flow.timeout); flow.timeout = null; }
-    if (flow.matchFallback) { clearTimeout(flow.matchFallback); flow.matchFallback = null; }
-    for (const t of flow.killTimers) clearTimeout(t);
-    flow.killTimers = [];
-    if (flow.confirmTimer) { clearTimeout(flow.confirmTimer); flow.confirmTimer = null; }
+  private async complete(flow: Flow, command: CliCommand, spec: AgentAuthSpec): Promise<AuthDone> {
     // Held output that may still be part of a secret is masked, not released.
-    this.appendOutput(flow, flow.redactor.flush());
+    this.core.append(flow, flow.redactor.flush());
     flow.pendingSecret = null;
+    // node-pty reports a SIGTERM kill as { exitCode: 0, signal: 15 }: not clean.
+    const cleanExit = flow.exit?.exitCode === 0 && !flow.exit.signal;
     let status: AuthStatus;
     try {
       status = spec.status.parse(await this.status()(command.file, [...command.args, ...spec.status.argv], this.env()));
@@ -425,7 +370,7 @@ export class AgentAuthFlowManager {
     // An API key counts only when THIS run took it: the key reached the CLI
     // and the CLI exited cleanly. An older login on the machine also reads as
     // ok, and must not pass a key that was never saved as saved.
-    const keyNotSaved = flow.method.secretInput !== undefined && !(flow.secretWritten && flow.cleanExit);
+    const keyNotSaved = flow.method.secretInput !== undefined && !(flow.secretWritten && cleanExit);
     if (status.state === "ok" && !keyNotSaved) {
       // Even a cancelled flow may have completed the login first; the status
       // is the only truth.
@@ -442,21 +387,8 @@ export class AgentAuthFlowManager {
       result = "failed";
       message = status.detail ? `Still not signed in: ${status.detail}` : "Still not signed in.";
     }
-    flow.done = { type: "done", result, status, ...(message ? { message } : {}) };
     this.deps.audit?.({ flowId: flow.id, agentType: flow.agentType, methodId: flow.method.id, event: result });
-    this.emit(flow, flow.done);
-    flow.listeners.clear();
-    flow.discard = setTimeout(() => this.flows.delete(flow.id), this.deps.retainMs ?? FLOW_RETAIN_AFTER_DONE_MS);
-    flow.discard.unref?.();
-  }
-
-  /** Buffer (for replay) and stream an already-redacted piece of output, then re-read it. */
-  private appendOutput(flow: Flow, data: string): void {
-    if (!data) return;
-    flow.output = (flow.output + data).slice(-MAX_OUTPUT_CHARS);
-    this.emit(flow, { type: "output", data });
-    this.runMatchers(flow);
-    this.writeSecretIfPrompted(flow);
+    return { type: "done", result, status, ...(message ? { message } : {}) };
   }
 
   /**
@@ -482,7 +414,7 @@ export class AgentAuthFlowManager {
     const hits = flow.hits.filter((h): h is StepMatch => h !== null);
     flow.steps = hits.map((h) => h.step);
     flow.loopback = hits.find((h) => h.loopback)?.loopback ?? null;
-    this.emit(flow, { type: "steps", steps: flow.steps });
+    this.core.emit(flow, { type: "steps", steps: flow.steps });
   }
 
   /** PTY API-key methods: type the key once the CLI's (hidden-input) prompt is up. */
@@ -496,13 +428,13 @@ export class AgentAuthFlowManager {
     try {
       flow.pty.write(`${secret}\r`);
       flow.secretWritten = true;
-    } catch { /* exited; finish() reports it */ }
+    } catch { /* exited; complete() reports it */ }
   }
 
   /**
    * After an accepted callback, re-read the status a few times; once it is
    * ok, end the CLI, which may still be waiting for a follow-up request that
-   * will never come (Codex: its `/success` page). finish() then reports
+   * will never come (Codex: its `/success` page). complete() then reports
    * success from the status, as for any exit.
    */
   private confirmAfterCallback(flow: Flow, attemptsLeft: number): void {
@@ -519,7 +451,7 @@ export class AgentAuthFlowManager {
         } catch { /* try again */ }
       }
       if (flow.done || flow.finishing) return;
-      if (ok) this.kill(flow);
+      if (ok) this.core.kill(flow);
       else this.confirmAfterCallback(flow, attemptsLeft - 1);
     }, this.deps.callbackConfirmIntervalMs ?? CALLBACK_CONFIRM_INTERVAL_MS);
     flow.confirmTimer.unref?.();
@@ -533,40 +465,8 @@ export class AgentAuthFlowManager {
     return this.deps.now?.() ?? Date.now();
   }
 
-  private emit(flow: Flow, event: AuthFlowEvent): void {
-    for (const listener of flow.listeners) {
-      try { listener(event); } catch { /* a broken subscriber must not stop the flow */ }
-    }
-  }
-
-  private kill(flow: Flow, command?: CliCommand, spec?: AgentAuthSpec): void {
-    // The CLI may have spawned helpers (a local callback server); take the tree.
-    if (!killProcessTree(flow.pty.pid, "SIGTERM")) {
-      try { flow.pty.kill(); } catch { /* already gone */ }
-    }
-    if (flow.killTimers.length) return;
-    // A CLI that ignores SIGTERM must not hold this agent's slot forever:
-    // escalate, then close the flow even if no exit is ever reported.
-    const escalate = setTimeout(() => {
-      if (flow.done || flow.finishing) return;
-      if (!killProcessTree(flow.pty.pid, "SIGKILL")) {
-        try { flow.pty.kill("SIGKILL"); } catch { /* already gone */ }
-      }
-    }, KILL_GRACE_MS);
-    const force = setTimeout(() => {
-      if (flow.done || flow.finishing) return;
-      console.warn(`[AgentAuth] flow ${flow.id}: no exit after kill; closing it`);
-      void this.finish(flow, command ?? this.deps.resolveCommand(flow.agentType) ?? { file: "", args: [] }, spec ?? this.deps.getSpec(flow.agentType));
-    }, KILL_GRACE_MS * 2);
-    escalate.unref?.();
-    force.unref?.();
-    flow.killTimers.push(escalate, force);
-  }
-
   private env(extra?: Record<string, string>): Record<string, string> {
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (typeof v === "string") env[k] = v;
-    return { ...env, TERM: "xterm-256color", ...extra };
+    return ptyEnv(extra);
   }
 
   private spawn(): PtySpawner {
@@ -577,6 +477,13 @@ export class AgentAuthFlowManager {
   private status(): StatusRunner {
     return this.deps.runStatus ?? runStatusCommand;
   }
+}
+
+/** The worker's environment for a CLI in a PTY. */
+export function ptyEnv(extra?: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (typeof v === "string") env[k] = v;
+  return { ...env, TERM: "xterm-256color", ...extra };
 }
 
 /**
