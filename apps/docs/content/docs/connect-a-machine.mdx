@@ -16,11 +16,13 @@ Install Claude Code, Codex or fx on the machine that runs your sessions, and sig
 You don't need a terminal on the machine to sign in. When an agent isn't signed in, the message you sent ends with a sign-in card instead of an error. **Sign in** runs the agent's own login command on that machine, as the user running the worker, so it signs the agent in for every session on that machine. If the agent is already signed in there (for example, from another session), the card says so; **Sign in again** runs the login anyway.
 
 - **Device-code logins** (Codex's ChatGPT sign-in, fx's Vercel AI Gateway sign-in): the card shows **Open sign-in page** and the one-time code with a **Copy** button and, when the agent states it, how long the code stays valid. Approve in your own browser; the card turns to signed in by itself. The code is shown even if you open the card after the agent printed it.
-- **Other logins** (Claude Code, fx's Grok sign-in): the card shows the login's terminal. Open the link from it and paste the code you get back into the terminal.
+- **Paste-a-code logins** (Claude Code, fx's Grok sign-in): open the sign-in page from the card, sign in, then paste the code the page shows into the card's box and click **Submit**.
+- **Browser logins that return to the machine** (Codex's browser sign-in, fx's ChatGPT and Google sign-ins): these logins finish by sending your browser to `localhost` on the machine, which your own browser can't reach, so the last page won't load. That's expected: copy that page's full address from the address bar and paste it into the card. Vibedeckx only delivers an address that matches the sign-in the card started (same port, same `state`) and makes one request with it; anything else is refused. For Codex, the device-code sign-in is simpler when you have the choice.
+- **API keys** (an OpenAI API key for Codex; an AI Gateway or Gemini API key for fx): pick the key method under **Use another method**, paste the key and click **Save key**. The agent stores the key on the machine as it would with its own `--api-key` login. Vibedeckx passes the key and any code or address you paste straight to the machine and doesn't keep or log them.
 
-**Use terminal instead** switches a device-code login to the terminal; the card also falls back to the terminal by itself when it can't recognise the link and code. When an agent offers several ways to sign in, **Use another method** switches between them, including while one is in progress. **Cancel** stops the login.
+**Use terminal instead** switches a login to its terminal; the card also falls back to the terminal by itself when it can't recognise what the agent printed. When an agent offers several ways to sign in, **Use another method** switches between them, including while one is in progress. **Cancel** stops the login.
 
-Signing in doesn't resend anything: click **Resend** to send the message whose turn failed again. **Resend** also works after you signed in some other way. Logins whose browser redirect goes back to the machine itself (fx's ChatGPT sign-in, Codex's browser sign-in) can't be completed from the card yet; run them on the machine.
+Signing in doesn't resend anything: click **Resend** to send the message whose turn failed again. **Resend** also works after you signed in some other way.
 
 ### fx (experimental)
 
@@ -33,7 +35,7 @@ curl -fsSL https://fx.sh/setup.sh | bash
 fx login vercel
 ```
 
-The installer uses `~/.local/bin`. `fx login` signs in to Vercel AI Gateway; fx also offers `fx login codex`, `fx login grok` and `fx login vercel --api-key`. Use `fx status --json` and `fx doctor --json` to inspect the selected provider and diagnose authentication failures. You can also [sign in from a session](#sign-in-from-a-session). Keep the original login and profile available to the worker user: Linux Gateway OAuth uses `~/.fx/auth.json`, while other login methods may use different files or the macOS Keychain. `~/.fx/api-key` is not the only credential location. In a container, keep the home volume so the `.fx` profile survives recreation.
+The installer uses `~/.local/bin`. `fx login` signs in to Vercel AI Gateway; fx also offers `fx login codex`, `fx login grok`, `fx login google` and `--api-key` variants. Use `fx status --json` and `fx doctor --json` to inspect the selected provider and diagnose authentication failures. You can also [sign in from a session](#sign-in-from-a-session). Keep the original login and profile available to the worker user: Linux Gateway OAuth uses `~/.fx/auth.json`, while other login methods may use different files or the macOS Keychain. `~/.fx/api-key` is not the only credential location. In a container, keep the home volume so the `.fx` profile survives recreation.
 
 Vibedeckx records the CLI version for troubleshooting and disables fx's background auto-upgrade for the processes it starts. You can upgrade fx yourself; versions are not restricted to a tested list.
 

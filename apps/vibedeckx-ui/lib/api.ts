@@ -1495,8 +1495,10 @@ export async function getAgentModels(scope: ModelListScope, agentType: AgentType
 export interface AgentAuthMethod {
   id: string;
   label: string;
-  /** False when it cannot be completed in-window yet (browser callback to the machine's localhost). */
+  /** False when it cannot be completed in-window. */
   available: boolean;
+  /** An API-key method: ask for the key (labelled so) and send it with the start request. */
+  secretInput?: { label: string };
 }
 
 export interface AgentAuthStatus {
@@ -1536,20 +1538,25 @@ export async function getAgentAuthMethods(agentType: AgentType): Promise<{ metho
 
 /**
  * `skipIfSignedIn`: when the agent already reports a login on that machine,
- * answer `alreadySignedIn` instead of running the login command.
+ * answer `alreadySignedIn` instead of running the login command. `secret`:
+ * the API key for a `secretInput` method — relayed to the machine, never stored.
  */
 export async function startAgentAuthFlow(
   serverId: string,
   agentType: AgentType,
   methodId: string,
-  opts: { skipIfSignedIn?: boolean } = {},
+  opts: { skipIfSignedIn?: boolean; secret?: string } = {},
 ): Promise<{ flowId: string } | { alreadySignedIn: true; status: AgentAuthStatus }> {
   const res = await authFetch(
     `${getApiBase()}/api/remote-servers/${encodeURIComponent(serverId)}/agent-auth/${encodeURIComponent(agentType)}/flows`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ methodId, ...(opts.skipIfSignedIn ? { skipIfSignedIn: true } : {}) }),
+      body: JSON.stringify({
+        methodId,
+        ...(opts.skipIfSignedIn ? { skipIfSignedIn: true } : {}),
+        ...(opts.secret !== undefined ? { secret: opts.secret } : {}),
+      }),
     },
   );
   const data = await res.json().catch(() => ({}));
@@ -1562,6 +1569,23 @@ export async function startAgentAuthFlow(
   }
   if (data.alreadySignedIn === true) return { alreadySignedIn: true, status: data.status ?? { state: "ok" } };
   return { flowId: data.flowId };
+}
+
+/**
+ * Answer an `ask_text` (a pasted code) or `loopback_paste` (the callback
+ * address) step. `httpStatus`: for a callback, what the CLI on the machine
+ * answered (>= 400: it refused that address). Throws with the machine's
+ * reason when the input was not accepted.
+ */
+export async function submitAgentAuthInput(flowId: string, stepId: string, value: string): Promise<{ httpStatus?: number }> {
+  const res = await authFetch(`${getApiBase()}/api/agent-auth/flows/${encodeURIComponent(flowId)}/input`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ stepId, value }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "Couldn't send it to the machine.");
+  return typeof data.httpStatus === "number" ? { httpStatus: data.httpStatus } : {};
 }
 
 /** Throws when the machine did not accept the cancel (the flow keeps running). */

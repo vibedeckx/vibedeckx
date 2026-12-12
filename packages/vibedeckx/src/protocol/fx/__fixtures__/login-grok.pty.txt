@@ -1,0 +1,5 @@
+Open this URL to sign in with Grok:
+https://auth.x.ai/oauth2/authorize?response_type=code&client_id=b1a00492-073a-47ea-816f-4c329264a828&redirect_uri=http%3A%2F%2F127.0.0.1%3A45469%2Fcallback&scope=openid%20profile%20email%20offline_access%20grok-cli%3Aaccess%20api%3Aaccess&code_challenge=CHALLENGE_fixture&code_challenge_method=S256&state=STATE_fixture_0123456789&referrer=fx
+
+Waiting for browser authorization...
+Paste the code shown by xAI and press enter if the browser doesn't return.

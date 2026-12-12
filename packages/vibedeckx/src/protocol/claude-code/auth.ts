@@ -1,5 +1,5 @@
 import { CLAUDE_NPM_PACKAGE } from "./schema.js";
-import { errorText, parseJsonObject, type AgentAuthSpec, type AuthStatus, type CliOutput } from "../agent-auth.js";
+import { askTextMatcher, authorizeUrlMatcher, errorText, parseJsonObject, type AgentAuthSpec, type StepMatcher, type AuthStatus, type CliOutput } from "../agent-auth.js";
 
 /**
  * `claude auth status --json` (measured, 2.1.333): logged out →
@@ -31,6 +31,17 @@ export function isClaudeAuthError(raw: unknown): boolean {
   return /\bnot logged in\b.*\/login\b|\bplease run \/login\b|\binvalid api key\b.*\/login\b/i.test(text);
 }
 
+/**
+ * `claude auth login` (recorded: __fixtures__/login-claudeai.pty.txt): the
+ * link under `If the browser didn't open, visit:` (an OSC 8 hyperlink), then
+ * `Paste code here if prompted >` with no line break. The pasted code is
+ * echoed back by the CLI — the flow redacts it.
+ */
+export const CLAUDE_LOGIN_MATCHERS: StepMatcher[] = [
+  authorizeUrlMatcher({ url: /visit:[^\n]*\n\s*(https:\/\/\S+)[ \t]*\n/i }),
+  askTextMatcher({ prompt: /Paste code here if prompted\s*>/i, label: "Authorization code from the sign-in page" }),
+];
+
 export const claudeAuthSpec: AgentAuthSpec = {
   agentType: "claude-code",
   manualCommand: "claude auth login",
@@ -41,6 +52,7 @@ export const claudeAuthSpec: AgentAuthSpec = {
   },
   methods: [
     // Prints the claude.ai URL, then `Paste code here if prompted >`.
-    { id: "claude.claudeai", label: "Claude account (paste code)", argv: ["auth", "login"], pty: true, matchers: [] },
+    { id: "claude.claudeai", label: "Claude account", argv: ["auth", "login"], pty: true, matchers: CLAUDE_LOGIN_MATCHERS },
+    { id: "claude.console", label: "Anthropic Console (API billing)", argv: ["auth", "login", "--console"], pty: true, matchers: CLAUDE_LOGIN_MATCHERS },
   ],
 };

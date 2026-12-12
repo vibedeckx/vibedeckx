@@ -195,7 +195,7 @@ export const WORKER_CAPABILITIES: Record<string, WorkerCapability> = {
   // plain text hint and never asks — no terminal fallback by design. These
   // routes are registered only on a `vibedeckx connect` worker.
   "http:POST /api/agent-auth/:param/flows": { since: "0.3.63", summary: "agent 登录:在 PTY 中启动登录 flow" },
-  "http:POST /api/agent-auth/flows/:param/input": { since: "0.3.63", summary: "agent 登录:结构化步骤输入(P1 无此类步骤,恒 409)" },
+  "http:POST /api/agent-auth/flows/:param/input": { since: "0.3.63", summary: "agent 登录:结构化步骤输入(ask_text 写 stdin / loopback_paste 校验后对本机回调发一次 GET)" },
   "http:DELETE /api/agent-auth/flows/:param": { since: "0.3.63", summary: "agent 登录:取消 flow(杀进程树)" },
   "ws:/api/agent-auth/flows/:param": { since: "0.3.63", summary: "agent 登录:flow 事件+PTY 字节(首次订阅补发)" },
 

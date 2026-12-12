@@ -1,14 +1,16 @@
 import { CODEX_NPM_PACKAGE } from "./schema.js";
-import { deviceCodeMatcher, errorText, type AgentAuthSpec, type AuthStatus, type CliOutput } from "../agent-auth.js";
+import { authorizeUrlMatcher, deviceCodeMatcher, errorText, loopbackPasteMatcher, type AgentAuthSpec, type AuthStatus, type CliOutput } from "../agent-auth.js";
 
 /**
  * `codex login status` (measured, codex-cli 0.175): logged out → stdout EMPTY,
  * `Not logged in` on STDERR, exit 1. Logged in → `Logged in using ChatGPT`
- * (or `... using an API key`). Both streams are read.
+ * (or `... using an API key`); after `--with-api-key` it is `API key configured
+ * - ***` on stderr, exit 0 (measured 2026-12-12). Both streams are read.
  */
 export function parseCodexStatus(out: CliOutput): AuthStatus {
   const text = `${out.stdout}\n${out.stderr}`;
   if (/\bnot logged in\b/i.test(text)) return { state: "missing" };
+  if (/\bAPI key configured\b/i.test(text)) return { state: "ok", method: "api_key" };
   const loggedIn = /\blogged in using (?:an? )?([^\r\n]+)/i.exec(text);
   if (loggedIn) {
     const how = loggedIn[1].trim().replace(/[.\s]+$/, "");
@@ -70,6 +72,13 @@ export const CODEX_DEVICE_MATCHER = deviceCodeMatcher({
   expiresInMinutes: /one-time code[^\n]*expires in (\d+) minutes?/i,
 });
 
+/**
+ * `codex login` (recorded: __fixtures__/login-browser.pty.txt): a local login
+ * server on :1455 and the authorize URL (redirect_uri
+ * `http://127.0.0.1:1455/auth/callback`) after a blank line.
+ */
+const CODEX_BROWSER_URL = /navigate to this URL[^\n]*\n\s*(https:\/\/\S+)[ \t]*\n/i;
+
 export const codexAuthSpec: AgentAuthSpec = {
   agentType: "codex",
   manualCommand: "codex login",
@@ -87,7 +96,22 @@ export const codexAuthSpec: AgentAuthSpec = {
       pty: true,
       matchers: [CODEX_DEVICE_MATCHER],
     },
-    // Callback on the worker's localhost:1455 — needs loopback_paste (P3).
-    { id: "codex.browser", label: "ChatGPT (browser)", argv: ["login"], pty: true, matchers: [], needsLoopbackCallback: true },
+    // Callback on the worker's localhost:1455 — the user pastes it back.
+    {
+      id: "codex.browser",
+      label: "ChatGPT (browser)",
+      argv: ["login"],
+      pty: true,
+      matchers: [authorizeUrlMatcher({ url: CODEX_BROWSER_URL }), loopbackPasteMatcher({ url: CODEX_BROWSER_URL })],
+    },
+    // `--with-api-key` refuses a TTY: the key goes in over a pipe, then EOF.
+    {
+      id: "codex.api-key",
+      label: "OpenAI API key",
+      argv: ["login", "--with-api-key"],
+      pty: false,
+      matchers: [],
+      secretInput: { label: "OpenAI API key" },
+    },
   ],
 };

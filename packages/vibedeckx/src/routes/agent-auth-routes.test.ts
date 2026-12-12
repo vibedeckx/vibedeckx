@@ -55,7 +55,10 @@ describe("agent-auth hub routes", () => {
     expect(res.json().methods).toEqual([
       { id: "fx.vercel-device", label: expect.any(String), available: true },
       { id: "fx.grok", label: expect.any(String), available: true },
-      { id: "fx.codex", label: expect.any(String), available: false },
+      { id: "fx.codex", label: expect.any(String), available: true },
+      { id: "fx.google", label: expect.any(String), available: true },
+      { id: "fx.vercel-key", label: expect.any(String), available: true, secretInput: { label: "AI Gateway API key" } },
+      { id: "fx.google-key", label: expect.any(String), available: true, secretInput: { label: "Gemini API key" } },
     ]);
   });
 
@@ -133,8 +136,27 @@ describe("agent-auth hub routes", () => {
     sendHttpRequest.mockResolvedValueOnce({ ok: false, status: 409, data: { code: "no_input_step" } });
     const res = await app.inject({ method: "POST", url: "/api/agent-auth/flows/flow-1/input", payload: { stepId: "s", value: "SECRET-VALUE" } });
     expect(res.statusCode).toBe(409);
-    expect(sendHttpRequest).toHaveBeenLastCalledWith(mine, "POST", "/api/agent-auth/flows/flow-1/input", { stepId: "s", value: "SECRET-VALUE" }, undefined, expect.anything());
+    expect(sendHttpRequest).toHaveBeenLastCalledWith(mine, "POST", "/api/agent-auth/flows/flow-1/input", { stepId: "s", value: "SECRET-VALUE" }, 45_000, expect.anything());
+    // Only the worker's own answer fields come back — even a worker echoing the value is not passed through.
+    sendHttpRequest.mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true, httpStatus: 302, value: "SECRET-VALUE" } });
+    const ok = await app.inject({ method: "POST", url: "/api/agent-auth/flows/flow-1/input", payload: { stepId: "s", value: "SECRET-VALUE" } });
+    expect(ok.json()).toEqual({ ok: true, httpStatus: 302 });
     expect(JSON.stringify(log.mock.calls)).not.toContain("SECRET-VALUE");
+    expect(JSON.stringify(log.mock.calls)).toContain("event=input");
+    log.mockRestore();
+  });
+
+  it("relays an API key to the worker for a key method only, never logging it", async () => {
+    const log = vi.spyOn(console, "log");
+    const post = (payload: object) => app.inject({ method: "POST", url: `/api/remote-servers/${mine}/agent-auth/codex/flows`, payload });
+    expect((await post({ methodId: "codex.api-key" })).statusCode).toBe(400);
+    expect(sendHttpRequest).not.toHaveBeenCalled();
+    expect((await post({ methodId: "codex.api-key", secret: "sk-SECRET-KEY" })).statusCode).toBe(201);
+    expect(sendHttpRequest).toHaveBeenLastCalledWith(mine, "POST", "/api/agent-auth/codex/flows", { methodId: "codex.api-key", secret: "sk-SECRET-KEY" }, undefined, expect.anything());
+    // A stray `secret` on another method is not forwarded.
+    await post({ methodId: "codex.device", secret: "sk-SECRET-KEY" });
+    expect(sendHttpRequest).toHaveBeenLastCalledWith(mine, "POST", "/api/agent-auth/codex/flows", { methodId: "codex.device" }, undefined, expect.anything());
+    expect(JSON.stringify(log.mock.calls)).not.toContain("SECRET-KEY");
     log.mockRestore();
   });
 });
@@ -191,9 +213,44 @@ describe("agent-auth worker routes", () => {
     expect((await app.inject({ method: "DELETE", url: `/api/agent-auth/flows/${flowId}` })).statusCode).toBe(200);
     await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: "done", result: "succeeded" }));
     expect((await app.inject({ method: "DELETE", url: "/api/agent-auth/flows/nope" })).statusCode).toBe(404);
-    // P1 has no structured-input step: an explicit refusal, not a 404.
+    // An ended flow takes no more input.
     expect((await app.inject({ method: "POST", url: `/api/agent-auth/flows/${flowId}/input`, payload: { stepId: "x", value: "y" } })).statusCode).toBe(409);
     ws.close();
+  });
+
+  it("loopback_paste: delivers a valid callback with ONE real GET and never follows the redirect", async () => {
+    const { createServer } = await import("node:http");
+    const hits: string[] = [];
+    const cli = createServer((req, res) => {
+      hits.push(req.url ?? "");
+      // What a CLI's callback server does after the exchange — must not be followed.
+      res.writeHead(302, { location: `http://127.0.0.1:${(cli.address() as { port: number }).port}/success` });
+      res.end();
+    });
+    await new Promise<void>((r) => cli.listen(0, "127.0.0.1", r));
+    const cliPort = (cli.address() as { port: number }).port;
+    try {
+      const created = await app.inject({ method: "POST", url: "/api/agent-auth/fx/flows", payload: { methodId: "fx.codex" } });
+      const { flowId } = created.json();
+      const redirect = encodeURIComponent(`http://127.0.0.1:${cliPort}/auth/callback`);
+      printed(`Open this URL to sign in with Codex:\r\nhttps://auth.openai.com/oauth/authorize?redirect_uri=${redirect}&state=ST4TE\r\n`);
+      const input = (value: string) => app.inject({ method: "POST", url: `/api/agent-auth/flows/${flowId}/input`, payload: { stepId: "loopback", value } });
+
+      const forged = await input(`http://127.0.0.1:${cliPort}/auth/callback?code=c&state=FORGED`);
+      expect(forged.statusCode).toBe(400);
+      expect(forged.json().code).toBe("invalid_callback");
+      expect(hits).toEqual([]);
+
+      const good = await input(`http://localhost:${cliPort}/auth/callback?code=c&state=ST4TE`);
+      expect(good.statusCode, good.body).toBe(200);
+      expect(good.json()).toEqual({ ok: true, httpStatus: 302 });
+      expect(hits).toEqual(["/auth/callback?code=c&state=ST4TE"]);
+      expect((await input(`http://localhost:${cliPort}/auth/callback?code=c&state=ST4TE`)).statusCode).toBe(409);
+      expect(hits).toHaveLength(1);
+      await app.inject({ method: "DELETE", url: `/api/agent-auth/flows/${flowId}` });
+    } finally {
+      cli.close();
+    }
   });
 
   it("skipIfSignedIn answers alreadySignedIn without running the login, and runs it when signed out", async () => {

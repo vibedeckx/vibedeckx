@@ -34,6 +34,10 @@ describe("auth status parsing (recorded CLI output)", () => {
   it("codex: logged in using ChatGPT", () => {
     expect(getAuthSpec("codex").status.parse(status.codex_ok)).toEqual({ state: "ok", method: "chatgpt" });
   });
+  it("codex: an API key saved with --with-api-key (measured: stderr, exit 0)", () => {
+    const out = { stdout: "", stderr: "WARNING: proceeding, even though we could not create PATH aliases\nAPI key configured - ***\nAuthentication is checked when you send a request.\n", exitCode: 0 };
+    expect(getAuthSpec("codex").status.parse(out)).toEqual({ state: "ok", method: "api_key" });
+  });
   it("claude: loggedIn false / true", () => {
     expect(getAuthSpec("claude-code").status.parse(status.claude_missing).state).toBe("missing");
     expect(getAuthSpec("claude-code").status.parse(status.claude_ok)).toMatchObject({ state: "ok", method: "claude.ai" });
@@ -51,7 +55,8 @@ describe("classifyError", () => {
   });
   it("fx: provider names map to methods", () => {
     expect(fxMethodForSource("gateway")).toBe("fx.vercel-device");
-    expect(fxMethodForSource("google")).toBeUndefined();
+    expect(fxMethodForSource("google")).toBe("fx.google");
+    expect(fxMethodForSource("something else")).toBeUndefined();
   });
   it("claude: recorded authentication_failed result", () => {
     const [assistant, result] = lines("./claude-code/__fixtures__/unauthenticated-stream.jsonl");
@@ -64,9 +69,13 @@ describe("classifyError", () => {
     expect(getAuthSpec("codex").classifyError(completed.params.turn.error)).toEqual({ suggestedMethodId: "codex.device" });
     expect(getAuthSpec("codex").classifyError({ message: "stream disconnected", codexErrorInfo: { other: { httpStatusCode: 500 } } })).toBeNull();
   });
-  it("browser-callback methods are listed but not available", () => {
-    expect(publicMethods(getAuthSpec("fx")).find((m) => m.id === "fx.codex")?.available).toBe(false);
-    expect(publicMethods(getAuthSpec("codex")).find((m) => m.id === "codex.device")?.available).toBe(true);
+  it("every method is available in-window; API-key methods expose only their label", () => {
+    for (const agent of ["fx", "codex", "claude-code"] as const) {
+      expect(publicMethods(getAuthSpec(agent)).every((m) => m.available)).toBe(true);
+    }
+    const key = publicMethods(getAuthSpec("codex")).find((m) => m.id === "codex.api-key");
+    expect(key).toEqual({ id: "codex.api-key", label: "OpenAI API key", available: true, secretInput: { label: "OpenAI API key" } });
+    expect(publicMethods(getAuthSpec("fx")).find((m) => m.id === "fx.codex")).not.toHaveProperty("secretInput");
   });
 });
 

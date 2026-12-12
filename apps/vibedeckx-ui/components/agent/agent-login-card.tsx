@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { Check, ChevronDown, KeyRound, Loader2, RotateCcw, TriangleAlert } from "lucide-react";
 import { AgentLoginOpenUrl } from "./agent-login-open-url";
+import { AgentLoginAskText, AgentLoginLoopbackPaste, AgentLoginSecretForm } from "./agent-login-inputs";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -60,15 +61,18 @@ export function triggeringUserMessage(messages: readonly AgentMessage[], errorIn
   return null;
 }
 
+const STRUCTURED_KINDS: ReadonlySet<string> = new Set(["open_url", "ask_text", "loopback_paste"]);
+
 /**
- * How a running flow is shown. `open_url` only when every step is one the
- * card renders structurally; anything else — raw_terminal, kinds this UI does
- * not know yet — is the terminal. No steps yet: the CLI is still starting.
+ * How a running flow is shown. `structured` only when every step is one the
+ * card renders itself (a link, a code box, a callback paste box); anything
+ * else — raw_terminal, kinds this UI does not know yet — is the terminal. No
+ * steps yet: the CLI is still starting.
  */
-export function flowView(steps: readonly AgentAuthStep[] | null, preferTerminal: boolean): "starting" | "open_url" | "terminal" {
+export function flowView(steps: readonly AgentAuthStep[] | null, preferTerminal: boolean): "starting" | "structured" | "terminal" {
   if (preferTerminal) return "terminal";
   if (!steps || steps.length === 0) return "starting";
-  return steps.every((s) => s.kind === "open_url") ? "open_url" : "terminal";
+  return steps.every((s) => STRUCTURED_KINDS.has(s.kind)) ? "structured" : "terminal";
 }
 
 /** A tiny pub/sub the terminal attaches to, so output that arrives before it mounts is not lost. */
@@ -194,10 +198,19 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
   // `force` ("Sign in again"): run the login even though the CLI says it is
   // signed in — its status can be wrong (an invalid API key in the env still
   // reads as logged in), or the user wants another account.
-  const start = useCallback(async ({ force = false, method }: { force?: boolean; method?: string } = {}) => {
+  // An API-key method without its key only selects it: the card then asks
+  // for the key, and starts with it (never skipped — a key just entered is
+  // meant to be saved).
+  const start = useCallback(async ({ force = false, method, secret }: { force?: boolean; method?: string; secret?: string } = {}) => {
     const chosen = method ?? methodId;
     if (!serverId || !chosen) return;
     if (method) { setMethodId(method); setPicked(true); }
+    const keyMethod = methods?.find((m) => m.id === chosen)?.secretInput !== undefined;
+    if (keyMethod && secret === undefined) {
+      setPhase({ kind: "idle" });
+      setSteps(null);
+      return;
+    }
     setPhase({ kind: "starting" });
     setSteps(null);
     setPreferTerminal(false);
@@ -205,7 +218,7 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
     setSwitchError(null);
     feed.reset();
     try {
-      const started = await startAgentAuthFlow(serverId, auth.agentType, chosen, { skipIfSignedIn: !force });
+      const started = await startAgentAuthFlow(serverId, auth.agentType, chosen, keyMethod ? { secret } : { skipIfSignedIn: !force });
       if ("alreadySignedIn" in started) {
         setPhase({ kind: "already", account: started.status.account });
         return;
@@ -221,7 +234,7 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
       }
       setPhase({ kind: "idle", error: err instanceof Error ? err.message : "Could not start sign-in." });
     }
-  }, [serverId, methodId, auth.agentType, connect, feed]);
+  }, [serverId, methodId, methods, auth.agentType, connect, feed]);
 
   const cancel = useCallback(async () => {
     if (phase.kind !== "running") return;
@@ -283,11 +296,14 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
 
   const available = methods?.filter((m) => m.available) ?? [];
   const suggested = methods?.find((m) => m.id === auth.suggestedMethodId);
-  const suggestedUnavailable = suggested && !suggested.available;
+  /** The API-key method picked (idle: the card asks for the key) or running (saving it). */
+  const keyMethod = methods?.find((m) => m.id === (phase.kind === "running" ? runningMethodId : methodId))?.secretInput;
   const failed = phase.kind === "done" && phase.result !== "succeeded" && switchTo === null;
   const signedIn = phase.kind === "already" || (phase.kind === "done" && phase.result === "succeeded");
   const view = flowView(steps, preferTerminal);
   const openUrl = steps?.find((s): s is Extract<AgentAuthStep, { kind: "open_url" }> => s.kind === "open_url");
+  const askText = steps?.find((s): s is Extract<AgentAuthStep, { kind: "ask_text" }> => s.kind === "ask_text");
+  const loopback = steps?.find((s): s is Extract<AgentAuthStep, { kind: "loopback_paste" }> => s.kind === "loopback_paste");
   const switching = switchTo !== null;
   // A FAILED flow shows whatever the CLI printed (read-only), whatever the
   // view was: a CLI that errors out before printing a link has nothing else
@@ -307,8 +323,12 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
     : signedIn ? "Resend your message to continue."
     : failed ? (phase.kind === "done" ? phase.message : undefined) ?? "The sign-in ended without a login."
     : phase.kind === "running" && switching ? "Switching sign-in method…"
-    : phase.kind === "running" && view === "starting" ? `Starting the sign-in on ${where}…`
-    : phase.kind === "running" && view === "open_url" ? "Open the sign-in page and enter the code there. This card updates when you approve."
+    : phase.kind === "running" && view === "starting" ? (keyMethod ? `Saving the key on ${where}…` : `Starting the sign-in on ${where}…`)
+    : phase.kind === "running" && view === "structured" && loopback ? "Open the sign-in page and approve, then paste the address the browser lands on."
+    : phase.kind === "running" && view === "structured" && askText ? "Open the sign-in page and sign in, then paste the code it shows."
+    : phase.kind === "running" && view === "structured" && openUrl?.code ? "Open the sign-in page and enter the code there. This card updates when you approve."
+    : phase.kind === "running" && view === "structured" ? "Open the sign-in page and approve. This card updates when you're done."
+    : phase.kind === "idle" && keyMethod && (suggested?.available === true || picked) ? `Paste the ${keyMethod.label}. This signs in ${agentName} for every session on that machine.`
     : phase.kind === "running" ? "Follow the steps in the terminal — click a link to open it, paste codes into the terminal."
     : `Sign in to continue. This signs in ${agentName} for every session on that machine.`;
 
@@ -344,12 +364,15 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
             {m.label}
             {(phase.kind === "running" ? m.id === runningMethodId : m.id === methodId && sourceKnown) && <Check className="ml-auto h-3.5 w-3.5" />}
           </span>
-          {!m.available && <span className="text-[11px] text-muted-foreground">Needs a browser on the machine itself</span>}
+          {!m.available && <span className="text-[11px] text-muted-foreground">Not available in this window</span>}
         </DropdownMenuItem>
       ))}
     </DropdownMenuContent>
   );
-  const signInControl = available.length <= 1 ? (
+  // An API-key method shows its key form as a block of its own above the
+  // action row (Resend, Use another method), not as one item in that row.
+  const keyForm = keyMethod && sourceKnown;
+  const signInControl = keyForm ? null : available.length <= 1 ? (
     <Button size="sm" className="h-7" onClick={() => start()} disabled={!methodId || busy}>
       {keyIcon}Sign in
     </Button>
@@ -403,26 +426,34 @@ export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (
       </div>
 
       <div className="space-y-2 px-3 py-2.5 text-[12px]">
-        {suggestedUnavailable && !signedIn && (
-          <p className="text-amber-600 dark:text-amber-400">
-            Your configured sign-in ({suggested.label}) needs a browser on the machine itself and can&apos;t be completed
-            here yet — run <code>fx login</code> on that machine, or pick another method.
-          </p>
-        )}
-
         {phase.kind === "running" && view === "starting" && !switching && (
           <div className="flex items-center gap-2 text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            Waiting for {agentName} to print the sign-in link…
+            {keyMethod ? `Waiting for ${agentName} to save the key…` : `Waiting for ${agentName} to print the sign-in link…`}
           </div>
         )}
 
-        {phase.kind === "running" && view === "open_url" && openUrl && !switching && (
-          <AgentLoginOpenUrl step={openUrl} waiting={phase.connection === "open"} />
+        {phase.kind === "running" && view === "structured" && !switching && (
+          <>
+            {openUrl && <AgentLoginOpenUrl step={openUrl} waiting={phase.connection === "open" && !askText && !loopback} />}
+            {askText && <AgentLoginAskText key={`${phase.flowId}:${askText.id}`} step={askText} flowId={phase.flowId} agentName={agentName} />}
+            {loopback && <AgentLoginLoopbackPaste key={`${phase.flowId}:${loopback.id}`} step={loopback} flowId={phase.flowId} agentName={agentName} />}
+          </>
         )}
 
         {showTerminal && (
           <AgentLoginTerminal key={terminalKey} feed={feed} onInput={onInput} onResize={onResize} readOnly={phase.kind !== "running"} />
+        )}
+
+        {keyForm && keyMethod && (phase.kind === "idle" || phase.kind === "starting") && (
+          // Keyed by method: a key typed for one provider must never carry over to another.
+          <AgentLoginSecretForm
+            key={methodId ?? ""}
+            label={keyMethod.label}
+            note={`Saved by ${agentName} on ${where}. Vibedeckx doesn't keep it.`}
+            busy={busy}
+            onSubmit={(secret) => start({ secret })}
+          />
         )}
 
         <div className="flex flex-wrap items-center gap-2">

@@ -1,0 +1,4 @@
+Open this URL to sign in with Codex:
+https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_EMoamEEZ73f0CkXaXp7hrann&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access%20api.connectors.read%20api.connectors.invoke&code_challenge=CHALLENGE_fixture&code_challenge_method=S256&id_token_add_organizations=true&codex_cli_simplified_flow=true&state=STATE_fixture_0123456789&originator=fx
+
+Waiting for browser authorization...

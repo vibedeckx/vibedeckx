@@ -15,7 +15,9 @@
  *
  * PTY bytes (device codes, links, pasted codes) are never logged and never
  * enter a session transcript; the audit lines record who/machine/agent/method/
- * result only.
+ * result only. Values the user submits — an API key (`secret` on create), a
+ * pasted code or callback URL (`value` on input) — are relayed in memory and
+ * never logged, echoed back or stored; the audit says only that input happened.
  */
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
@@ -70,8 +72,6 @@ function parseClientMessage(raw: string): AuthFlowClientMessage | null {
   return null;
 }
 
-const NO_INPUT_STEP = { error: "This sign-in has no step that takes input; type into the terminal instead.", code: "no_input_step" };
-
 const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts) => {
   if (fastify.isReverseConnectWorker) registerWorkerRoutes();
   else registerHubRoutes();
@@ -88,7 +88,7 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
     });
     fastify.addHook("onClose", async () => manager.shutdown());
 
-    fastify.post<{ Params: { agentType: string }; Body: { methodId?: unknown; skipIfSignedIn?: unknown } }>(
+    fastify.post<{ Params: { agentType: string }; Body: { methodId?: unknown; skipIfSignedIn?: unknown; secret?: unknown } }>(
       "/api/agent-auth/:agentType/flows",
       async (req, reply) => {
         const { agentType } = req.params;
@@ -101,7 +101,7 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
           const status = await manager.alreadySignedIn(agentType, methodId);
           if (status) return reply.code(200).send({ alreadySignedIn: true, status });
         }
-        const result = manager.start(agentType, methodId);
+        const result = manager.start(agentType, methodId, { secret: req.body?.secret });
         if (!result.ok) {
           return reply.code(result.status).send({ error: result.error, code: result.code, ...(result.flowId ? { flowId: result.flowId } : {}) });
         }
@@ -109,12 +109,16 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
       },
     );
 
-    // Structured input (ask_text / loopback_paste) arrives in P3. A P1 flow
-    // has only the terminal, so every request is answered explicitly.
-    fastify.post<{ Params: { flowId: string } }>("/api/agent-auth/flows/:flowId/input", async (req, reply) => {
-      if (!manager.has(req.params.flowId)) return reply.code(404).send({ error: "Sign-in not found" });
-      return reply.code(409).send(NO_INPUT_STEP);
-    });
+    // ask_text → typed into the CLI; loopback_paste → validated, then one GET
+    // to the CLI's own callback port. The value is never echoed back.
+    fastify.post<{ Params: { flowId: string }; Body: { stepId?: unknown; value?: unknown } }>(
+      "/api/agent-auth/flows/:flowId/input",
+      async (req, reply) => {
+        const result = await manager.input(req.params.flowId, req.body?.stepId, req.body?.value);
+        if (!result.ok) return reply.code(result.status).send({ error: result.error, code: result.code });
+        return reply.code(200).send({ ok: true, ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}) });
+      },
+    );
 
     fastify.delete<{ Params: { flowId: string } }>("/api/agent-auth/flows/:flowId", async (req, reply) => {
       if (!manager.cancel(req.params.flowId)) return reply.code(404).send({ error: "Sign-in not found" });
@@ -183,7 +187,7 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
       return reply.code(200).send({ methods: publicMethods(spec), manualCommand: spec.manualCommand });
     });
 
-    fastify.post<{ Params: { serverId: string; agentType: string }; Body: { methodId?: unknown; skipIfSignedIn?: unknown } }>(
+    fastify.post<{ Params: { serverId: string; agentType: string }; Body: { methodId?: unknown; skipIfSignedIn?: unknown; secret?: unknown } }>(
       "/api/remote-servers/:serverId/agent-auth/:agentType/flows",
       async (req, reply) => {
         const userId = requireUserFacingUserId(req, reply);
@@ -191,8 +195,14 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
         const { serverId, agentType } = req.params;
         if (!isAgentType(agentType)) return reply.code(400).send({ error: invalidAgentTypeMessage() });
         const methodId = req.body?.methodId;
-        if (typeof methodId !== "string" || !getAuthSpec(agentType).methods.some((m) => m.id === methodId)) {
+        const method = typeof methodId === "string" ? getAuthSpec(agentType).methods.find((m) => m.id === methodId) : undefined;
+        if (!method || typeof methodId !== "string") {
           return reply.code(400).send({ error: "Unknown login method" });
+        }
+        // An API key: relayed to the worker in memory, never logged or stored.
+        const secret = req.body?.secret;
+        if (method.secretInput && (typeof secret !== "string" || !secret.trim() || secret.length > 4096)) {
+          return reply.code(400).send({ error: `Enter the ${method.secretInput.label}.`, code: "secret_required" });
         }
         // Owner check: scoped by user, so another tenant's machine is a 404.
         const server = await fastify.storage.remoteServers.getById(serverId, userId);
@@ -204,7 +214,11 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
           serverId,
           "POST",
           `/api/agent-auth/${encodeURIComponent(agentType)}/flows`,
-          { methodId, ...(req.body?.skipIfSignedIn === true ? { skipIfSignedIn: true } : {}) },
+          {
+            methodId,
+            ...(req.body?.skipIfSignedIn === true ? { skipIfSignedIn: true } : {}),
+            ...(method.secretInput ? { secret } : {}),
+          },
           { reverseConnectManager: fastify.reverseConnectManager },
         );
         const data = (result.data ?? {}) as { flowId?: unknown; error?: unknown; code?: unknown; alreadySignedIn?: unknown; status?: unknown };
@@ -242,17 +256,25 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
         const flow = await ownedFlow(req.params.flowId, userId);
         if (!flow) return reply.code(404).send({ error: "Sign-in not found" });
         const { stepId, value } = req.body ?? {};
-        if (typeof stepId !== "string" || typeof value !== "string") return reply.code(400).send({ error: "stepId and value are required" });
+        if (typeof stepId !== "string" || typeof value !== "string" || value.length > 8192) {
+          return reply.code(400).send({ error: "stepId and value are required" });
+        }
         // The value is a secret (code, key, callback URL): relayed in memory only, never logged.
         const result = await proxyToRemoteAuto(
           flow.serverId,
           "POST",
           `/api/agent-auth/flows/${encodeURIComponent(req.params.flowId)}/input`,
           { stepId, value },
-          { reverseConnectManager: fastify.reverseConnectManager },
+          // A callback delivery may wait up to 30 s for the CLI's answer.
+          { reverseConnectManager: fastify.reverseConnectManager, timeoutMs: 45_000 },
         );
         if (result.status === 0) return reply.code(503).send({ error: "The machine is offline.", code: "offline" });
-        return reply.code(result.status).send(result.data ?? {});
+        audit({ side: "hub", user: userId, server: flow.serverId, agent: flow.agentType, method: flow.methodId, flow: req.params.flowId, event: "input", status: String(result.status) });
+        // Only the worker's own answer fields — never anything echoing the value.
+        const data = (result.data ?? {}) as { ok?: unknown; httpStatus?: unknown; error?: unknown; code?: unknown };
+        return reply.code(result.status).send(result.ok
+          ? { ok: true, ...(typeof data.httpStatus === "number" ? { httpStatus: data.httpStatus } : {}) }
+          : { error: typeof data.error === "string" ? data.error : "The machine refused the input", ...(typeof data.code === "string" ? { code: data.code } : {}) });
       },
     );
 

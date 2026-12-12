@@ -41,7 +41,26 @@ export interface AgentAuthHint {
  * per-line so a link and a code on different lines combine. Must not match a
  * half-printed line: the PTY delivers output in arbitrary chunks.
  */
-export type StepMatcher = (text: string, ctx: { now: number }) => AuthStep | null;
+export type StepMatcher = (text: string, ctx: { now: number }) => StepMatch | null;
+
+export interface StepMatch {
+  step: AuthStep;
+  /** Worker-only (never sent): what a pasted callback URL must match. Set for `loopback_paste`. */
+  loopback?: LoopbackExpectation;
+}
+
+/**
+ * Where a browser-callback login waits, taken from the authorize URL's
+ * `redirect_uri` and `state`: the callback the user pastes back must be this
+ * loopback port and path and carry this state (design §4).
+ */
+export interface LoopbackExpectation {
+  /** The redirect_uri's origin, e.g. `http://127.0.0.1:1455` — the one address the worker requests. */
+  origin: string;
+  port: number;
+  path: string;
+  state: string;
+}
 
 export interface AuthMethod {
   /** Globally stable, e.g. "fx.vercel-device". */
@@ -52,14 +71,13 @@ export interface AuthMethod {
   argv: string[];
   pty: boolean;
   matchers: StepMatcher[];
-  secretInput?: { label: string };
   /**
-   * The CLI waits for a browser redirect to the WORKER's localhost, which the
-   * user's own browser cannot reach — not completable in a terminal. Listed so
-   * a suggestion can name it, but the executor refuses to run it until the
-   * loopback_paste step exists (P3).
+   * An API-key login: the UI collects the key before the flow starts and the
+   * worker writes it to the CLI's stdin — in a PTY once `prompt` has been
+   * printed (a hidden-input prompt may flush anything typed earlier), over a
+   * pipe (pty: false) right away, followed by end-of-input.
    */
-  needsLoopbackCallback?: true;
+  secretInput?: { label: string; prompt?: RegExp };
   /** Extra environment for the login process. */
   env?: Record<string, string>;
 }
@@ -126,12 +144,19 @@ export function loginErrorMessage(displayName: string, manualCommand: string): s
 export interface PublicAuthMethod {
   id: string;
   label: string;
-  /** False when it cannot be completed in-window yet (loopback callback). */
+  /** False when it cannot be completed in-window. Every method can since P3; kept for older UIs. */
   available: boolean;
+  /** Present for an API-key method: the UI asks for the key (labelled so) before starting. */
+  secretInput?: { label: string };
 }
 
 export function publicMethods(spec: AgentAuthSpec): PublicAuthMethod[] {
-  return spec.methods.map((m) => ({ id: m.id, label: m.label, available: !m.needsLoopbackCallback }));
+  return spec.methods.map((m) => ({
+    id: m.id,
+    label: m.label,
+    available: true,
+    ...(m.secretInput ? { secretInput: { label: m.secretInput.label } } : {}),
+  }));
 }
 
 /**
@@ -164,13 +189,125 @@ export function deviceCodeMatcher(opts: { url: RegExp; code: RegExp; expiresInMi
     }
     const minutes = opts.expiresInMinutes ? Number(opts.expiresInMinutes.exec(text)?.[1]) : NaN;
     return {
-      kind: "open_url",
-      id: "open_url",
-      url,
-      code,
-      ...(Number.isFinite(minutes) && minutes > 0 ? { expiresAt: now + minutes * 60_000 } : {}),
+      step: {
+        kind: "open_url",
+        id: "open_url",
+        url,
+        code,
+        ...(Number.isFinite(minutes) && minutes > 0 ? { expiresAt: now + minutes * 60_000 } : {}),
+      },
     };
   };
+}
+
+/** Group 1 of `re` in `text` when it is an https URL, else null. */
+function httpsUrl(re: RegExp, text: string): URL | null {
+  const raw = re.exec(text)?.[1];
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A browser sign-in link (OAuth authorize URL) with no code to enter on the
+ * page. `url` group 1 is the link and must be followed by a line break.
+ */
+export function authorizeUrlMatcher(opts: { url: RegExp }): StepMatcher {
+  return (text) => {
+    const url = httpsUrl(opts.url, text);
+    return url ? { step: { kind: "open_url", id: "open_url", url: url.href } } : null;
+  };
+}
+
+/**
+ * The CLI asks for a line of text — typically the authorization code the
+ * sign-in page shows. `prompt` must match only once the prompt is fully
+ * printed; prompts often end without a line break (`... >`).
+ */
+export function askTextMatcher(opts: { prompt: RegExp; label: string; secret?: boolean }): StepMatcher {
+  return (text) => (opts.prompt.test(text)
+    ? { step: { kind: "ask_text", id: "ask_text", label: opts.label, secret: opts.secret ?? false } }
+    : null);
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
+
+/**
+ * A browser sign-in whose callback lands on the WORKER's loopback (the
+ * authorize URL's `redirect_uri`), which the user's browser cannot reach. The
+ * user pastes back the address the browser ended up on; the worker delivers
+ * it. Matches only when the redirect is `http://localhost|127.0.0.1:<port>`
+ * and the URL carries a `state` — without one a pasted URL can't be tied to
+ * this sign-in, so the method then stays in the terminal.
+ */
+export function loopbackPasteMatcher(opts: { url: RegExp }): StepMatcher {
+  return (text) => {
+    const url = httpsUrl(opts.url, text);
+    const redirect = url?.searchParams.get("redirect_uri");
+    const state = url?.searchParams.get("state");
+    if (!redirect || !state) return null;
+    let cb: URL;
+    try {
+      cb = new URL(redirect);
+    } catch {
+      return null;
+    }
+    const port = Number(cb.port);
+    if (cb.protocol !== "http:" || !LOOPBACK_HOSTS.has(cb.hostname) || !Number.isInteger(port) || port <= 0) return null;
+    return {
+      step: { kind: "loopback_paste", id: "loopback", port },
+      loopback: { origin: cb.origin, port, path: cb.pathname, state },
+    };
+  };
+}
+
+/**
+ * Check a callback URL the user pasted against what this flow's authorize
+ * URL declared (design §4): http, localhost or 127.0.0.1, the same port and
+ * path, exactly one `state` equal to the expected one, no credentials. The
+ * returned `target` is rebuilt on the DECLARED origin, so the request can
+ * only ever go to the port the CLI itself said it listens on.
+ */
+export function validateLoopbackCallback(
+  raw: string,
+  expect: LoopbackExpectation,
+): { ok: true; target: string } | { ok: false; error: string } {
+  const value = raw.trim();
+  if (!value || value.length > 8192) return { ok: false, error: "Paste the full address from the browser's address bar." };
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return { ok: false, error: "That isn't a web address. Paste the full address from the browser's address bar, starting with http://" };
+  }
+  if (url.protocol !== "http:" || !LOOPBACK_HOSTS.has(url.hostname) || url.username || url.password) {
+    return { ok: false, error: `The address must start with http://localhost:${expect.port}/ — paste the page the browser landed on after you approved.` };
+  }
+  if (Number(url.port) !== expect.port || url.pathname !== expect.path) {
+    return { ok: false, error: `That address doesn't belong to this sign-in (expected http://localhost:${expect.port}${expect.path}…).` };
+  }
+  const states = url.searchParams.getAll("state");
+  if (states.length !== 1 || states[0] !== expect.state) {
+    return { ok: false, error: "That address is from a different sign-in attempt. Open the sign-in page from this card and paste the address you land on." };
+  }
+  return { ok: true, target: `${expect.origin}${url.pathname}${url.search}` };
+}
+
+/**
+ * A line of user input to type into the CLI (a pasted code, an API key):
+ * trimmed; refused when empty, oversized, or carrying control characters —
+ * a newline inside would answer prompts the user never saw.
+ */
+export function cleanTextInput(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  // eslint-disable-next-line no-control-regex
+  if (!value || value.length > 4096 || /[\x00-\x1f\x7f]/.test(value)) return null;
+  return value;
 }
 
 /** First JSON object in `text`, or null. CLIs sometimes print a banner before it. */

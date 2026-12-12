@@ -30,12 +30,14 @@ vi.mock("@/components/ui/dropdown-menu", () => {
 });
 
 const startAgentAuthFlow = vi.fn();
+const submitAgentAuthInput = vi.fn();
 vi.mock("@/lib/api", async (orig) => {
   const actual = await orig<typeof import("@/lib/api")>();
   return {
     ...actual,
     getAgentAuthMethods: vi.fn(async () => ({ methods: [{ id: "codex.device", label: "ChatGPT (device code)", available: true }], manualCommand: "codex login" })),
     startAgentAuthFlow: (...a: unknown[]) => startAgentAuthFlow(...a),
+    submitAgentAuthInput: (...a: unknown[]) => submitAgentAuthInput(...a),
     cancelAgentAuthFlow: vi.fn(async () => {}),
     getFreshToken: vi.fn(async () => null),
     getWebSocketUrl: (p: string) => `ws://test${p}`,
@@ -78,7 +80,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
   sendMessage.mockReset();
   startAgentAuthFlow.mockReset();
+  submitAgentAuthInput.mockReset();
 });
+
+/** Set a controlled input's value the way React notices. */
+function type(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
 
 async function signInAndSucceed() {
   act(() => root.render(<AgentLoginCard auth={{ agentType: "codex" }} messageIndex={1} fallback={<p>fallback</p>} />));
@@ -427,13 +439,127 @@ describe("AgentLoginCard", () => {
   });
 });
 
+describe("paste a code, paste a callback, enter a key", () => {
+  async function startFlow(agentType: "claude-code" | "fx", methods: object[], suggestedMethodId?: string) {
+    vi.mocked(getAgentAuthMethods).mockResolvedValueOnce({ methods } as never);
+    startAgentAuthFlow.mockResolvedValueOnce({ flowId: "flow-p3" });
+    act(() => root.render(<AgentLoginCard auth={{ agentType, suggestedMethodId }} messageIndex={1} fallback={null} />));
+    await flush();
+    await act(async () => button("Sign in")!.click());
+    await flush();
+    return FakeWs.last!;
+  }
+  const submit = async (testId: string, value: string) => {
+    const form = container.querySelector<HTMLFormElement>(`[data-testid="${testId}"]`)!;
+    type(form.querySelector("input")!, value);
+    await act(async () => form.requestSubmit());
+    await flush();
+  };
+
+  it("ask_text: the link and a code box together; the code goes to the machine and the box clears", async () => {
+    const ws = await startFlow("claude-code", [{ id: "claude.claudeai", label: "Claude account", available: true }]);
+    act(() => ws.emit({ type: "steps", steps: [
+      { kind: "open_url", id: "open_url", url: "https://claude.ai/oauth/authorize?x" },
+      { kind: "ask_text", id: "ask_text", label: "Authorization code from the sign-in page", secret: false },
+    ] }));
+    expect(container.querySelector('a[href="https://claude.ai/oauth/authorize?x"]')).not.toBeNull();
+    expect(container.textContent).toContain("paste the code it shows");
+    // Not "waiting for approval": the user has something to do.
+    expect(container.textContent).not.toContain("Waiting for you to approve");
+    expect(container.querySelector('[data-testid="terminal"]')).toBeNull();
+    submitAgentAuthInput.mockResolvedValueOnce({});
+    await submit("agent-login-ask-text", "THE-CODE#1");
+    expect(submitAgentAuthInput).toHaveBeenCalledWith("flow-p3", "ask_text", "THE-CODE#1");
+    expect(container.querySelector<HTMLInputElement>('[data-testid="agent-login-ask-text"] input')!.value).toBe("");
+    expect(container.textContent).toContain("Waiting for Claude Code to finish signing in");
+  });
+
+  it("ask_text: a refusal from the machine is shown and the code kept for another try", async () => {
+    const ws = await startFlow("claude-code", [{ id: "claude.claudeai", label: "Claude account", available: true }]);
+    act(() => ws.emit({ type: "steps", steps: [{ kind: "ask_text", id: "ask_text", label: "Code", secret: true }] }));
+    expect(container.querySelector<HTMLInputElement>('[data-testid="agent-login-ask-text"] input')!.type).toBe("password");
+    submitAgentAuthInput.mockRejectedValueOnce(new Error("Paste the code as a single line."));
+    await submit("agent-login-ask-text", "abc");
+    expect(container.textContent).toContain("Paste the code as a single line.");
+    expect(container.querySelector<HTMLInputElement>('[data-testid="agent-login-ask-text"] input')!.value).toBe("abc");
+  });
+
+  it("loopback_paste: explains the page that won't load; a refused address can be pasted again", async () => {
+    const ws = await startFlow("fx", [{ id: "fx.codex", label: "ChatGPT subscription", available: true }]);
+    act(() => ws.emit({ type: "steps", steps: [
+      { kind: "open_url", id: "open_url", url: "https://auth.openai.com/oauth/authorize?x" },
+      { kind: "loopback_paste", id: "loopback", port: 1455 },
+    ] }));
+    expect(container.textContent).toContain("localhost:1455");
+    expect(container.textContent).toContain("paste the address the browser lands on");
+    submitAgentAuthInput.mockResolvedValueOnce({ httpStatus: 400 });
+    await submit("agent-login-loopback", "http://localhost:1455/auth/callback?code=c&state=s");
+    expect(container.textContent).toContain("didn't accept that address (HTTP 400)");
+    submitAgentAuthInput.mockRejectedValueOnce(new Error("That address is from a different sign-in attempt."));
+    await submit("agent-login-loopback", "http://localhost:1455/auth/callback?code=c&state=zzz");
+    expect(container.textContent).toContain("different sign-in attempt");
+    submitAgentAuthInput.mockResolvedValueOnce({ httpStatus: 302 });
+    await submit("agent-login-loopback", "http://localhost:1455/auth/callback?code=c&state=s");
+    expect(container.textContent).toContain("Delivered. Waiting for fx to finish signing in");
+  });
+
+  it("an API-key method asks for the key first, then starts with it (never skipped as already signed in)", async () => {
+    vi.mocked(getAgentAuthMethods).mockResolvedValueOnce({ methods: [
+      { id: "fx.vercel-device", label: "Vercel AI Gateway (device code)", available: true },
+      { id: "fx.vercel-key", label: "Vercel AI Gateway API key", available: true, secretInput: { label: "AI Gateway API key" } },
+    ] });
+    act(() => root.render(<AgentLoginCard auth={{ agentType: "fx", suggestedMethodId: "fx.vercel-device" }} messageIndex={1} fallback={null} />));
+    await flush();
+    const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith("Vercel AI Gateway API key"))!;
+    await act(async () => item.click());
+    await flush();
+    expect(startAgentAuthFlow).not.toHaveBeenCalled();
+    const form = container.querySelector<HTMLFormElement>('[data-testid="agent-login-secret"]')!;
+    expect(form.querySelector("input")!.type).toBe("password");
+    startAgentAuthFlow.mockResolvedValueOnce({ flowId: "flow-key" });
+    type(form.querySelector("input")!, "vck_secret");
+    await act(async () => form.requestSubmit());
+    await flush();
+    expect(startAgentAuthFlow).toHaveBeenCalledWith(SERVER, "fx", "fx.vercel-key", { secret: "vck_secret" });
+    act(() => FakeWs.last!.emit({ type: "steps", steps: [] }));
+    expect(container.textContent).toContain("Waiting for fx to save the key");
+    expect(container.textContent).not.toContain("vck_secret");
+  });
+
+  it("switching to another key method clears a key typed but not sent", async () => {
+    vi.mocked(getAgentAuthMethods).mockResolvedValueOnce({ methods: [
+      { id: "fx.vercel-device", label: "Vercel AI Gateway (device code)", available: true },
+      { id: "fx.vercel-key", label: "Vercel AI Gateway API key", available: true, secretInput: { label: "AI Gateway API key" } },
+      { id: "fx.google-key", label: "Gemini API key", available: true, secretInput: { label: "Gemini API key" } },
+    ] });
+    act(() => root.render(<AgentLoginCard auth={{ agentType: "fx", suggestedMethodId: "fx.vercel-device" }} messageIndex={1} fallback={null} />));
+    await flush();
+    const pick = async (label: string) => {
+      const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith(label))!;
+      await act(async () => item.click());
+      await flush();
+    };
+    await pick("Vercel AI Gateway API key");
+    type(container.querySelector<HTMLInputElement>('[data-testid="agent-login-secret"] input')!, "vck_typed_not_sent");
+    await pick("Gemini API key");
+    const form = container.querySelector<HTMLFormElement>('[data-testid="agent-login-secret"]')!;
+    expect(form.textContent).toContain("Gemini API key");
+    expect(form.querySelector("input")!.value).toBe("");
+    expect(form.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+    await act(async () => form.requestSubmit());
+    expect(startAgentAuthFlow).not.toHaveBeenCalled();
+  });
+});
+
 describe("flowView", () => {
-  it("open_url only when every step is one the card renders", () => {
+  it("structured only when every step is one the card renders", () => {
     expect(flowView(null, false)).toBe("starting");
     expect(flowView([], false)).toBe("starting");
-    expect(flowView([{ kind: "open_url", id: "o", url: "https://x" }], false)).toBe("open_url");
+    expect(flowView([{ kind: "open_url", id: "o", url: "https://x" }], false)).toBe("structured");
     expect(flowView([{ kind: "open_url", id: "o", url: "https://x" }], true)).toBe("terminal");
-    expect(flowView([{ kind: "open_url", id: "o", url: "https://x" }, { kind: "ask_text", id: "a", label: "Code", secret: false }], false)).toBe("terminal");
+    expect(flowView([{ kind: "open_url", id: "o", url: "https://x" }, { kind: "ask_text", id: "a", label: "Code", secret: false }], false)).toBe("structured");
+    expect(flowView([{ kind: "open_url", id: "o", url: "https://x" }, { kind: "loopback_paste", id: "l", port: 1455 }], false)).toBe("structured");
+    expect(flowView([{ kind: "open_url", id: "o", url: "https://x" }, { kind: "future_kind", id: "f" } as never], false)).toBe("terminal");
     expect(flowView([{ kind: "raw_terminal", id: "t" }], false)).toBe("terminal");
   });
 
