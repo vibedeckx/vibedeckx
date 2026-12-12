@@ -187,6 +187,7 @@ function ScheduleDot({ schedule }: { schedule: Schedule }) {
 
 // Section grouping — design's `.sidebar-section` with hairline divider between
 const SIDEBAR_LIST_MAX_ROWS = 5;
+const SIDEBAR_TASK_LIST_MAX_ROWS = 4;
 
 function SidebarSection({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
@@ -283,9 +284,9 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const selectedProjectRef = useRef<HTMLButtonElement | null>(null);
   const selectedScheduleRef = useRef<HTMLButtonElement | null>(null);
-  // Projects / Tasks / Schedule lists each show at most this many rows, then scroll.
+  // Projects / Schedule show at most 5 rows and Tasks at most 4, then scroll.
   const projectListRef = useMaxVisibleRows<HTMLDivElement>(SIDEBAR_LIST_MAX_ROWS);
-  const taskListRef = useMaxVisibleRows<HTMLDivElement>(SIDEBAR_LIST_MAX_ROWS);
+  const taskListRef = useMaxVisibleRows<HTMLDivElement>(SIDEBAR_TASK_LIST_MAX_ROWS);
   const scheduleListRef = useMaxVisibleRows<HTMLDivElement>(SIDEBAR_LIST_MAX_ROWS);
 
   // Only in-progress tasks get rows; the backlog lives in the Tasks view.
