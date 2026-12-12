@@ -51,6 +51,7 @@ describe("agent-auth hub routes", () => {
 
   it("lists an agent's methods without argv", async () => {
     const res = await app.inject({ method: "GET", url: "/api/agent-auth/fx/methods" });
+    expect(res.json().manualCommand).toBe("fx login");
     expect(res.json().methods).toEqual([
       { id: "fx.vercel-device", label: expect.any(String), available: true },
       { id: "fx.grok", label: expect.any(String), available: true },

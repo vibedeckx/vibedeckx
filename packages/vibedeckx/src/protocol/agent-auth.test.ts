@@ -6,6 +6,8 @@ import { getAuthSpec } from "./auth-specs.js";
 import { createFxAuthSpec, fxMethodForSource } from "./fx/auth.js";
 import { ClaudeCodeProvider } from "../providers/claude-code-provider.js";
 import { CodexProvider } from "../providers/codex-provider.js";
+import { FxProvider } from "../providers/fx-provider.js";
+import { loginErrorMessage } from "./agent-auth.js";
 
 const status = JSON.parse(readFileSync(new URL("./__fixtures__/auth-status.json", import.meta.url), "utf8")) as Record<string, CliOutput>;
 const lines = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -71,6 +73,26 @@ describe("providers put `auth` on the login failure", () => {
       .flatMap((m) => provider.parseStdoutLine(JSON.stringify(m), "s1"));
     const result = events.find((e) => e.type === "result");
     expect(result).toMatchObject({ subtype: "error", error: "Not logged in · Please run /login", auth: { agentType: "claude-code", suggestedMethodId: "claude.claudeai" } });
+  });
+  it("claude-code drops the synthetic 'Not logged in' assistant line (the error entry says it)", () => {
+    const provider = new ClaudeCodeProvider();
+    const [assistant] = lines("./claude-code/__fixtures__/unauthenticated-stream.jsonl");
+    expect(provider.parseStdoutLine(JSON.stringify(assistant), "s1")).toEqual([]);
+  });
+  it("fx handshake failure carries fx's own words without the JSON-RPC code", () => {
+    const provider = new FxProvider();
+    provider.onSessionCreated("s1", "edit");
+    provider.getInitializationMessages("s1", { cwd: "/tmp" });
+    const response = lines("./fx/__fixtures__/unauthenticated.jsonl").find((r) => r.direction === "stdout").message;
+    const result = provider.parseStdoutLine(JSON.stringify(response), "s1").find((e) => e.type === "result");
+    expect(result).toMatchObject({ subtype: "error", restartRequired: true, auth: { agentType: "fx" } });
+    expect(result?.type === "result" && result.error).toBe(response.error.message.replace(/^-?\d+:\s*/, ""));
+    expect(result?.type === "result" && result.error).not.toMatch(/^-?\d+:/);
+  });
+  it("one login wording for every agent", () => {
+    expect(loginErrorMessage("Codex", "codex login")).toBe(
+      "Codex isn't signed in on this machine. Sign in below, or run `codex login` in a terminal on that machine as the user running the worker. Then resend your message.",
+    );
   });
   it("codex turn/completed", () => {
     const provider = new CodexProvider();

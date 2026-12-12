@@ -102,6 +102,10 @@ export class ClaudeCodeProvider implements AgentProvider {
     }
 
     if (msg.type === "assistant") {
+      // A logged-out CLI sends "Not logged in · Please run /login" as a
+      // synthetic assistant message, then the same text as the failed result.
+      // The result becomes the login error entry; showing it twice is noise.
+      if ((msg as { error?: unknown }).error === "authentication_failed") return [];
       const content = (msg as { type: "assistant"; message?: { content?: ClaudeContentBlock[] } }).message?.content;
       if (!content) return [];
       const events: ParsedAgentEvent[] = [];

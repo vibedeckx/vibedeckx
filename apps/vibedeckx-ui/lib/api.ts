@@ -1523,10 +1523,15 @@ export class AgentAuthStartError extends Error {
   constructor(message: string, readonly code?: string, readonly flowId?: string) { super(message); }
 }
 
-export async function getAgentAuthMethods(agentType: AgentType): Promise<AgentAuthMethod[]> {
+/**
+ * The sign-in methods for an agent, and `manualCommand` — what a user runs in
+ * a terminal on the machine to sign in by hand (e.g. "codex login").
+ */
+export async function getAgentAuthMethods(agentType: AgentType): Promise<{ methods: AgentAuthMethod[]; manualCommand?: string }> {
   const res = await authFetch(`${getApiBase()}/api/agent-auth/${encodeURIComponent(agentType)}/methods`);
   if (!res.ok) throw new Error("Failed to load sign-in methods");
-  return (await res.json()).methods;
+  const data = await res.json();
+  return { methods: data.methods, ...(typeof data.manualCommand === "string" ? { manualCommand: data.manualCommand } : {}) };
 }
 
 /**

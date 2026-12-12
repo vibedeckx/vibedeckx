@@ -38,6 +38,7 @@ export function isCodexAuthError(raw: unknown): boolean {
 
 export const codexAuthSpec: AgentAuthSpec = {
   agentType: "codex",
+  manualCommand: "codex login",
   npxPackage: CODEX_NPM_PACKAGE,
   status: { argv: ["login", "status"], parse: parseCodexStatus },
   classifyError(raw) {

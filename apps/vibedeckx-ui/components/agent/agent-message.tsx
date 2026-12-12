@@ -124,7 +124,7 @@ function renderBody(message: AgentMessage, messageIndex: number, streaming: bool
       return <ThinkingMessage content={message.content} />;
 
     case "error":
-      return <ErrorMessage message={message.message} auth={message.auth} messageIndex={messageIndex} />;
+      return <ErrorOrLoginCard message={message.message} detail={message.detail} auth={message.auth} messageIndex={messageIndex} />;
 
     case "system":
       return <SystemMessage content={message.content} />;
@@ -890,7 +890,7 @@ function ThinkingMessage({ content }: { content: string }) {
   );
 }
 
-function ErrorMessage({ message, auth, messageIndex }: { message: string; auth?: AgentAuthHint; messageIndex: number }) {
+function ErrorMessage({ message, detail }: { message: string; detail?: string }) {
   return (
     <MessageRow color="red" icon={AlertCircle} title="Error">
       <p
@@ -899,8 +899,32 @@ function ErrorMessage({ message, auth, messageIndex }: { message: string; auth?:
       >
         {message}
       </p>
-      {auth && <AgentLoginCard auth={auth} messageIndex={messageIndex} />}
+      {detail && (
+        <details className="mt-1 text-muted-foreground">
+          <summary className="cursor-pointer select-none conv-text-xs">Details</summary>
+          <pre className="mt-1 whitespace-pre-wrap break-words font-mono conv-text-xs">{detail}</pre>
+        </details>
+      )}
     </MessageRow>
+  );
+}
+
+/**
+ * A login error is still its own Error message, with the sign-in card as its
+ * body instead of the text (like the proposal cards inside their rows). The
+ * plain text row is the fallback when there is no machine to sign in on.
+ */
+function ErrorOrLoginCard({ message, detail, auth, messageIndex }: { message: string; detail?: string; auth?: AgentAuthHint; messageIndex: number }) {
+  const row = <ErrorMessage message={message} detail={detail} />;
+  if (!auth) return row;
+  return (
+    <AgentLoginCard
+      auth={auth}
+      detail={detail}
+      messageIndex={messageIndex}
+      fallback={row}
+      frame={(card) => <MessageRow color="red" icon={AlertCircle} title="Error">{card}</MessageRow>}
+    />
   );
 }
 

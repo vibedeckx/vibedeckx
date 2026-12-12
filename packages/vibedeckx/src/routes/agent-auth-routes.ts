@@ -178,7 +178,9 @@ const routes: FastifyPluginAsync<AgentAuthRoutesOptions> = async (fastify, opts)
     fastify.get<{ Params: { agentType: string } }>("/api/agent-auth/:agentType/methods", async (req, reply) => {
       if (requireUserFacingUserId(req, reply) === null) return;
       if (!isAgentType(req.params.agentType)) return reply.code(400).send({ error: invalidAgentTypeMessage() });
-      return reply.code(200).send({ methods: publicMethods(getAuthSpec(req.params.agentType)) });
+      const spec = getAuthSpec(req.params.agentType);
+      // `manualCommand`: what the card offers as the terminal alternative.
+      return reply.code(200).send({ methods: publicMethods(spec), manualCommand: spec.manualCommand });
     });
 
     fastify.post<{ Params: { serverId: string; agentType: string }; Body: { methodId?: unknown; skipIfSignedIn?: unknown } }>(

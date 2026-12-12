@@ -18,13 +18,23 @@ vi.mock("./agent-conversation", () => ({
   }),
 }));
 vi.mock("next/dynamic", () => ({ default: () => () => <div data-testid="terminal" /> }));
+// Radix menus do not open in jsdom; render them flat so items are clickable.
+vi.mock("@/components/ui/dropdown-menu", () => {
+  const Pass = ({ children }: { children?: React.ReactNode }) => <>{children}</>;
+  return {
+    DropdownMenu: Pass, DropdownMenuTrigger: Pass,
+    DropdownMenuContent: ({ children }: { children?: React.ReactNode }) => <div data-testid="method-menu">{children}</div>,
+    DropdownMenuItem: ({ children, onSelect, disabled }: { children?: React.ReactNode; onSelect: () => void; disabled?: boolean }) =>
+      <button role="menuitem" disabled={disabled} onClick={onSelect}>{children}</button>,
+  };
+});
 
 const startAgentAuthFlow = vi.fn();
 vi.mock("@/lib/api", async (orig) => {
   const actual = await orig<typeof import("@/lib/api")>();
   return {
     ...actual,
-    getAgentAuthMethods: vi.fn(async () => [{ id: "codex.device", label: "ChatGPT (device code)", available: true }]),
+    getAgentAuthMethods: vi.fn(async () => ({ methods: [{ id: "codex.device", label: "ChatGPT (device code)", available: true }], manualCommand: "codex login" })),
     startAgentAuthFlow: (...a: unknown[]) => startAgentAuthFlow(...a),
     cancelAgentAuthFlow: vi.fn(async () => {}),
     getFreshToken: vi.fn(async () => null),
@@ -33,7 +43,7 @@ vi.mock("@/lib/api", async (orig) => {
 });
 
 import { AgentLoginCard } from "./agent-login-card";
-import { AgentAuthStartError } from "@/lib/api";
+import { AgentAuthStartError, getAgentAuthMethods } from "@/lib/api";
 
 class FakeWs {
   static last: FakeWs | null = null;
@@ -70,9 +80,8 @@ afterEach(() => {
 });
 
 async function signInAndSucceed() {
-  act(() => root.render(<AgentLoginCard auth={{ agentType: "codex" }} messageIndex={1} />));
-  await act(async () => button("Sign in")!.click());
-  await flush();
+  act(() => root.render(<AgentLoginCard auth={{ agentType: "codex" }} messageIndex={1} fallback={<p>fallback</p>} />));
+  await flush(); // methods load
   await act(async () => button("Sign in")!.click());
   await flush();
   const ws = FakeWs.last!;
@@ -88,7 +97,7 @@ describe("AgentLoginCard", () => {
     startAgentAuthFlow.mockRejectedValueOnce(new AgentAuthStartError("busy", "flow_in_progress", "flow-running"));
     const ws = await signInAndSucceed();
     expect(ws.url).toBe("ws://test/api/agent-auth/flows/flow-running/stream");
-    expect(container.textContent).toContain("Signed in.");
+    expect(container.textContent).toContain('Codex is signed in on "box"');
   });
 
   it("keeps Retry available when the send fails, and resends the failed turn's message", async () => {
@@ -107,7 +116,7 @@ describe("AgentLoginCard", () => {
   });
 
   it("offers Retry without signing in here (signed in from another session or a terminal)", async () => {
-    act(() => root.render(<AgentLoginCard auth={{ agentType: "codex" }} messageIndex={1} />));
+    act(() => root.render(<AgentLoginCard auth={{ agentType: "codex" }} messageIndex={1} fallback={<p>fallback</p>} />));
     sendMessage.mockResolvedValueOnce(true);
     await act(async () => button("Resend")!.click());
     await flush();
@@ -118,13 +127,14 @@ describe("AgentLoginCard", () => {
 
   it("skips the login when the machine is already signed in, and can still force it", async () => {
     startAgentAuthFlow.mockResolvedValueOnce({ alreadySignedIn: true, status: { state: "ok", account: "me@example.com" } });
-    act(() => root.render(<AgentLoginCard auth={{ agentType: "codex" }} messageIndex={1} />));
-    await act(async () => button("Sign in")!.click());
+    act(() => root.render(<AgentLoginCard auth={{ agentType: "codex" }} messageIndex={1} fallback={<p>fallback</p>} />));
     await flush();
+    // One click: the card is already open, Sign in starts right away.
     await act(async () => button("Sign in")!.click());
     await flush();
     expect(startAgentAuthFlow).toHaveBeenLastCalledWith(SERVER, "codex", "codex.device", { skipIfSignedIn: true });
-    expect(container.textContent).toContain("Already signed in as me@example.com.");
+    expect(container.textContent).toContain('Codex is already signed in on "box"');
+    expect(container.textContent).toContain("Signed in as me@example.com.");
     expect(FakeWs.last).toBeNull();
     expect(button("Resend")).toBeDefined();
 
@@ -133,5 +143,60 @@ describe("AgentLoginCard", () => {
     await flush();
     expect(startAgentAuthFlow).toHaveBeenLastCalledWith(SERVER, "codex", "codex.device", { skipIfSignedIn: false });
     expect(FakeWs.last!.url).toBe("ws://test/api/agent-auth/flows/flow-2/stream");
+  });
+
+  it("shows a sign-in card, not an error: title, one-click Sign in, Resend, folded Details", async () => {
+    act(() => root.render(
+      <AgentLoginCard auth={{ agentType: "codex" }} detail="unexpected status 401 Unauthorized" messageIndex={1} fallback={<p>fallback</p>} />,
+    ));
+    await flush();
+    expect(container.textContent).toContain('Codex isn\'t signed in on "box"');
+    expect(container.textContent).toContain("Sign in to continue. This signs in Codex for every session on that machine.");
+    expect(container.textContent).not.toContain("fallback");
+    expect(button("Sign in")!.disabled).toBe(false);
+    expect(button("Resend")).toBeDefined();
+    const details = container.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain("Two ways to sign in");
+    expect(details.textContent).toContain('Or open a terminal on "box" as the user running the worker and run codex login.');
+    expect(details.textContent).toContain("Original error");
+    expect(details.textContent).toContain("401 Unauthorized");
+  });
+
+  it("known source: plain Sign in, and 'Use another method' opens a menu that starts right away", async () => {
+    vi.mocked(getAgentAuthMethods).mockResolvedValueOnce({ methods: [
+      { id: "fx.vercel-device", label: "Vercel AI Gateway (device code)", available: true },
+      { id: "fx.grok", label: "Grok subscription (paste code)", available: true },
+      { id: "fx.codex", label: "ChatGPT subscription", available: false },
+    ] });
+    startAgentAuthFlow.mockResolvedValueOnce({ flowId: "flow-grok" });
+    act(() => root.render(<AgentLoginCard auth={{ agentType: "fx", suggestedMethodId: "fx.vercel-device" }} messageIndex={1} fallback={null} />));
+    await flush();
+    expect(container.querySelector("select")).toBeNull();
+    expect(button("Sign in")!.textContent).toBe("Sign in");
+    expect(button("Use another method")).toBeDefined();
+    const items = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(items.find((b) => b.textContent?.startsWith("ChatGPT"))!.disabled).toBe(true);
+    await act(async () => items.find((b) => b.textContent?.startsWith("Grok"))!.click());
+    await flush();
+    expect(startAgentAuthFlow).toHaveBeenLastCalledWith(SERVER, "fx", "fx.grok", { skipIfSignedIn: true });
+  });
+
+  it("with an unknown source the button itself opens the menu", async () => {
+    vi.mocked(getAgentAuthMethods).mockResolvedValueOnce({ methods: [
+      { id: "fx.vercel-device", label: "Vercel AI Gateway (device code)", available: true },
+      { id: "fx.grok", label: "Grok subscription (paste code)", available: true },
+    ] });
+    act(() => root.render(<AgentLoginCard auth={{ agentType: "fx" }} messageIndex={1} fallback={null} />));
+    await flush();
+    expect(button("Use another method")).toBeUndefined();
+    expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+  });
+
+  it("a single method is a plain Sign in with no menu", async () => {
+    act(() => root.render(<AgentLoginCard auth={{ agentType: "codex" }} messageIndex={1} fallback={null} />));
+    await flush();
+    expect(button("Sign in")!.textContent).toBe("Sign in");
+    expect(container.querySelector('[data-testid="method-menu"]')).toBeNull();
   });
 });

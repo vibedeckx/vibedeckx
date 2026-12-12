@@ -33,6 +33,7 @@ export function isClaudeAuthError(raw: unknown): boolean {
 
 export const claudeAuthSpec: AgentAuthSpec = {
   agentType: "claude-code",
+  manualCommand: "claude auth login",
   npxPackage: CLAUDE_NPM_PACKAGE,
   status: { argv: ["auth", "status", "--json"], parse: parseClaudeStatus },
   classifyError(raw) {

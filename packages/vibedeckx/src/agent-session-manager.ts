@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from "child_process";
+import { loginErrorMessage, type AgentAuthHint } from "./protocol/agent-auth.js";
+import { getAuthSpec } from "./protocol/auth-specs.js";
 import { randomUUID } from "crypto";
 import { existsSync } from "fs";
 import type { WebSocket } from "@fastify/websocket";
@@ -2510,9 +2512,8 @@ export class AgentSessionManager {
         session.store.currentAssistantIndex = null;
         await this.pushEntry(sessionId, {
           type: "error",
-          message: event.message,
           timestamp,
-          ...(event.auth ? { auth: event.auth } : {}),
+          ...this.errorEntryText(event.message, event.auth),
         }, true);
         if (event.auth) session.needsAuthRecovery = true;
         break;
@@ -2538,9 +2539,8 @@ export class AgentSessionManager {
         if (event.subtype === "error" && event.error) {
           await this.pushEntry(sessionId, {
             type: "error",
-            message: event.error,
             timestamp,
-            ...(event.auth ? { auth: event.auth } : {}),
+            ...this.errorEntryText(event.error, event.auth),
           }, true);
           if (event.auth) session.needsAuthRecovery = true;
         }
@@ -2560,7 +2560,11 @@ export class AgentSessionManager {
         }
 
         if (event.restartRequired) {
-          await this.stopSessionAndWait(sessionId, { note: "Agent connection reset after a protocol error. Send another message to reconnect." });
+          // A login failure already says what to do; "protocol error" would
+          // mislead. The stop itself stays: the next message respawns.
+          await this.stopSessionAndWait(sessionId, {
+            note: event.auth ? null : "Agent connection reset after a protocol error. Send another message to reconnect.",
+          });
         }
 
         if (event.subtype === "success") {
@@ -3466,7 +3470,7 @@ export class AgentSessionManager {
    * `opts.note` overrides the system entry written into the conversation, for
    * stops the user did not press Stop for (e.g. the worktree being deleted).
    */
-  async stopSession(sessionId: string, opts?: { note?: string }): Promise<boolean> {
+  async stopSession(sessionId: string, opts?: { note?: string | null }): Promise<boolean> {
     const session = this.sessions.get(sessionId);
     if (!session) {
       return false;
@@ -3494,11 +3498,14 @@ export class AgentSessionManager {
       session.store.currentAssistantIndex = null;
 
       // Add a system message so the UI shows the stop event in the conversation
-      await this.pushEntry(sessionId, {
-        type: "system",
-        content: opts?.note ?? "Session stopped by user.",
-        timestamp: Date.now(),
-      });
+      // (`note: null`: the caller already wrote what the user needs to know).
+      if (opts?.note !== null) {
+        await this.pushEntry(sessionId, {
+          type: "system",
+          content: opts?.note ?? "Session stopped by user.",
+          timestamp: Date.now(),
+        });
+      }
 
       // Stop point: user interrupted the turn. Written after the visible
       // system note so the divider closes the turn's rendering.
@@ -3539,7 +3546,7 @@ export class AgentSessionManager {
    */
   async stopSessionAndWait(
     sessionId: string,
-    opts?: { note?: string; termGraceMs?: number; killGraceMs?: number },
+    opts?: { note?: string | null; termGraceMs?: number; killGraceMs?: number },
   ): Promise<boolean> {
     // Captured up front: stopSession clears session.process before killing, so
     // afterwards there is no handle left to watch.
@@ -4033,6 +4040,21 @@ export class AgentSessionManager {
 
       return "ok";
     });
+  }
+
+  /**
+   * An error entry's text. A login failure gets the one wording every agent
+   * shares (with Sign in below it in the UI); the CLI's own text moves to
+   * `detail`, shown collapsed.
+   */
+  private errorEntryText(message: string, auth: AgentAuthHint | undefined): { message: string; auth?: AgentAuthHint; detail?: string } {
+    if (!auth) return { message };
+    const displayName = getProvider(auth.agentType).getDisplayName();
+    return {
+      message: loginErrorMessage(displayName, getAuthSpec(auth.agentType).manualCommand),
+      auth,
+      ...(message ? { detail: message } : {}),
+    };
   }
 
   /**

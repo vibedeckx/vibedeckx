@@ -2,7 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { CheckCircle2, KeyRound, Loader2, RotateCcw, XCircle } from "lucide-react";
+import { Check, ChevronDown, KeyRound, Loader2, RotateCcw, TriangleAlert } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   AgentAuthStartError,
@@ -63,12 +71,22 @@ function createFeed(): LoginTerminalFeed & { push(data: string): void; reset(): 
 }
 
 /**
- * Sign-in card under a session error whose agent CLI is not logged in on the
- * session's machine (error entry `auth` field). Runs the CLI's login in a
- * terminal on that machine; afterwards offers to resend the message whose
- * turn failed. Never resends on its own.
+ * Rendered in place of the error row for a login error (error entry with
+ * `auth`): the agent CLI is not signed in on the session's machine. Runs the
+ * CLI's login in a terminal on that machine and offers to resend the message
+ * whose turn failed — never on its own. The entry's `message` is for UIs
+ * without this card; here the title says it, and `detail` (the CLI's own
+ * words) sits under Details.
  */
-export function AgentLoginCard({ auth, messageIndex }: { auth: AgentAuthHint; messageIndex: number }) {
+export function AgentLoginCard({ auth, detail, messageIndex, fallback, frame = (card) => card }: {
+  auth: AgentAuthHint;
+  detail?: string;
+  messageIndex: number;
+  /** Shown instead when there is no machine to sign in on (not a remote session). */
+  fallback: ReactNode;
+  /** Wraps the card (the message row it sits in). */
+  frame?: (card: ReactNode) => ReactNode;
+}) {
   const conversation = useOptionalAgentConversation();
   const sessionId = conversation?.sessionId ?? null;
   const serverId = remoteServerIdOf(sessionId);
@@ -76,10 +94,12 @@ export function AgentLoginCard({ auth, messageIndex }: { auth: AgentAuthHint; me
   const agentName = getAgentMetadata(auth.agentType, conversation?.providers ?? []).displayName;
 
   const [methods, setMethods] = useState<AgentAuthMethod[] | null>(null);
+  const [manualCommand, setManualCommand] = useState<string | null>(null);
   const [methodId, setMethodId] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
-  const [open, setOpen] = useState(false);
   const [retry, setRetry] = useState<"idle" | "sending" | "sent">("idle");
+  /** The user picked a method from the menu (then it is "known" even without a suggestion). */
+  const [picked, setPicked] = useState(false);
   // Bumped when a (re)connection starts replaying: remounts the terminal so
   // the replay is not written on top of what it already shows.
   const [terminalKey, setTerminalKey] = useState(0);
@@ -88,18 +108,19 @@ export function AgentLoginCard({ auth, messageIndex }: { auth: AgentAuthHint; me
   const sizeRef = useRef<{ cols: number; rows: number } | null>(null);
 
   useEffect(() => {
-    if (!open || methods) return;
+    if (!serverId || methods) return;
     let cancelled = false;
     getAgentAuthMethods(auth.agentType)
-      .then((list) => {
+      .then(({ methods: list, manualCommand: command }) => {
         if (cancelled) return;
         setMethods(list);
+        setManualCommand(command ?? null);
         const suggested = list.find((m) => m.id === auth.suggestedMethodId);
         setMethodId(suggested?.available ? suggested.id : (list.find((m) => m.available)?.id ?? null));
       })
       .catch(() => { if (!cancelled) setPhase({ kind: "idle", error: "Could not load sign-in methods." }); });
     return () => { cancelled = true; };
-  }, [open, methods, auth.agentType, auth.suggestedMethodId]);
+  }, [serverId, methods, auth.agentType, auth.suggestedMethodId]);
 
   useEffect(() => () => { wsRef.current?.close(); }, []);
 
@@ -138,12 +159,14 @@ export function AgentLoginCard({ auth, messageIndex }: { auth: AgentAuthHint; me
   // `force` ("Sign in again"): run the login even though the CLI says it is
   // signed in — its status can be wrong (an invalid API key in the env still
   // reads as logged in), or the user wants another account.
-  const start = useCallback(async (force = false) => {
-    if (!serverId || !methodId) return;
+  const start = useCallback(async ({ force = false, method }: { force?: boolean; method?: string } = {}) => {
+    const chosen = method ?? methodId;
+    if (!serverId || !chosen) return;
+    if (method) { setMethodId(method); setPicked(true); }
     setPhase({ kind: "starting" });
     feed.reset();
     try {
-      const started = await startAgentAuthFlow(serverId, auth.agentType, methodId, { skipIfSignedIn: !force });
+      const started = await startAgentAuthFlow(serverId, auth.agentType, chosen, { skipIfSignedIn: !force });
       if ("alreadySignedIn" in started) {
         setPhase({ kind: "already", account: started.status.account });
         return;
@@ -186,137 +209,199 @@ export function AgentLoginCard({ auth, messageIndex }: { auth: AgentAuthHint; me
     setRetry(ok ? "sent" : "idle");
   }, [conversation, retryContent]);
 
-  // No machine to sign in on (not a remote session) — keep the plain error text.
-  if (!serverId) return null;
+  if (!serverId) return <>{fallback}</>;
 
+  const available = methods?.filter((m) => m.available) ?? [];
   const suggested = methods?.find((m) => m.id === auth.suggestedMethodId);
   const suggestedUnavailable = suggested && !suggested.available;
-  const showTerminal = phase.kind === "running" || (phase.kind === "done" && feed.snapshot().length > 0);
+  const failed = phase.kind === "done" && phase.result !== "succeeded";
+  const signedIn = phase.kind === "already" || (phase.kind === "done" && phase.result === "succeeded");
+  const showTerminal = phase.kind === "running" || (failed && feed.snapshot().length > 0);
+  const where = `"${machineName}"`;
 
-  // Always offered, not only after this card's own sign-in: the user may have
-  // signed in from another session's card or a terminal on the machine. The
-  // session sends it to a fresh agent process (see needsAuthRecovery on the
-  // worker), so no login state has to reach this card.
-  const retryButton = (primary: boolean) => retryContent !== null && (
-    <Button size="sm" variant={primary ? "default" : "outline"} onClick={resend} disabled={retry !== "idle"}>
+  const title = phase.kind === "already"
+    ? `${agentName} is already signed in on ${where}`
+    : signedIn ? `${agentName} is signed in on ${where}`
+    : failed ? "Sign-in didn't complete"
+    : `${agentName} isn't signed in on ${where}`;
+  const subtitle = phase.kind === "already"
+    ? (phase.account ? `Signed in as ${phase.account}. Resend your message to continue.` : "Resend your message to continue.")
+    : signedIn ? "Resend your message to continue."
+    : failed ? (phase.kind === "done" ? phase.message : undefined) ?? "The sign-in ended without a login."
+    : phase.kind === "running" ? "Follow the steps in the terminal — click a link to open it, paste codes into the terminal."
+    : `Sign in to continue. This signs in ${agentName} for every session on that machine.`;
+
+  // Always offered: the user may have signed in from another session's card
+  // or a terminal on the machine. The session sends it to a fresh agent
+  // process (needsAuthRecovery on the worker), so no login state has to
+  // reach this card.
+  const resendButton = (primary: boolean) => retryContent !== null && (
+    <Button size="sm" variant={primary ? "default" : "outline"} className="h-7" onClick={resend} disabled={retry !== "idle"}>
       {retry === "sending" ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="mr-1.5 h-3.5 w-3.5" />}
       {retry === "sent" ? "Sent" : "Resend"}
     </Button>
   );
 
-  if (!open) {
-    return (
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-          <KeyRound className="mr-1.5 h-3.5 w-3.5" />
-          Sign in
+  // One method: a plain "Sign in". Several, with a known source (configured,
+  // suggested or picked): "Sign in" uses it and a "Use another method" link
+  // opens a menu of the others. Unknown source: "Sign in" itself opens the
+  // menu. Picking from the menu starts right away; the menu floats, so
+  // nothing in the row moves.
+  const sourceKnown = suggested?.available === true || picked;
+  const busy = phase.kind === "starting" || methods === null;
+  const keyIcon = busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <KeyRound className="mr-1.5 h-3.5 w-3.5" />;
+  const methodMenu = (
+    <DropdownMenuContent align="start" className="min-w-[260px]">
+      {(methods ?? []).map((m) => (
+        <DropdownMenuItem
+          key={m.id}
+          disabled={!m.available}
+          onSelect={() => { if (m.available) void start({ method: m.id }); }}
+          className="flex flex-col items-start gap-0"
+        >
+          <span className="flex w-full items-center gap-2">
+            {m.label}
+            {m.id === methodId && sourceKnown && <Check className="ml-auto h-3.5 w-3.5" />}
+          </span>
+          {!m.available && <span className="text-[11px] text-muted-foreground">Needs a browser on the machine itself</span>}
+        </DropdownMenuItem>
+      ))}
+    </DropdownMenuContent>
+  );
+  const signInControl = available.length <= 1 ? (
+    <Button size="sm" className="h-7" onClick={() => start()} disabled={!methodId || busy}>
+      {keyIcon}Sign in
+    </Button>
+  ) : sourceKnown ? (
+    <Button size="sm" className="h-7" onClick={() => start()} disabled={!methodId || busy}>
+      {keyIcon}Sign in
+    </Button>
+  ) : (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="sm" className="h-7" disabled={busy}>
+          {keyIcon}Sign in<ChevronDown className="ml-1 h-3.5 w-3.5" />
         </Button>
-        {retryButton(false)}
-      </div>
-    );
-  }
+      </DropdownMenuTrigger>
+      {methodMenu}
+    </DropdownMenu>
+  );
+  const otherMethodsLink = available.length > 1 && sourceKnown && (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          disabled={busy}
+          className="text-[11.5px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+        >
+          Use another method
+        </button>
+      </DropdownMenuTrigger>
+      {methodMenu}
+    </DropdownMenu>
+  );
 
-  return (
-    <div className="mt-2 space-y-2 rounded-md border bg-muted/30 p-3 text-sm" data-testid="agent-login-card">
-      <p className="text-muted-foreground">
-        Signs in {agentName} on <span className="font-medium text-foreground">{machineName}</span> as the user running
-        the worker. This affects every session that uses {agentName} on that machine.
-      </p>
-
-      {suggestedUnavailable && (
-        <p className="text-amber-600 dark:text-amber-400">
-          Your configured sign-in ({suggested.label}) needs a browser on the machine itself and cannot be completed
-          here yet — follow the instructions in the error above, or pick another method.
-        </p>
-      )}
-
-      {(phase.kind === "idle" || phase.kind === "starting") && (
-        <div className="flex flex-wrap items-center gap-2">
-          {methods === null ? (
-            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-          ) : (
-            methods.filter((m) => m.available).length > 1 && (
-              <select
-                className="h-8 rounded-md border bg-background px-2 text-sm"
-                value={methodId ?? ""}
-                onChange={(e) => setMethodId(e.target.value)}
-                aria-label="Sign-in method"
-              >
-                {methods.filter((m) => m.available).map((m) => (
-                  <option key={m.id} value={m.id}>{m.label}</option>
-                ))}
-              </select>
-            )
+  return frame(
+    <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs" data-testid="agent-login-card">
+      <div className="flex items-start gap-2.5 border-b border-border/60 bg-muted/40 px-3 py-2.5">
+        <span
+          className={cn(
+            "grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] border",
+            signedIn
+              ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+              : "border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400",
           )}
-          <Button size="sm" onClick={() => start()} disabled={!methodId || phase.kind === "starting"}>
-            {phase.kind === "starting" ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <KeyRound className="mr-1.5 h-3.5 w-3.5" />}
-            Sign in
-          </Button>
-          {phase.kind === "idle" && phase.error && <span className="text-destructive">{phase.error}</span>}
+        >
+          {signedIn ? <Check className="h-3.5 w-3.5" strokeWidth={2.2} /> : failed ? <TriangleAlert className="h-3.5 w-3.5" /> : <KeyRound className="h-3.5 w-3.5" />}
+        </span>
+        <div className="min-w-0">
+          <div className="text-[13px] font-semibold tracking-tight text-foreground break-words">{title}</div>
+          <div className="text-[11.5px] text-muted-foreground break-words">{subtitle}</div>
         </div>
-      )}
+      </div>
 
-      {showTerminal && (
-        <>
-          {phase.kind === "running" && (
-            <p className="text-muted-foreground">
-              Follow the instructions in the terminal. Open links by clicking them; paste codes into the terminal.
-            </p>
-          )}
+      <div className="space-y-2 px-3 py-2.5 text-[12px]">
+        {suggestedUnavailable && !signedIn && (
+          <p className="text-amber-600 dark:text-amber-400">
+            Your configured sign-in ({suggested.label}) needs a browser on the machine itself and can&apos;t be completed
+            here yet — run <code>fx login</code> on that machine, or pick another method.
+          </p>
+        )}
+
+        {showTerminal && (
           <AgentLoginTerminal key={terminalKey} feed={feed} onInput={onInput} onResize={onResize} readOnly={phase.kind !== "running"} />
-        </>
-      )}
+        )}
 
-      {phase.kind === "running" && (
-        <div className="flex items-center gap-2">
-          {phase.connection === "lost" ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {(phase.kind === "idle" || phase.kind === "starting") && (
+            <>
+              {signInControl}
+              {resendButton(false)}
+              {otherMethodsLink}
+            </>
+          )}
+
+          {phase.kind === "running" && (phase.connection === "lost" ? (
             <>
               <span className="text-amber-600 dark:text-amber-400">Connection to the machine was lost.</span>
-              <Button size="sm" variant="outline" onClick={() => connect(phase.flowId)}>Reconnect</Button>
+              <Button size="sm" variant="outline" className="h-7" onClick={() => connect(phase.flowId)}>Reconnect</Button>
             </>
           ) : (
-            <Button size="sm" variant="ghost" onClick={cancel}>Cancel</Button>
+            <Button size="sm" variant="outline" className="h-7" onClick={cancel}>Cancel</Button>
+          ))}
+
+          {phase.kind === "already" && (
+            <>
+              {resendButton(true)}
+              <Button size="sm" variant="outline" className="h-7" onClick={() => start({ force: true })}>Sign in again</Button>
+            </>
           )}
-        </div>
-      )}
 
-      {phase.kind === "already" && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-            <CheckCircle2 className="h-4 w-4" />
-            {phase.account ? `Already signed in as ${phase.account}.` : "Already signed in."}
-          </span>
-          {retryButton(true)}
-          <Button size="sm" variant="outline" onClick={() => start(true)}>Sign in again</Button>
-        </div>
-      )}
+          {signedIn && phase.kind !== "already" && resendButton(true)}
 
-      {phase.kind === "done" && (
-        <div className="flex flex-wrap items-center gap-2">
-          {phase.result === "succeeded" ? (
+          {failed && (
             <>
-              <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                <CheckCircle2 className="h-4 w-4" /> Signed in.
-              </span>
-              {retryButton(true)}
-            </>
-          ) : (
-            <>
-              <span className="flex items-center gap-1 text-destructive">
-                <XCircle className="h-4 w-4" /> {phase.message ?? "Sign-in did not complete."}
-              </span>
-              <Button size="sm" variant="outline" onClick={() => setPhase({ kind: "idle" })}>Try again</Button>
+              <Button size="sm" className="h-7" onClick={() => setPhase({ kind: "idle" })}>Try again</Button>
+              {resendButton(false)}
             </>
           )}
         </div>
-      )}
 
-      {(phase.kind === "idle" || (phase.kind === "done" && phase.result !== "succeeded")) && retryContent !== null && (
-        <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-          <span>Already signed in on this machine?</span>
-          {retryButton(false)}
-        </div>
-      )}
+        {phase.kind === "idle" && phase.error && <p className="text-destructive break-words">{phase.error}</p>}
+
+        {(detail || manualCommand) && (
+          <details className="text-muted-foreground">
+            <summary className="cursor-pointer select-none text-[11px]">Details</summary>
+            <div className="mt-1.5 space-y-2 text-[11.5px] leading-relaxed">
+              {manualCommand && (
+                <div>
+                  <p className="font-medium text-foreground">Two ways to sign in</p>
+                  <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                    <li>
+                      Click <span className="font-medium text-foreground">Sign in</span> above. The login runs on {where} and
+                      you finish it right here in this card.
+                    </li>
+                    <li>
+                      Or open a terminal on {where} as the user running the worker and run{" "}
+                      <code className="rounded bg-muted px-1 font-mono text-[11px] text-foreground">{manualCommand}</code>.
+                    </li>
+                  </ul>
+                  <p className="mt-0.5">
+                    Either way, click <span className="font-medium text-foreground">Resend</span> afterwards to send your
+                    message again.
+                  </p>
+                </div>
+              )}
+              {detail && (
+                <div>
+                  <p className="font-medium text-foreground">Original error</p>
+                  <pre className="mt-0.5 whitespace-pre-wrap break-words font-mono text-[11px]">{detail}</pre>
+                </div>
+              )}
+            </div>
+          </details>
+        )}
+      </div>
     </div>
   );
 }

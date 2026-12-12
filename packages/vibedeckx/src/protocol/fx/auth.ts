@@ -64,6 +64,7 @@ export function parseFxStatus(out: CliOutput): AuthStatus {
 export function createFxAuthSpec(readProvider: () => string | undefined = readFxConfiguredProvider): AgentAuthSpec {
   return {
     agentType: "fx",
+    manualCommand: "fx login",
     status: { argv: ["status", "--json"], parse: parseFxStatus },
     classifyError(raw) {
       const text = errorText(raw);

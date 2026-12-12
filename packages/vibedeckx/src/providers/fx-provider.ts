@@ -141,7 +141,10 @@ export class FxProvider implements AgentProvider {
       if (!method) return [];
       if (method !== FX_METHODS.prompt) {
         const login = isFxLoginFailure(method, incoming.message) ? fxAuthSpec.classifyError(incoming.message) : null;
-        return this.fail(state, formatFxRequestFailure(method, incoming.message), login ? { agentType: "fx", ...login } : undefined);
+        // A login failure carries fx's own words only: the session manager
+        // writes the shared login text and keeps these as the entry's detail.
+        if (login) return this.fail(state, withoutRpcCode(incoming.message), { agentType: "fx", ...login });
+        return this.fail(state, formatFxRequestFailure(method, incoming.message));
       }
       state.pending.delete(incoming.id!);
       state.promptId = null;
@@ -152,7 +155,7 @@ export class FxProvider implements AgentProvider {
       return this.finishPrompt(state, [{
         type: "result",
         subtype: "error",
-        error: `fx request failed: ${incoming.message}`,
+        error: login ? withoutRpcCode(incoming.message) : `fx request failed: ${incoming.message}`,
         ...(login ? { auth: { agentType: "fx" as const, ...login } } : {}),
       }]);
     }
@@ -239,4 +242,9 @@ export class FxProvider implements AgentProvider {
       default: return [];
     }
   }
+}
+
+/** "-32600: fx needs access…" → "fx needs access…" (the JSON-RPC code means nothing to a user). */
+function withoutRpcCode(message: string): string {
+  return message.replace(/^-?\d+:\s*/, "");
 }

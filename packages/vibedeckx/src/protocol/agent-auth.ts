@@ -72,6 +72,11 @@ export interface AgentAuthSpec {
   /** The first one is the default. */
   methods: AuthMethod[];
   /**
+   * What a user runs in a terminal on the machine to sign in by hand, e.g.
+   * "codex login" — named in the login error every agent shows.
+   */
+  manualCommand: string;
+  /**
    * npm package the agent sessions fall back to (`npx -y <pkg>`) when the CLI
    * is not on PATH — login and status use the same fallback. Absent: none.
    */
@@ -95,6 +100,17 @@ export type AuthFlowEvent =
 export type AuthFlowClientMessage =
   | { type: "input"; data: string }
   | { type: "resize"; cols: number; rows: number };
+
+/**
+ * The one login-error text every agent shows (the CLI's own wording varies
+ * from "Not logged in · Please run /login" to a raw HTTP 401). The CLI's
+ * original text rides along in the error entry's `detail`. Written for the
+ * new UI, which shows Sign in below it, and still actionable on an old UI
+ * that shows only this text.
+ */
+export function loginErrorMessage(displayName: string, manualCommand: string): string {
+  return `${displayName} isn't signed in on this machine. Sign in below, or run \`${manualCommand}\` in a terminal on that machine as the user running the worker. Then resend your message.`;
+}
 
 /** What the UI needs to offer a method — no argv, no matchers. */
 export interface PublicAuthMethod {
