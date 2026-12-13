@@ -37,4 +37,49 @@ describe("session history windows", () => {
     expect(tail.entries).toContainEqual({ entryIndex: 5, message: entries[5] });
     expect(tail.entries).toContainEqual({ entryIndex: 7, message: entries[7] });
   });
+
+  describe("from", () => {
+    const entries: AgentMessage[] = [];
+    // turn k occupies indices 3k..3k+2 (user, assistant, turn_end)
+    for (let turn = 0; turn < 8; turn++) entries.push(user(`u${turn}`), assistant(`a${turn}`), end());
+    entries.push(assistant("active"));
+
+    it("starts at the beginning of the turn containing the target and runs to the end", () => {
+      const window = buildHistoryWindow(entries, 3, { from: 10, turns: 1 });
+      expect(window.entries[0].entryIndex).toBe(9);
+      expect(window.entries.at(-1)?.entryIndex).toBe(24);
+      expect(window.entries.map((entry) => entry.entryIndex)).toEqual(
+        Array.from({ length: 16 }, (_, offset) => 9 + offset),
+      );
+      expect(window.hasMore).toBe(true);
+      expect(window.previousCursor).toBe(9);
+      expect(window.historyEpoch).toBe(3);
+    });
+
+    it("starts at 0 when the target precedes the first turn_end", () => {
+      const window = buildHistoryWindow(entries, 0, { from: 1 });
+      expect(window.entries[0].entryIndex).toBe(0);
+      expect(window.hasMore).toBe(false);
+      expect(window.previousCursor).toBeNull();
+    });
+
+    it("stops before `before` so it fills exactly the gap", () => {
+      const window = buildHistoryWindow(entries, 0, { from: 4, before: 15 });
+      expect(window.entries[0].entryIndex).toBe(3);
+      expect(window.entries.at(-1)?.entryIndex).toBe(14);
+      expect(window.hasMore).toBe(true);
+      expect(window.previousCursor).toBe(3);
+    });
+
+    it("a target that is itself a turn_end stays in its own turn", () => {
+      const window = buildHistoryWindow(entries, 0, { from: 5, before: 9 });
+      expect(window.entries.map((entry) => entry.entryIndex)).toEqual([3, 4, 5, 6, 7, 8]);
+    });
+
+    it("skips holes but keeps absolute indices", () => {
+      const sparse: Array<AgentMessage | undefined> = [user("a"), undefined, assistant("b"), end(), user("c")];
+      const window = buildHistoryWindow(sparse, 0, { from: 2 });
+      expect(window.entries.map((entry) => entry.entryIndex)).toEqual([0, 2, 3, 4]);
+    });
+  });
 });

@@ -15,7 +15,7 @@ import {
 } from "@/lib/quick-switcher-cache";
 import { useGlobalEventStream } from "@/hooks/global-event-stream";
 import { ProjectGlyph } from "@/components/project/project-glyph";
-import { GitBranch, Loader2, MessageSquare, Star } from "lucide-react";
+import { GitBranch, Loader2, MessageSquare, Star, TextSearch } from "lucide-react";
 
 // /api/search is cache-only and normally answers in well under 100ms, so a
 // request still pending after 5s is stuck in the network, not queued behind
@@ -39,6 +39,8 @@ export interface QuickSwitcherProps {
   onNavigateProject: (projectId: string) => void;
   onNavigateWorkspace: (w: SearchResultWorkspace) => void;
   onNavigateSession: (s: SearchResultSession) => void;
+  /** Hands the typed term to the session-content search (runs it at once). */
+  onSearchContent?: (query: string) => void;
 }
 
 function relativeTime(ms: number | null): string {
@@ -51,7 +53,7 @@ function relativeTime(ms: number | null): string {
 }
 
 export function QuickSwitcher({
-  open, onOpenChange, onNavigateProject, onNavigateWorkspace, onNavigateSession,
+  open, onOpenChange, onNavigateProject, onNavigateWorkspace, onNavigateSession, onSearchContent,
 }: QuickSwitcherProps) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResponse | null>(null);
@@ -225,7 +227,7 @@ export function QuickSwitcher({
             Syncing history…
           </div>
         )}
-        {!error && !loading && empty && !syncing && <CommandEmpty>No results found.</CommandEmpty>}
+        {!error && !loading && empty && !syncing && !(onSearchContent && query.trim()) && <CommandEmpty>No results found.</CommandEmpty>}
         {results && results.projects.length > 0 && (
           <CommandGroup heading="Projects">
             {results.projects.map((p) => (
@@ -260,6 +262,19 @@ export function QuickSwitcher({
         {display && display.favorites.length > 0 && (
           <CommandGroup heading="Favorites">
             {display.favorites.map(renderSession)}
+          </CommandGroup>
+        )}
+        {onSearchContent && query.trim() && (
+          // Always last: titles first, then the way into the transcripts.
+          <CommandGroup heading="Session content">
+            <CommandItem
+              value="search-session-content"
+              onSelect={() => onSearchContent(query.trim())}
+              data-content-search-entry=""
+            >
+              <TextSearch />
+              <span className="truncate">Search session content for &ldquo;{query.trim()}&rdquo;</span>
+            </CommandItem>
           </CommandGroup>
         )}
       </CommandList>

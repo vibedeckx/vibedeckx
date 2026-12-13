@@ -23,6 +23,7 @@ import {
   removePlaceholder,
 } from "@/lib/placeholder-workspaces";
 import { useGlobalEventStream } from "@/hooks/global-event-stream";
+import { peekReveal } from "@/lib/session-reveal";
 
 // ============ Content Part Types (for image attachments) ============
 
@@ -642,10 +643,17 @@ function sessionLoadError(sessionId: string, status: number): Error {
     : `Failed to load session ${sessionId} (HTTP ${status})`);
 }
 
-async function getHistoryWindow(sessionId: string, before?: number | null): Promise<SessionHistoryWindow> {
+async function getHistoryWindow(
+  sessionId: string,
+  before?: number | null,
+  /** Reach back to this entry's turn in one read (content-search reveal). */
+  from?: number | null,
+  signal?: AbortSignal,
+): Promise<SessionHistoryWindow> {
   const params = new URLSearchParams({ turns: String(INITIAL_HISTORY_TURNS) });
   if (before !== undefined && before !== null) params.set("before", String(before));
-  const response = await authFetch(`${getApiBase()}/api/agent-sessions/${sessionId}/history-window?${params}`);
+  if (from !== undefined && from !== null) params.set("from", String(from));
+  const response = await authFetch(`${getApiBase()}/api/agent-sessions/${sessionId}/history-window?${params}`, signal ? { signal } : undefined);
   if (!response.ok) throw sessionLoadError(sessionId, response.status);
   const data = await response.json() as Partial<SessionHistoryWindow> & {
     messages?: AgentMessage[];
@@ -1680,14 +1688,30 @@ export function useAgentSession(projectId: string | null, branch: string | null,
       if (explicitSessionId) {
         // The head only validates the cached snapshot; if it fails, fall
         // through to a full window fetch instead of failing the open.
-        const head = cached ? await getHistoryHead(explicitSessionId).catch(() => null) : null;
+        // Opened from a content-search hit the cache does not hold: the
+        // first and only history request reaches back to the hit's turn, so
+        // the transcript lands contiguous from there to the latest entry
+        // (one worker read, not five turns and then a second fill).
+        const reveal = peekReveal(explicitSessionId);
+        const revealMissingFromCache = reveal !== null
+          && !cached?.history.entries.some((entry) => entry.entryIndex === reveal.entryIndex);
+        const head = cached && !revealMissingFromCache ? await getHistoryHead(explicitSessionId).catch(() => null) : null;
         const cacheIsCurrent = cached && head
           && head.status === "stopped"
           && head.historyEpoch === cached.history.historyEpoch
           && head.lastTurnEndEntryIndex === cached.history.lastTurnEndEntryIndex;
-        historyWindow = cacheIsCurrent
-          ? { ...cached.history, status: head.status, latestEntryIndex: head.latestEntryIndex }
-          : await getLatestHistoryWindow(explicitSessionId);
+        if (cacheIsCurrent) {
+          historyWindow = { ...cached.history, status: head.status, latestEntryIndex: head.latestEntryIndex };
+        } else if (reveal) {
+          // A stale cache is replaced anyway: fetch from the hit's turn
+          // rather than the latest turns plus a second fill. A failed
+          // (e.g. very large) reach-back still opens the session normally;
+          // the reveal then reports the target as missing.
+          historyWindow = await getHistoryWindow(explicitSessionId, null, reveal.entryIndex)
+            .catch(() => getLatestHistoryWindow(explicitSessionId));
+        } else {
+          historyWindow = await getLatestHistoryWindow(explicitSessionId);
+        }
         newSession = historyWindow.session ?? cached?.session ?? null;
         initialMessages = historyWindow.entries.map((entry) => entry.message);
       } else if (cached) {
@@ -2870,6 +2894,56 @@ export function useAgentSession(projectId: string | null, branch: string | null,
     }
   }, [projectId, branch, explicitSessionId, isLoadingEarlier]);
 
+  /**
+   * Make `entryIndex` part of the loaded history, keeping it contiguous: one
+   * `from` request fills everything between the target's turn and the
+   * earliest loaded entry, merged in a single commit (like Load earlier).
+   * "missing" when the window does not hold the target (an old worker that
+   * ignores `from`, a rewritten history); "cancelled" when the user moved on.
+   */
+  const revealEntry = useCallback(async (
+    entryIndex: number,
+    opts: { signal?: AbortSignal } = {},
+  ): Promise<"ok" | "missing" | "cancelled"> => {
+    const currentSession = sessionRef.current;
+    const currentHistory = historyRef.current;
+    if (!currentSession || containerRef.current.sessionId !== currentSession.id) return "cancelled";
+    const loaded = denseEntries(containerRef.current);
+    // Present, not merely "earliest ≤ target": unparsable rows leave holes.
+    if (loaded.some((entry) => entry.entryIndex === entryIndex)) return "ok";
+    const earliest = loaded[0]?.entryIndex ?? null;
+    if (earliest !== null && entryIndex > earliest) return "missing";
+    let window: SessionHistoryWindow;
+    try {
+      window = await getHistoryWindow(currentSession.id, earliest, entryIndex, opts.signal);
+    } catch {
+      return opts.signal?.aborted ? "cancelled" : "missing";
+    }
+    if (opts.signal?.aborted || sessionRef.current?.id !== currentSession.id
+      || containerRef.current.sessionId !== currentSession.id) return "cancelled";
+    const historyNow = historyRef.current;
+    if (!historyNow || !currentHistory || historyNow.historyEpoch !== currentHistory.historyEpoch
+      || window.historyEpoch !== historyNow.historyEpoch) return "missing";
+    if (!window.entries.some((entry) => entry.entryIndex === entryIndex)) return "missing";
+    const merged = new Map<number, AgentMessage>();
+    for (const entry of window.entries) merged.set(entry.entryIndex, entry.message);
+    for (const entry of denseEntries(containerRef.current)) merged.set(entry.entryIndex, entry.message);
+    const entries = [...merged].sort((a, b) => a[0] - b[0])
+      .map(([index, message]) => ({ entryIndex: index, message }));
+    const nextHistory: SessionHistoryWindow = {
+      ...historyNow,
+      entries,
+      previousCursor: window.previousCursor,
+      hasMore: window.hasMore,
+    };
+    historyRef.current = nextHistory;
+    containerRef.current = { sessionId: containerRef.current.sessionId, entries: entriesRecord(entries), status: containerRef.current.status };
+    setMessages(entries.map((entry) => entry.message));
+    setHasEarlierHistory(nextHistory.hasMore);
+    if (projectId) cacheSessionSnapshot(projectId, branch, explicitSessionId, currentSession, nextHistory);
+    return "ok";
+  }, [projectId, branch, explicitSessionId]);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -3142,6 +3216,7 @@ export function useAgentSession(projectId: string | null, branch: string | null,
     hasEarlierHistory,
     isLoadingEarlier,
     loadEarlierHistory,
+    revealEntry,
     startSession,
     sendMessage,
     sendEnsuredMessage,

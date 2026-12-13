@@ -297,7 +297,7 @@ describe("POST /api/path/session-content-search", () => {
       id: "s1", branch: "dev", title: "查看PIC解析中隐式DCS识别", hitCount: 1,
     });
     const [match] = body.sessions[0].matches;
-    expect(match).toMatchObject({ entryIndex: 1, type: "assistant" });
+    expect(match).toMatchObject({ entryIndex: 1, kind: "assistant" });
     expect(match.excerpt).toContain("32f51314cf");
     expect(match.excerpt.startsWith("…")).toBe(true);
     expect(match.excerpt.length).toBeLessThan(500);

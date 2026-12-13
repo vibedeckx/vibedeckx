@@ -152,4 +152,34 @@ describe("QuickSwitcher", () => {
 
     expect(searchAll).toHaveBeenCalledTimes(1);
   });
+
+  it("ends the list with a row that hands the typed term to content search", async () => {
+    const onSearchContent = vi.fn();
+    await act(async () => {
+      root.render(
+        <QuickSwitcher
+          open
+          onOpenChange={vi.fn()}
+          onNavigateProject={vi.fn()}
+          onNavigateWorkspace={vi.fn()}
+          onNavigateSession={vi.fn()}
+          onSearchContent={onSearchContent}
+        />,
+      );
+    });
+    expect(document.querySelector("[data-content-search-entry]")).toBeNull();
+    const input = document.querySelector("input")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "  YL_410_1 ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const row = document.querySelector<HTMLElement>("[data-content-search-entry]");
+    expect(row?.textContent).toContain("YL_410_1");
+    // No "No results" in front of the way into the transcripts.
+    expect(document.body.textContent).not.toContain("No results found.");
+    await act(async () => { row!.click(); });
+    expect(onSearchContent).toHaveBeenCalledWith("YL_410_1");
+  });
 });
+

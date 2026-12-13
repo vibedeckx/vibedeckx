@@ -1347,8 +1347,12 @@ const routes: FastifyPluginAsync = async (fastify) => {
    */
   fastify.get<{
     Params: { sessionId: string };
-    Querystring: { before?: string; turns?: string };
+    Querystring: { before?: string; turns?: string; from?: string };
   }>("/api/agent-sessions/:sessionId/history-window", async (req, reply) => {
+    const fromRaw = req.query.from === undefined ? undefined : Number(req.query.from);
+    // `from` (optional, additive): reach back to this entry's turn in one read.
+    // Old workers ignore it; the client notices the target is missing.
+    const from = Number.isInteger(fromRaw) && fromRaw! >= 0 ? fromRaw : undefined;
     const beforeRaw = req.query.before === undefined ? undefined : Number(req.query.before);
     const turnsRaw = req.query.turns === undefined ? undefined : Number(req.query.turns);
     const before = Number.isInteger(beforeRaw) && beforeRaw! >= 0 ? beforeRaw : undefined;
@@ -1361,6 +1365,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       if (!remoteInfo) return reply.code(404).send({ error: "Remote session not found" });
       const params = new URLSearchParams({ turns: String(turns) });
       if (before !== undefined) params.set("before", String(before));
+      if (from !== undefined) params.set("from", String(from));
       const result = await proxyAuto(
         remoteInfo.remoteServerId,
         "GET",
@@ -1374,7 +1379,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
         console.log(
           `[API] history-window ${req.params.sessionId}: latest=${String(data.latestEntryIndex)}, ` +
           `lastTurnEnd=${String(data.lastTurnEndEntryIndex)}, hasMore=${String(data.hasMore)}, ` +
-          `before=${before ?? "-"}, turns=${turns}`,
+          `before=${before ?? "-"}, turns=${turns}, from=${from ?? "-"}`,
         );
         return reply.code(200).send({
           ...data,
@@ -1399,7 +1404,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
         const data = legacy.data as { session?: { status?: string }; messages?: AgentMessage[] };
         const messages = data.messages ?? [];
         return reply.code(200).send({
-          ...buildHistoryWindow(messages, 0, { before, turns }),
+          ...buildHistoryWindow(messages, 0, { before, turns, from }),
           status: data.session?.status ?? "stopped",
           legacyFallback: true,
         });
@@ -1409,7 +1414,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
     const session = fastify.agentSessionManager.getSession(req.params.sessionId);
     if (!session) return reply.code(404).send({ error: "Session not found" });
-    const window = await fastify.agentSessionManager.loadHistoryWindow(req.params.sessionId, { before, turns });
+    const window = await fastify.agentSessionManager.loadHistoryWindow(req.params.sessionId, { before, turns, from });
     if (!window) return reply.code(404).send({ error: "Session not found" });
     return reply.code(200).send({
       ...window,

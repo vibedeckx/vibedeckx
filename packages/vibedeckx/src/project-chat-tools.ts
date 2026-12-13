@@ -11,6 +11,12 @@ import { projectChatPublicOperationContent } from "./project-chat-public-operati
 import { sanitizeProjectChatPublicError } from "./project-chat-public-error.js";
 import { revertTaskPatch } from "./retention-holds.js";
 import {
+  dispatchContentSearch,
+  projectContentSearchTargets,
+  boundedContentExcerpts,
+  type DiscoveredRemoteSession,
+} from "./content-search-dispatch.js";
+import {
   CONTENT_SEARCH_DEFAULT_EXCERPTS,
   CONTENT_SEARCH_DEFAULT_SESSIONS,
   CONTENT_SEARCH_MAX_SESSIONS,
@@ -122,16 +128,6 @@ interface RemoteProxyResult {
   errorCode?: string;
 }
 
-/** What the hub must record so a content-search hit is openable like a listed one. */
-export interface DiscoveredRemoteSession {
-  localSessionId: string;
-  projectId: string;
-  remoteServerId: string;
-  remoteSessionId: string;
-  branch: string | null;
-  remotePath: string;
-}
-
 const CONTENT_SEARCH_TIMEOUT_MS = 8_000;
 
 export function createRemoteProjectSessionReader(options: {
@@ -148,69 +144,27 @@ export function createRemoteProjectSessionReader(options: {
 }): RemoteProjectSessionReader {
   return {
     searchContent: async (projectId, query, opts) => {
-      const remotes = await options.storage.projectRemotes.getByProject(projectId);
-      const unavailable: ProjectContentSearchResult["unavailable"] = [];
-      const perRemote = await Promise.all(remotes.map(async (remote) => {
-        const result = await options.proxy(
-          remote.remote_server_id,
-          "POST",
-          "/api/path/session-content-search",
-          { path: remote.remote_path, query, maxSessions: opts.maxSessions, excerptsPerSession: CONTENT_SEARCH_DEFAULT_EXCERPTS },
-          { timeoutMs: CONTENT_SEARCH_TIMEOUT_MS },
-        ).catch(() => undefined);
-        const sessions = result?.ok ? safeProperty(safeRecord(result.data) ?? {}, "sessions") : undefined;
-        if (!result?.ok || !safeIsArray(sessions)) {
-          unavailable.push({
-            target: remote.remote_server_id,
-            name: remote.server_name,
-            reason: !result ? "request failed"
-              : result.status === 404 ? "worker too old for content search"
-              : result.errorCode ?? `status ${result.status}`,
-          });
-          return [];
-        }
-        const hits: ProjectSessionContentHit[] = [];
-        for (const raw of sessions.slice(0, opts.maxSessions)) {
-          const record = safeRecord(raw);
-          if (!record) continue;
-          const remoteSessionId = safeProperty(record, "id");
-          if (typeof remoteSessionId !== "string" || !remoteSessionId) continue;
-          const branchValue = safeProperty(record, "branch");
-          const branch = typeof branchValue === "string" && branchValue ? branchValue : null;
-          // Same id scheme as the catalog sync and the session-list proxy.
-          const localSessionId = `remote-${remote.remote_server_id}-${projectId}-${remoteSessionId}`;
-          if (!await options.storage.remoteSessionMappings.getByLocal(localSessionId)) {
-            if (!options.registerSession) continue;
-            try {
-              await options.registerSession({
-                localSessionId, projectId, remoteServerId: remote.remote_server_id,
-                remoteSessionId, branch, remotePath: remote.remote_path,
-              });
-            } catch {
-              continue;
-            }
-          }
-          const title = safeProperty(record, "title");
-          const status = safeProperty(record, "status");
-          const agentType = safeProperty(record, "agentType");
-          const lastActiveAt = safeProperty(record, "lastActiveAt");
-          const hitCount = safeProperty(record, "hitCount");
-          const matches = safeProperty(record, "matches");
-          hits.push({
-            id: localSessionId,
-            branch,
-            title: typeof title === "string" ? title : null,
-            status: typeof status === "string" ? status : "unknown",
-            agentType: typeof agentType === "string" ? agentType : null,
-            lastActiveAt: typeof lastActiveAt === "number" ? lastActiveAt : null,
-            hitCount: typeof hitCount === "number" ? hitCount : 0,
-            matches: boundedExcerpts(matches),
-            target: remote.remote_server_id,
-          });
-        }
-        return hits;
-      }));
-      return { sessions: perRemote.flat(), unavailable };
+      const project = await options.storage.projects.getById(projectId);
+      const targets = await projectContentSearchTargets(options.storage, { id: projectId, name: project?.name ?? "" });
+      const result = await dispatchContentSearch({
+        storage: options.storage,
+        proxy: options.proxy,
+        registerSession: options.registerSession,
+        targets,
+        query,
+        maxSessions: opts.maxSessions,
+        budgetMs: CONTENT_SEARCH_TIMEOUT_MS,
+      });
+      return {
+        sessions: result.sessions.map(({ projectId: _projectId, ...hit }) => hit),
+        unavailable: result.incomplete.map((entry) => ({
+          target: entry.target,
+          name: entry.machineName,
+          reason: entry.reason === "worker too old" ? "worker too old for content search"
+            : entry.reason === "error" ? entry.detail ?? "error"
+            : entry.reason,
+        })),
+      };
     },
     getMapping: async (sessionId) => {
       const unscoped = await options.storage.remoteSessionMappings.getByLocal(sessionId);
@@ -711,19 +665,7 @@ function fitContentSearchResult(result: { items: Array<{ matches: unknown[] }>; 
 
 /** Bounded excerpts from a worker reply (untrusted shape). */
 function boundedExcerpts(value: unknown): ContentSearchExcerpt[] {
-  if (!safeIsArray(value)) return [];
-  const result: ContentSearchExcerpt[] = [];
-  for (const raw of value.slice(0, 5)) {
-    const record = safeRecord(raw);
-    if (!record) continue;
-    const entryIndex = safeProperty(record, "entryIndex");
-    result.push({
-      entryIndex: typeof entryIndex === "number" && Number.isSafeInteger(entryIndex) ? entryIndex : -1,
-      type: preview(safeProperty(record, "type"), TRANSCRIPT_TYPE_CHAR_LIMIT) || "message",
-      excerpt: preview(safeProperty(record, "excerpt"), EXCERPT_CHAR_LIMIT),
-    });
-  }
-  return result;
+  return safeIsArray(value) ? boundedContentExcerpts(value) : [];
 }
 
 export async function createProjectChatTools(options: CreateProjectChatToolsOptions): Promise<ProjectChatTools> {

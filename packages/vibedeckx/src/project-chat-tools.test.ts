@@ -1010,7 +1010,7 @@ describe("createProjectChatTools", () => {
       return {
         ok: true, status: 200, data: { sessions: [
           { id: "known", branch: "dev", title: "Known", status: "stopped", agentType: "codex", lastActiveAt: 1, hitCount: 2,
-            matches: [{ entryIndex: 3, type: "assistant", excerpt: "…YL_410_1…" }] },
+            matches: [{ entryIndex: 3, kind: "assistant", excerpt: "…YL_410_1…" }] },
           { id: "fresh", branch: "", title: "Fresh", status: "stopped", agentType: null, lastActiveAt: 2, hitCount: 1, matches: [] },
         ] },
       };
@@ -1026,7 +1026,7 @@ describe("createProjectChatTools", () => {
       [knownId, "dev", 2, srv],
       [`remote-${srv}-project-1-fresh`, null, 1, srv],
     ]);
-    expect(result.sessions[0].matches).toEqual([{ entryIndex: 3, type: "assistant", excerpt: "…YL_410_1…" }]);
+    expect(result.sessions[0].matches).toEqual([{ entryIndex: 3, kind: "assistant", excerpt: "…YL_410_1…" }]);
     expect(registerSession).toHaveBeenCalledTimes(1);
     expect(registerSession).toHaveBeenCalledWith({
       localSessionId: `remote-${srv}-project-1-fresh`, projectId: "project-1", remoteServerId: srv,
@@ -1061,7 +1061,7 @@ describe("createProjectChatTools", () => {
       sessions: Array.from({ length: opts.maxSessions }, (_, index) => ({
         id: `remote-hit-${index}`, branch: "dev", title: `会话 ${index}`, status: "stopped", agentType: "codex",
         lastActiveAt: 1_000 - index, hitCount: 100 - index, target: srv,
-        matches: [0, 1, 2].map((entryIndex) => ({ entryIndex, type: "assistant", excerpt })),
+        matches: [0, 1, 2].map((entryIndex) => ({ entryIndex, kind: "assistant", excerpt })),
       })),
       unavailable: [],
     }));
@@ -1105,7 +1105,7 @@ describe("createProjectChatTools", () => {
     remote.searchContent = vi.fn(async () => ({
       sessions: [{
         id: "remote-titled", branch: "dev", title: "Fix YL_410_1 detection", status: "stopped", agentType: "codex",
-        lastActiveAt: 1, hitCount: 1, matches: [{ entryIndex: 9, type: "assistant", excerpt: "…committed…" }], target: srv,
+        lastActiveAt: 1, hitCount: 1, matches: [{ entryIndex: 9, kind: "assistant", excerpt: "…committed…" }], target: srv,
       }],
       unavailable: [{ target: "server-x", name: "laptop", reason: "request failed" }],
     }));

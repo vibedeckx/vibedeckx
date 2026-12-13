@@ -7,6 +7,7 @@ import { AgentSessionManager } from "../agent-session-manager.js";
 import { ChatSessionManager } from "../chat-session-manager.js";
 import { ProjectChatManager } from "../project-chat-manager.js";
 import { createRemoteProjectSessionReader } from "../project-chat-tools.js";
+import { createDiscoveredSessionRegistrar } from "../content-search-dispatch.js";
 import { WorkflowEngine, type AgentOps } from "../workflow-engine.js";
 import { publishRemoteLoopSessions } from "../remote-loop-sessions.js";
 import { EventBus } from "../event-bus.js";
@@ -19,7 +20,7 @@ import { RemoteExecutorMonitor } from "../remote-executor-monitor.js";
 import { SchedulerService } from "../scheduler.js";
 import { NotificationService } from "../notification-service.js";
 import { RemoteNotificationSync } from "../remote-notification-sync.js";
-import { bindRemoteSessionMapping, createRemoteAgentSession, recoverPendingRemoteAgentSessions } from "../remote-agent-sessions.js";
+import { createRemoteAgentSession, recoverPendingRemoteAgentSessions } from "../remote-agent-sessions.js";
 import { formatBackfillSummary, healWorkspaceBindings } from "../workspace-binding-backfill.js";
 import { SessionRetentionSweeper } from "../session-retention.js";
 import { pruneCrossRemoteAudit } from "../cross-remote-retention.js";
@@ -162,27 +163,8 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
       body,
       { reverseConnectManager, ...(proxyOpts?.timeoutMs ? { timeoutMs: proxyOpts.timeoutMs } : {}) },
     ),
-    // A content-search hit the catalog sync hasn't seen yet: register it the
-    // way the catalog does (routes/search-routes.ts) so the returned id opens.
-    registerSession: async (session) => {
-      const branch = session.branch ?? "";
-      if (!remoteSessionMap.has(session.localSessionId)) {
-        remoteSessionMap.set(session.localSessionId, {
-          remoteServerId: session.remoteServerId,
-          remoteSessionId: session.remoteSessionId,
-          branch,
-        });
-      }
-      await bindRemoteSessionMapping(opts.storage, {
-        localSessionId: session.localSessionId,
-        projectId: session.projectId,
-        remoteServerId: session.remoteServerId,
-        remoteSessionId: session.remoteSessionId,
-        branch,
-        remotePath: session.remotePath,
-        notificationSyncStart: "from_now",
-      });
-    },
+    // A content-search hit the catalog sync hasn't seen yet.
+    registerSession: createDiscoveredSessionRegistrar(opts.storage, remoteSessionMap),
   });
   // Hub-side prepared-session lifecycle for remote projects (design §9.2):
   // one adapter shared by every caller that starts sessions on a worker

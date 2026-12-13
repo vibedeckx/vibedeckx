@@ -116,4 +116,129 @@ describe("agentSessions.searchEntriesByProject", () => {
     expect(entryMatches({ type: "user", content: texts[2] }, "line\nsecond")).toBe(true);
     expect(entryMatches(toolEntry, '"user_id"')).toBe(true);
   });
+
+  it("matches entry text, not metadata or image data, before counting", async () => {
+    await storage.agentSessions.create({ id: "meta", project_id: "p1", branch: "" });
+    // Every entry carries `timestamp`/`type`; only the body may count.
+    await storage.agentSessions.upsertEntry("meta", 0, JSON.stringify({ type: "assistant", content: "hello", timestamp: 1 }));
+    await storage.agentSessions.upsertEntry("meta", 1, JSON.stringify({ type: "turn_end", timestamp: 2, outcome: "completed" }));
+    await storage.agentSessions.upsertEntry("meta", 2, JSON.stringify({
+      type: "user", timestamp: 3,
+      content: [{ type: "text", text: "see attached" }, { type: "image", mediaType: "image/png", data: "iVBORw0KGgoAAAAZQZQ" }],
+    }));
+    await storage.agentSessions.create({ id: "body", project_id: "p1", branch: "" });
+    await storage.agentSessions.upsertEntry("body", 0, JSON.stringify({ type: "assistant", content: "the timestamp column", timestamp: 1 }));
+    await storage.agentSessions.upsertEntry("body", 1, JSON.stringify({
+      type: "user", timestamp: 2, content: [{ type: "text", text: "a queryable caption" }, { type: "image", mediaType: "image/png", data: "AAAA" }],
+    }));
+    await storage.agentSessions.upsertEntry("body", 2, JSON.stringify({ type: "tool_result", tool: "Bash", output: "done timestamp=1", timestamp: 3 }));
+    await storage.agentSessions.upsertEntry("body", 3, JSON.stringify({ type: "error", message: "bad timestamp", timestamp: 4 }));
+    await storage.agentSessions.upsertEntry("body", 4, JSON.stringify({ type: "approval_request", requestType: "command", requestId: "r", command: "touch timestamp", timestamp: 5 }));
+
+    const opts = { maxSessions: 10, entriesPerSession: 5 };
+    const stamp = await storage.agentSessions.searchEntriesByProject("p1", "timestamp", opts);
+    expect(stamp.map((m) => [m.sessionId, m.hitCount])).toEqual([["body", 4]]);
+    expect(stamp[0].entries.map((row) => row.entry_index)).toEqual([4, 3, 2, 0]);
+    // base64 in an image part never matches; the text part beside it does.
+    expect(await storage.agentSessions.searchEntriesByProject("p1", "ZQZQ", opts)).toEqual([]);
+    expect((await storage.agentSessions.searchEntriesByProject("p1", "queryable", opts)).map((m) => m.sessionId)).toEqual(["body"]);
+    // Field names are metadata too.
+    expect(await storage.agentSessions.searchEntriesByProject("p1", "mediaType", opts)).toEqual([]);
+    expect(await storage.agentSessions.searchEntriesByProject("p1", "outcome", opts)).toEqual([]);
+
+    expect(entryMatches({ type: "assistant", content: "hello", timestamp: 1 }, "timestamp")).toBe(false);
+    expect(entryMatches({ type: "user", content: [{ type: "image", mediaType: "image/png", data: "xZQZQx" }] }, "ZQZQ")).toBe(false);
+    expect(entryMatches({ type: "user", content: [{ type: "text", text: "a queryable caption" }] }, "queryable")).toBe(true);
+    expect(entryMatches({ type: "error", message: "bad timestamp" }, "timestamp")).toBe(true);
+  });
+
+  it("matches a string tool input and file changes", async () => {
+    await storage.agentSessions.create({ id: "s", project_id: "p1", branch: "" });
+    await storage.agentSessions.upsertEntry("s", 0, JSON.stringify({ type: "tool_use", tool: "X", input: "raw \"quoted\" input", timestamp: 1 }));
+    await storage.agentSessions.upsertEntry("s", 1, JSON.stringify({
+      type: "approval_request", requestType: "fileChange", requestId: "r", changes: [{ path: "src/needle.ts", kind: "add" }], timestamp: 1,
+    }));
+    const opts = { maxSessions: 10, entriesPerSession: 5 };
+    expect((await storage.agentSessions.searchEntriesByProject("p1", 'raw "quoted"', opts))[0]?.hitCount).toBe(1);
+    expect((await storage.agentSessions.searchEntriesByProject("p1", "needle.ts", opts))[0]?.hitCount).toBe(1);
+  });
+
+  it("matches only the text blocks of an image tool output, and file-change diffs", async () => {
+    const imageOnly = JSON.stringify([{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoZQZQ" } }]);
+    const mixed = JSON.stringify([
+      { type: "text", text: "screenshot of the login page" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoZQZQ" } },
+    ]);
+    const diffEntry = {
+      type: "approval_request", requestType: "fileChange", requestId: "r",
+      changes: [{ path: "b.ts", kind: "update", diff: "+DEF_UNIQUE" }], timestamp: 1,
+    };
+    await storage.agentSessions.create({ id: "img", project_id: "p1", branch: "" });
+    await storage.agentSessions.upsertEntry("img", 0, JSON.stringify({ type: "tool_result", tool: "Read", output: imageOnly, timestamp: 1 }));
+    await storage.agentSessions.upsertEntry("img", 1, JSON.stringify({ type: "tool_result", tool: "Read", output: mixed, timestamp: 1 }));
+    await storage.agentSessions.upsertEntry("img", 2, JSON.stringify(diffEntry));
+    // A plain text output that merely starts with "[" still matches whole.
+    await storage.agentSessions.upsertEntry("img", 3, JSON.stringify({ type: "tool_result", tool: "Bash", output: "[1, 2] iVBORw0KGgo-literal", timestamp: 1 }));
+
+    const opts = { maxSessions: 10, entriesPerSession: 5 };
+    const entries = async (query: string) =>
+      (await storage.agentSessions.searchEntriesByProject("p1", query, opts)).flatMap((m) => m.entries.map((row) => row.entry_index));
+    expect(await entries("ZQZQ")).toEqual([]);
+    expect(await entries("iVBORw0KGgo")).toEqual([3]);
+    expect(await entries("login page")).toEqual([1]);
+    expect(await entries("DEF_UNIQUE")).toEqual([2]);
+
+    const parse = (output: string) => ({ type: "tool_result", tool: "Read", output });
+    expect(entryMatches(parse(imageOnly), "ZQZQ")).toBe(false);
+    expect(entryMatches(parse(mixed), "iVBORw0KGgo")).toBe(false);
+    expect(entryMatches(parse(mixed), "login page")).toBe(true);
+    expect(entryMatches(diffEntry, "DEF_UNIQUE")).toBe(true);
+  });
+
+  it("searches plain JSON-array outputs as text instead of failing the query", async () => {
+    await storage.agentSessions.create({ id: "arr", project_id: "p1", branch: "" });
+    await storage.agentSessions.upsertEntry("arr", 0, JSON.stringify({ type: "tool_result", tool: "Bash", output: '["hello","world"]', timestamp: 1 }));
+    await storage.agentSessions.upsertEntry("arr", 1, JSON.stringify({ type: "tool_result", tool: "Bash", output: '[1,2,"hello"]', timestamp: 1 }));
+    await storage.agentSessions.upsertEntry("arr", 2, JSON.stringify({ type: "user", content: ["hello as a bare string part", { type: "text", text: "and hello" }], timestamp: 1 }));
+    const result = await storage.agentSessions.searchEntriesByProject("p1", "hello", { maxSessions: 10, entriesPerSession: 5 });
+    expect(result.map((m) => [m.sessionId, m.hitCount])).toEqual([["arr", 3]]);
+  });
+
+  it("drops hits inside image payloads in text output, keeping the text around them", async () => {
+    const payload = "iVBORw0KGgoAAAANSUhEUgAAAlgAAAGkCAIAAAB0123abcdXYZ";
+    const dataUri = `curl result: <img src="data:image/png;base64,${payload}"> rendered OK`;
+    const mcp = JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ available: true, imageBase64: payload }) }] });
+    await storage.agentSessions.create({ id: "pay", project_id: "p1", branch: "" });
+    await storage.agentSessions.upsertEntry("pay", 0, JSON.stringify({ type: "tool_result", tool: "Bash", output: dataUri, timestamp: 1 }));
+    await storage.agentSessions.upsertEntry("pay", 1, JSON.stringify({ type: "tool_result", tool: "remote_mcp_call", output: mcp, timestamp: 1 }));
+    // Typed by the user / agent, not an image payload: still found.
+    await storage.agentSessions.upsertEntry("pay", 2, JSON.stringify({ type: "tool_use", tool: "Bash", input: { command: "grep -c iVBORw0KGgo out.txt" }, timestamp: 1 }));
+    const opts = { maxSessions: 10, entriesPerSession: 5 };
+    const entries = async (query: string) =>
+      (await storage.agentSessions.searchEntriesByProject("p1", query, opts)).flatMap((m) => m.entries.map((row) => row.entry_index));
+    expect(await entries("AAAAlgAAAGkC")).toEqual([]);
+    expect(await entries("iVBORw0KGgo")).toEqual([2]);
+    expect(await entries("rendered OK")).toEqual([0]);
+    expect(await entries("data:image/png;base64")).toEqual([0]);
+    expect(await entries("available")).toEqual([1]);
+    expect(entryMatches({ type: "tool_result", tool: "Bash", output: dataUri }, "AAAAlgAAAGkC")).toBe(false);
+    expect(entryMatches({ type: "tool_result", tool: "x", output: mcp }, "AAAAlgAAAGkC")).toBe(false);
+  });
+
+  it("finds quoted text inside an image content array output, agreeing with entryMatches", async () => {
+    const mixed = JSON.stringify([
+      { type: "text", text: 'say "hello" C:\\tmp' },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+    ]);
+    const entry = { type: "tool_result", tool: "Read", output: mixed, timestamp: 1 };
+    await storage.agentSessions.create({ id: "mix", project_id: "p1", branch: "" });
+    await storage.agentSessions.upsertEntry("mix", 0, JSON.stringify(entry));
+    const opts = { maxSessions: 10, entriesPerSession: 5 };
+    for (const query of ['"hello"', "C:\\tmp", 'say "hello"']) {
+      const hits = await storage.agentSessions.searchEntriesByProject("p1", query, opts);
+      expect(hits.map((m) => m.sessionId), query).toEqual(["mix"]);
+      expect(entryMatches(entry, query), query).toBe(true);
+    }
+  });
 });
+

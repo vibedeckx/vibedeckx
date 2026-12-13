@@ -69,6 +69,7 @@ describe("isXtermPassthrough", () => {
     setPlatform("Linux x86_64");
     expect(isXtermPassthrough(key("KeyD", { ctrlKey: true, altKey: true }))).toBe(true);
     expect(isXtermPassthrough(key("KeyM", { ctrlKey: true, altKey: true }))).toBe(true);
+    expect(isXtermPassthrough(key("KeyG", { ctrlKey: true, altKey: true }))).toBe(true);
     expect(isXtermPassthrough(key("KeyR", { ctrlKey: true, altKey: true }))).toBe(false);
     expect(isXtermPassthrough(key("KeyM", { ctrlKey: true }))).toBe(false);
     setPlatform("MacIntel");

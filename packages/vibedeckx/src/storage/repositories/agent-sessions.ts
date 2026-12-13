@@ -1,4 +1,4 @@
-import { sql, type Kysely, type Selectable, type SqlBool } from "kysely";
+import { sql, type Kysely, type RawBuilder, type Selectable, type SqlBool } from "kysely";
 import { DEFAULT_AGENT_TYPE } from "../../agent-types.js";
 import type { DB, AgentSessionsTable, RemoteSessionMappingsTable, RemoteSessionCreationIntentsTable, RemoteReviewerCreationIntentsTable } from "../schema.js";
 import { fromDbBool, type DialectHelpers } from "../dialect.js";
@@ -25,7 +25,7 @@ import { WORKFLOW_ACTIVE_STATUSES } from "../workflow-run-status.js";
 import { VISIBLE_LIFECYCLE_STATES } from "../types.js";
 import { deleteSessionSideRows } from "./session-side-rows.js";
 import { escapeLike } from "./search-cache.js";
-import { jsonEscapedQuery } from "../../session-content-search.js";
+import { CONTENT_MATCH_SQL_FUNCTION, jsonEscapedQuery } from "../../session-content-search.js";
 import { sessionUrlAlias } from "../../remote-ids.js";
 // NotificationOutboxEvent is referenced only through Storage's method
 // signatures, which this factory's return type already pins.
@@ -167,6 +167,78 @@ const mapLifecycleRow = (row: Selectable<AgentSessionsTable>): AgentSessionLifec
 const visibleLifecycle = sql<SqlBool>`lifecycle_state IN (${sql.join(VISIBLE_LIFECYCLE_STATES.map((v) => sql`${v}`))})`;
 const visibleLifecycleOf = (alias: string) =>
   sql<SqlBool>`${sql.ref(`${alias}.lifecycle_state`)} IN (${sql.join(VISIBLE_LIFECYCLE_STATES.map((v) => sql`${v}`))})`;
+
+/**
+ * Content search predicate over an entry's JSON `data`: a cheap LIKE on the
+ * whole row (query JSON-escaped), then — only for rows that pass — a check
+ * that the hit is in the entry's text rather than its metadata (field names,
+ * timestamps, types) or an image's base64. Kept in step with
+ * `entryMatches` in session-content-search.ts.
+ *
+ * - string fields (`content` when a string, `output`, `message`, `command`)
+ *   are compared unescaped, so with the raw query;
+ * - structured fields (`input`, `changes`) come back as JSON text, so with
+ *   the escaped query (a string `input` is compared raw);
+ * - array `content` (user turns with attachments): only `text` parts;
+ * - an `output` holding an image content array: only its `text` blocks.
+ *
+ * DIALECT: sqlite json1 + LIKE (ASCII case-insensitive); pg needs jsonb ops
+ * and ILIKE.
+ */
+const contentHitSql = (column: string, query: string, escapedPattern: string, doubleEscapedPattern: string, rawPattern: string) => {
+  const data = sql.ref(column);
+  const like = (value: RawBuilder<unknown>, pattern: string) => sql`(${value} like ${pattern} escape '\\')`;
+  const field = (path: string) => sql`json_extract(${data}, ${path})`;
+  const fieldType = (path: string) => sql`json_type(${data}, ${path})`;
+  const stringField = (path: string) => sql`(${fieldType(path)} = 'text' and ${like(field(path), rawPattern)})`;
+  const structuredField = (path: string) => sql`(case ${fieldType(path)}
+      when 'text' then ${like(field(path), rawPattern)}
+      when 'object' then ${like(field(path), escapedPattern)}
+      when 'array' then ${like(field(path), escapedPattern)}
+      else 0 end)`;
+  // json_each yields a string element as its decoded text, which
+  // json_extract cannot parse ("malformed JSON" fails the whole query): only
+  // object elements are looked into, under a CASE so evaluation is lazy.
+  const objectType = (alias: string) => sql`(case when ${sql.ref(`${alias}.type`)} = 'object'
+      then json_extract(${sql.ref(`${alias}.value`)}, '$.type') end)`;
+  const objectText = (alias: string) => sql`(case when ${sql.ref(`${alias}.type`)} = 'object'
+      and json_type(${sql.ref(`${alias}.value`)}, '$.text') = 'text'
+      then json_extract(${sql.ref(`${alias}.value`)}, '$.text') end)`;
+  // A tool output that is an image content array (Read/ImageView on an
+  // image: `[{type:"image",source:{data:<base64>}}, {type:"text",…}]`, the
+  // shape the UI renders as images) only matches through its text blocks.
+  const output = field("$.output");
+  const isImageArray = sql`(substr(${output}, 1, 1) = '[' and json_valid(${output}) and json_type(${output}) = 'array'
+      and exists (select 1 from json_each(${output}) block where ${objectType("block")} = 'image'))`;
+  const outputField = sql`(${fieldType("$.output")} = 'text' and (case when ${isImageArray} then exists (
+      select 1 from json_each(${output}) block
+      where ${objectType("block")} = 'text'
+        and ${like(objectText("block"), rawPattern)}
+    ) else ${like(output, rawPattern)} end))`;
+  // Prefilter: the query as stored once-escaped, or twice-escaped (text inside
+  // a JSON-encoded tool output such as an image content array).
+  const prefilter = doubleEscapedPattern === escapedPattern
+    ? like(data, escapedPattern)
+    : sql`(${like(data, escapedPattern)} or ${like(data, doubleEscapedPattern)})`;
+  // The two SQL stages only narrow candidates; the final word is the same
+  // `entryMatches` the hub uses (registered as a SQL function, see
+  // storage/sqlite.ts), so the scan and the in-session matcher cannot
+  // disagree — and it drops hits inside image payloads (data URIs,
+  // `imageBase64`), which SQL alone cannot strip out of text.
+  return sql<SqlBool>`(case when ${prefilter} and json_valid(${data}) then ((
+      ${stringField("$.content")}
+      or ${outputField}
+      or ${stringField("$.message")}
+      or ${stringField("$.command")}
+      or ${structuredField("$.input")}
+      or ${structuredField("$.changes")}
+      or (${fieldType("$.content")} = 'array' and exists (
+        select 1 from json_each(${data}, '$.content') part
+        where ${objectType("part")} = 'text'
+          and ${like(objectText("part"), rawPattern)}
+      ))
+    ) and ${sql.raw(CONTENT_MATCH_SQL_FUNCTION)}(${data}, ${query}) = 1) else 0 end)`;
+};
 
 const parseActivityTimestamp = (value: string): number | null => {
   const explicitZone = /(?:Z|[+-]\d\d:\d\d)$/i.test(value);
@@ -674,6 +746,9 @@ export const createAgentSessionRepos = (
       // form: a quote, backslash or newline in the query is stored escaped.
       // DIALECT: sqlite LIKE is ASCII case-insensitive; pg needs ILIKE.
       const pattern = `%${escapeLike(jsonEscapedQuery(needle))}%`;
+      const doublePattern = `%${escapeLike(jsonEscapedQuery(jsonEscapedQuery(needle)))}%`;
+      const rawPattern = `%${escapeLike(needle)}%`;
+      const hit = (column: string) => contentHitSql(column, needle, pattern, doublePattern, rawPattern);
       const titlePattern = `%${escapeLike(needle.toLowerCase())}%`;
       // Ownership follows the same checkout-first projection as every other
       // activity read (bound rows belong to their workspace's project; only
@@ -687,7 +762,7 @@ export const createAgentSessionRepos = (
         .select("e.session_id")
         .select(kdb.fn.countAll<number>().as("hit_count"))
         .where("e.session_id", "in", ownedIds)
-        .where(sql<SqlBool>`e.data like ${pattern} escape '\\'`)
+        .where(hit("e.data"))
         .groupBy(["e.session_id", "s.title", "s.activity_at"])
         .orderBy(sql`lower(coalesce(s.title, '')) like ${titlePattern} escape '\\'`, "desc")
         .orderBy("hit_count", "desc")
@@ -702,7 +777,7 @@ export const createAgentSessionRepos = (
           .select(["session_id", "entry_index", "data"])
           .select(sql<number>`row_number() over (partition by session_id order by entry_index desc)`.as("rn"))
           .where("session_id", "in", ids)
-          .where(sql<SqlBool>`data like ${pattern} escape '\\'`)
+          .where(hit("data"))
           .as("hits"))
         .select(["session_id", "entry_index", "data"])
         .where("rn", "<=", perSession)

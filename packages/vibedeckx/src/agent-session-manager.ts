@@ -35,6 +35,7 @@ import { SessionHistoryReader } from "./session-history-reader.js";
 import {
   buildHistoryWindow,
   historyHead,
+  type HistoryWindowOptions,
   type SessionHistoryHead,
   type SessionHistoryWindow,
 } from "./session-history-window.js";
@@ -972,7 +973,7 @@ export class AgentSessionManager {
 
   async loadHistoryWindow(
     sessionId: string,
-    opts: { before?: number | null; turns?: number } = {},
+    opts: HistoryWindowOptions = {},
   ): Promise<SessionHistoryWindow | null> {
     const session = this.sessions.get(sessionId);
     if (!session) return null;

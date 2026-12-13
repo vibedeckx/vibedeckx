@@ -6,11 +6,21 @@ import { proxyToRemoteAuto } from "../utils/remote-proxy.js";
 import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
 import { bindRemoteSessionMapping } from "../remote-agent-sessions.js";
 import {
+  createDiscoveredSessionRegistrar,
+  dispatchContentSearch,
+  projectContentSearchTargets,
+  rankContentSearch,
+} from "../content-search-dispatch.js";
+import {
+  CONTENT_SEARCH_ALL_BUDGET_MS,
+  CONTENT_SEARCH_PROJECT_BUDGET_MS,
+  CONTENT_SEARCH_UI_DEFAULT_SESSIONS,
+  CONTENT_SEARCH_UI_MAX_SESSIONS,
   clampInt,
   CONTENT_SEARCH_DEFAULT_EXCERPTS,
   CONTENT_SEARCH_DEFAULT_SESSIONS,
   CONTENT_SEARCH_MAX_EXCERPTS,
-  CONTENT_SEARCH_MAX_SESSIONS,
+  CONTENT_SEARCH_WORKER_MAX_SESSIONS,
   CONTENT_SEARCH_QUERY_MAX_CHARS,
   excerptStoredEntries,
   type ContentSearchSessionHit,
@@ -62,8 +72,8 @@ const searchRoutes: FastifyPluginAsync = async (fastify) => {
       if (!query || query.length > CONTENT_SEARCH_QUERY_MAX_CHARS) {
         return reply.code(400).send({ error: `query must be 1-${CONTENT_SEARCH_QUERY_MAX_CHARS} characters` });
       }
-      // +1: the hub asks for one more than it shows to detect truncation.
-      const maxSessions = clampInt(body.maxSessions, 1, CONTENT_SEARCH_MAX_SESSIONS + 1, CONTENT_SEARCH_DEFAULT_SESSIONS);
+      // The hub asks for one more than it shows (up to 50) to detect truncation.
+      const maxSessions = clampInt(body.maxSessions, 1, CONTENT_SEARCH_WORKER_MAX_SESSIONS, CONTENT_SEARCH_DEFAULT_SESSIONS);
       const excerpts = clampInt(body.excerptsPerSession, 0, CONTENT_SEARCH_MAX_EXCERPTS, CONTENT_SEARCH_DEFAULT_EXCERPTS);
       const project = await fastify.storage.projects.getByPath(body.path);
       if (!project) return reply.code(200).send({ sessions: [] });
@@ -90,6 +100,54 @@ const searchRoutes: FastifyPluginAsync = async (fastify) => {
       } catch (error) {
         return reply.code(500).send({ error: String(error) });
       }
+    },
+  );
+
+  // Hub: the content-search dialog. Fans the query out to every machine
+  // linked to the user's project(s) through the worker route above, one
+  // machine at a time per machine, machines in parallel, under one budget.
+  // The query travels in the body and the reply is never cached.
+  fastify.post<{ Body: { query?: unknown; scope?: unknown; projectId?: unknown; maxSessions?: unknown } }>(
+    "/api/search/content",
+    async (req, reply) => {
+      const userId = requireAuth(req, reply);
+      if (userId === null) return;
+      reply.header("cache-control", "no-store");
+      const body = req.body ?? {};
+      const query = typeof body.query === "string" ? body.query.trim() : "";
+      if (!query || query.length > CONTENT_SEARCH_QUERY_MAX_CHARS) {
+        return reply.code(400).send({ error: `query must be 1-${CONTENT_SEARCH_QUERY_MAX_CHARS} characters` });
+      }
+      if (body.scope !== "project" && body.scope !== "all") {
+        return reply.code(400).send({ error: "scope must be project or all" });
+      }
+      const maxSessions = clampInt(body.maxSessions, 1, CONTENT_SEARCH_UI_MAX_SESSIONS, CONTENT_SEARCH_UI_DEFAULT_SESSIONS);
+      let projects: Array<{ id: string; name: string }>;
+      if (body.scope === "project") {
+        const project = typeof body.projectId === "string" && body.projectId
+          ? await fastify.storage.projects.getById(body.projectId, userId)
+          : undefined;
+        if (!project) return reply.code(404).send({ error: "Project not found" });
+        projects = [project];
+      } else {
+        projects = await fastify.storage.projects.getAll(userId);
+      }
+      const targets = (await Promise.all(projects.map((project) => projectContentSearchTargets(fastify.storage, project)))).flat();
+      const result = await dispatchContentSearch({
+        storage: fastify.storage,
+        proxy: (remoteServerId, method, apiPath, proxyBody, opts) => proxyToRemoteAuto(
+          remoteServerId, method, apiPath, proxyBody,
+          { reverseConnectManager: fastify.reverseConnectManager, ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) },
+        ),
+        registerSession: createDiscoveredSessionRegistrar(fastify.storage, fastify.remoteSessionMap),
+        targets,
+        query,
+        // One extra per source: a source that alone has more than we show
+        // must still report truncation.
+        maxSessions: maxSessions + 1,
+        budgetMs: body.scope === "project" ? CONTENT_SEARCH_PROJECT_BUDGET_MS : CONTENT_SEARCH_ALL_BUDGET_MS,
+      });
+      return reply.code(200).send(rankContentSearch(result, projects, query, maxSessions));
     },
   );
 

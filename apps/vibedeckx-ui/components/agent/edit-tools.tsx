@@ -1,6 +1,7 @@
 "use client";
 
 import { Badge } from "@/components/ui/badge";
+import { RevealDetails, RevealableText } from "./conversation-reveal";
 
 interface EditInput {
   file_path: string;
@@ -25,10 +26,6 @@ function parseEditInput(input: unknown): EditInput | null {
   } catch {
     return null;
   }
-}
-
-function truncate(s: string, max: number): string {
-  return s.length > max ? s.substring(0, max) + "..." : s;
 }
 
 export function EditToolUseUI({ input }: { input: unknown }) {
@@ -74,7 +71,7 @@ export function EditToolUseUI({ input }: { input: unknown }) {
           </Badge>
         )}
       </div>
-      <details>
+      <RevealDetails text={`${old_string}\n${new_string}`}>
         <summary className="conv-text-xs text-muted-foreground cursor-pointer hover:text-foreground">
           Diff
         </summary>
@@ -83,16 +80,16 @@ export function EditToolUseUI({ input }: { input: unknown }) {
             className="bg-red-500/10 p-1.5 rounded-t whitespace-pre-wrap break-all"
             style={{ fontSize: "var(--conv-font-size, 12px)" }}
           >
-            <span className="text-red-500 select-none">- </span>{truncate(old_string, 500)}
+            <span className="text-red-500 select-none">- </span><RevealableText text={old_string} limit={500} />
           </pre>
           <pre
             className="bg-green-500/10 p-1.5 rounded-b whitespace-pre-wrap break-all"
             style={{ fontSize: "var(--conv-font-size, 12px)" }}
           >
-            <span className="text-green-500 select-none">+ </span>{truncate(new_string, 500)}
+            <span className="text-green-500 select-none">+ </span><RevealableText text={new_string} limit={500} />
           </pre>
         </div>
-      </details>
+      </RevealDetails>
     </div>
   );
 }
@@ -114,7 +111,7 @@ export function EditToolResultUI({ output }: { output: string }) {
   const lineCount = output.split("\n").length;
 
   return (
-    <details>
+    <RevealDetails text={output}>
       <summary className="conv-text-xs text-muted-foreground cursor-pointer hover:text-foreground">
         Result ({lineCount} {lineCount === 1 ? "line" : "lines"})
       </summary>
@@ -122,8 +119,8 @@ export function EditToolResultUI({ output }: { output: string }) {
         className="mt-1 bg-muted/50 p-2 rounded overflow-x-auto max-h-48 overflow-y-auto scrollbar-none max-w-full whitespace-pre-wrap break-all"
         style={{ fontSize: "var(--conv-font-size, 12px)" }}
       >
-        {output.length > 1000 ? output.substring(0, 1000) + "..." : output}
+        <RevealableText text={output} limit={1000} />
       </pre>
-    </details>
+    </RevealDetails>
   );
 }

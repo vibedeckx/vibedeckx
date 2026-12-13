@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useRef, useCallback, useMemo, useTransition, useSyncExternalStore } from 'react';
-import { MAIN_CHAT_SHORTCUT_CODE, comboShortcutHint, isMacPlatform, matchComboShortcut } from '@/lib/tab-shortcuts';
+import { CONTENT_SEARCH_SHORTCUT_CODE, MAIN_CHAT_SHORTCUT_CODE, comboShortcutHint, isMacPlatform, matchComboShortcut } from '@/lib/tab-shortcuts';
 import { ProjectInfoView } from '@/components/project/project-info-view';
 import { ProjectChatWorkbench } from '@/components/project-chat';
 import { useProjects } from '@/hooks/use-projects';
@@ -46,6 +46,8 @@ import { TaskDetailDialog } from '@/components/task/task-detail-dialog';
 import { requestProposalCardFocus } from '@/lib/proposal-card-focus';
 import { api, type Task, type Worktree, type SearchResultWorkspace, type SearchResultSession } from '@/lib/api';
 import { QuickSwitcher } from '@/components/search/quick-switcher';
+import { ContentSearchDialog, type ContentSearchOpenTarget } from '@/components/search/content-search-dialog';
+import { clearReveal, requestReveal } from '@/lib/session-reveal';
 import { touchRecentSessionOpen, touchSessionStarted, updateCachedSessionTitle } from '@/lib/quick-switcher-cache';
 import { toast } from 'sonner';
 import { useGlobalEvents } from '@/hooks/use-global-events';
@@ -759,6 +761,14 @@ export default function Home() {
   );
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  // Session content search: `nonce` re-arms the dialog's open-time search.
+  const [contentSearch, setContentSearch] = useState<{ open: boolean; query: string; nonce: number }>(
+    { open: false, query: '', nonce: 0 },
+  );
+  const openContentSearch = useCallback((query: string) => {
+    setSwitcherOpen(false);
+    setContentSearch((previous) => ({ open: true, query, nonce: previous.nonce + 1 }));
+  }, []);
   const hasProject = !!currentProject;
 
   // Cmd/Ctrl+K opens the quick switcher (same pattern as the sidebar's Cmd+B).
@@ -772,6 +782,11 @@ export default function Home() {
       if (event.key === "k" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setSwitcherOpen((o) => !o);
+        return;
+      }
+      if (matchComboShortcut(event, CONTENT_SEARCH_SHORTCUT_CODE)) {
+        event.preventDefault();
+        if (!event.repeat) openContentSearch('');
         return;
       }
       if (matchComboShortcut(event, MAIN_CHAT_SHORTCUT_CODE)) {
@@ -793,7 +808,7 @@ export default function Home() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activeView, hasProject, toggleMainChat]);
+  }, [activeView, hasProject, toggleMainChat, openContentSearch]);
 
   // Ignore further switcher selections while one navigation (which may await
   // a mode PATCH) is still in flight — a double-click or Enter+click race
@@ -914,14 +929,15 @@ export default function Home() {
     });
   }, [beginJump, findProject, selectProject]);
 
-  const handleSwitcherSession = useCallback(async (s: SearchResultSession) => {
-    if (switcherNavigationInFlightRef.current) return;
+  /** Resolves true once the navigation to `s` has been issued. */
+  const handleSwitcherSession = useCallback(async (s: SearchResultSession): Promise<boolean> => {
+    if (switcherNavigationInFlightRef.current) return false;
     switcherNavigationInFlightRef.current = true;
     setSwitcherOpen(false);
     try {
       const isCurrentJump = beginJump();
       const project = await resolveProjectForTarget(s.projectId, s.targetId, isCurrentJump);
-      if (!project || !isCurrentJump()) return;
+      if (!project || !isCurrentJump()) return false;
       // Full-row touch: keeps a copy the MRU merge can surface in Recents even
       // after this session drops out of the server's recency window. The
       // cross-project path never reaches selectBranchSession's id-only touch,
@@ -941,13 +957,38 @@ export default function Home() {
         pendingWorkspaceRef.current = { projectId: project.id, branch: s.branch, sessionId: s.sessionId };
         selectProject(project);
       }
+      return true;
     } catch (error) {
       console.error("Quick switcher navigation failed:", error);
       toast.error("Failed to open session");
+      return false;
     } finally {
       switcherNavigationInFlightRef.current = false;
     }
   }, [beginJump, currentProject?.id, resolveProjectForTarget, selectProject, selectBranchSession]);
+
+  // A content-search hit: stage the reveal (keyed by session, so it survives
+  // a cross-project jump), then navigate exactly like a Cmd+K session pick.
+  const handleContentSearchOpen = useCallback((target: ContentSearchOpenTarget) => {
+    setContentSearch((previous) => ({ ...previous, open: false }));
+    // Staged first: the session's initial history load reads it.
+    const reveal = requestReveal({ sessionId: target.session.id, entryIndex: target.match.entryIndex, query: target.query });
+    // The hit is shown in the Agent tab, whatever tab is in front now.
+    setActivateAgentTabNonce((nonce) => nonce + 1);
+    void handleSwitcherSession({
+      sessionId: target.session.id,
+      projectId: target.session.projectId,
+      projectName: target.session.projectName,
+      targetId: target.session.targetId,
+      branch: target.session.branch,
+      title: target.session.title,
+      lastActiveAt: target.session.lastActiveAt,
+      favoritedAt: null,
+    }).then((navigated) => {
+      // The jump never started: no overlay over the session on screen.
+      if (!navigated) clearReveal(reveal.id);
+    });
+  }, [handleSwitcherSession]);
 
   // Sync state to URL. Pure serialization: `selection` is atomic (every
   // navigation states branch AND sessionId together), so there is no
@@ -1590,6 +1631,15 @@ Please proceed step by step and let me know if there are any issues or conflicts
           onNavigateProject={handleSwitcherProject}
           onNavigateWorkspace={handleSwitcherWorkspace}
           onNavigateSession={handleSwitcherSession}
+          onSearchContent={openContentSearch}
+        />
+        <ContentSearchDialog
+          open={contentSearch.open}
+          onOpenChange={(open) => setContentSearch((previous) => ({ ...previous, open }))}
+          projectId={currentProject?.id ?? null}
+          initialQuery={contentSearch.query}
+          openNonce={contentSearch.nonce}
+          onOpenMatch={handleContentSearchOpen}
         />
       </ProjectRemotesProvider>
     </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import { Badge } from "@/components/ui/badge";
+import { RevealDetails, RevealableText } from "./conversation-reveal";
 
 interface GrepInput {
   pattern: string;
@@ -92,7 +93,7 @@ export function GrepToolResultUI({ output }: { output: string }) {
   const lineCount = output.split("\n").length;
 
   return (
-    <details>
+    <RevealDetails text={output}>
       <summary className="conv-text-xs text-muted-foreground cursor-pointer hover:text-foreground">
         Results ({lineCount} {lineCount === 1 ? "line" : "lines"})
       </summary>
@@ -100,8 +101,8 @@ export function GrepToolResultUI({ output }: { output: string }) {
         className="mt-1 bg-muted/50 p-2 rounded overflow-x-auto max-h-48 overflow-y-auto scrollbar-none max-w-full whitespace-pre-wrap break-all"
         style={{ fontSize: "var(--conv-font-size, 12px)" }}
       >
-        {output.length > 1000 ? output.substring(0, 1000) + "..." : output}
+        <RevealableText text={output} limit={1000} />
       </pre>
-    </details>
+    </RevealDetails>
   );
 }

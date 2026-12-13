@@ -2,6 +2,7 @@
 
 import { Badge } from "@/components/ui/badge";
 import { ZoomableImage } from "./zoomable-image";
+import { RevealDetails, RevealableText } from "./conversation-reveal";
 
 interface ReadInput {
   file_path: string;
@@ -117,7 +118,7 @@ export function ReadToolResultUI({ output }: { output: string }) {
   const lineCount = output.split("\n").length;
 
   return (
-    <details>
+    <RevealDetails text={output}>
       <summary className="conv-text-xs text-muted-foreground cursor-pointer hover:text-foreground">
         File contents ({lineCount} {lineCount === 1 ? "line" : "lines"})
       </summary>
@@ -125,9 +126,9 @@ export function ReadToolResultUI({ output }: { output: string }) {
         className="mt-1 bg-muted/50 p-2 rounded overflow-x-auto max-h-48 overflow-y-auto scrollbar-none max-w-full whitespace-pre-wrap break-all"
         style={{ fontSize: "var(--conv-font-size, 12px)" }}
       >
-        {output.length > 1000 ? output.substring(0, 1000) + "..." : output}
+        <RevealableText text={output} limit={1000} />
       </pre>
-    </details>
+    </RevealDetails>
   );
 }
 
@@ -179,7 +180,7 @@ export function WriteToolUseUI({ input }: { input: unknown }) {
           </p>
         )}
       </div>
-      <details>
+      <RevealDetails text={content}>
         <summary className="conv-text-xs text-muted-foreground cursor-pointer hover:text-foreground">
           Content ({lineCount} {lineCount === 1 ? "line" : "lines"})
         </summary>
@@ -187,9 +188,9 @@ export function WriteToolUseUI({ input }: { input: unknown }) {
           className="mt-1 bg-muted/50 p-2 rounded overflow-x-auto max-h-48 overflow-y-auto scrollbar-none max-w-full whitespace-pre-wrap break-all"
           style={{ fontSize: "var(--conv-font-size, 12px)" }}
         >
-          {content.length > 1000 ? content.substring(0, 1000) + "..." : content}
+          <RevealableText text={content} limit={1000} />
         </pre>
-      </details>
+      </RevealDetails>
     </div>
   );
 }
@@ -202,7 +203,7 @@ export function WriteToolResultUI({ output }: { output: string }) {
   }
 
   return (
-    <details>
+    <RevealDetails text={output}>
       <summary className="conv-text-xs text-muted-foreground cursor-pointer hover:text-foreground">
         Result
       </summary>
@@ -210,8 +211,8 @@ export function WriteToolResultUI({ output }: { output: string }) {
         className="mt-1 bg-muted/50 p-2 rounded overflow-x-auto max-h-48 overflow-y-auto scrollbar-none max-w-full whitespace-pre-wrap break-all"
         style={{ fontSize: "var(--conv-font-size, 12px)" }}
       >
-        {output.length > 1000 ? output.substring(0, 1000) + "..." : output}
+        <RevealableText text={output} limit={1000} />
       </pre>
-    </details>
+    </RevealDetails>
   );
 }

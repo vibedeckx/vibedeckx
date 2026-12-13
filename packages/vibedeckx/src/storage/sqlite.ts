@@ -13,6 +13,7 @@ import {
   restoreLatestHeadBackup,
 } from "./head-backup.js";
 import { sqliteHelpers } from "./dialect.js";
+import { registerContentMatchFunction } from "../session-content-search.js";
 import { sessionUrlAlias } from "../remote-ids.js";
 import { createScheduledRepos } from "./repositories/scheduled.js";
 import { createCoreRepos } from "./repositories/core.js";
@@ -2467,6 +2468,7 @@ export const createSqliteStorage = async (dbPath: string): Promise<Storage> => {
   // spread into the returned object below — the query layer is fully on
   // Kysely; this file now only owns the legacy DDL (createDatabase) and
   // this assembly.
+  registerContentMatchFunction(db);
   const kdb = new Kysely<DB>({ dialect: new SqliteDialect({ database: db }) });
   const h = sqliteHelpers;
 

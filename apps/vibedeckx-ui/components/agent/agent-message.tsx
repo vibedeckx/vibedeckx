@@ -56,6 +56,7 @@ import { ReferencedProjectsMeta } from "./reference-project-menu";
 import { BranchOpinionCard } from "./branch-opinion-card";
 import { splitBranchOpinions } from "@/lib/send-back-quote";
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { RevealDetails, RevealableText } from "./conversation-reveal";
 
 interface AgentMessageProps {
   message: AgentMessage;
@@ -650,7 +651,7 @@ function ToolUseMessage({ tool, input, messageIndex, toolUseId }: { tool: string
 
   return (
     <MessageRow color="amber" icon={Wrench} title={`Tool: ${tool}`} titleClassName="break-words">
-      <details open>
+      <RevealDetails text={inputStr} open>
         <summary className="conv-text-xs text-muted-foreground cursor-pointer hover:text-foreground">
           Input
         </summary>
@@ -658,9 +659,9 @@ function ToolUseMessage({ tool, input, messageIndex, toolUseId }: { tool: string
           className="mt-1 bg-muted/50 p-2 rounded overflow-x-auto max-w-full whitespace-pre-wrap break-all"
           style={{ fontSize: "var(--conv-font-size, 12px)" }}
         >
-          {inputStr.length > 500 ? inputStr.substring(0, 500) + "..." : inputStr}
+          <RevealableText text={inputStr} limit={500} />
         </pre>
-      </details>
+      </RevealDetails>
     </MessageRow>
   );
 }
@@ -692,7 +693,7 @@ function ToolResultMessage({ tool, output }: { tool: string; output: string }) {
         <div className="flex-1 min-w-0 overflow-hidden">
           <p className="conv-text-xs text-muted-foreground mb-1">Result ({tool})</p>
           {taskListResult || (
-            <details>
+            <RevealDetails text={output}>
               <summary className="conv-text-xs text-muted-foreground cursor-pointer hover:text-foreground">
                 Output
               </summary>
@@ -700,9 +701,9 @@ function ToolResultMessage({ tool, output }: { tool: string; output: string }) {
                 className="mt-1 bg-muted/50 p-2 rounded overflow-x-auto max-h-48 overflow-y-auto scrollbar-none max-w-full whitespace-pre-wrap break-all"
                 style={{ fontSize: "var(--conv-font-size, 12px)" }}
               >
-                {output.length > 1000 ? output.substring(0, 1000) + "..." : output}
+                <RevealableText text={output} limit={1000} />
               </pre>
-            </details>
+            </RevealDetails>
           )}
         </div>
       </div>
@@ -845,7 +846,7 @@ function ToolResultMessage({ tool, output }: { tool: string; output: string }) {
     <div className="flex gap-3 py-3 pl-11">
       <div className="flex-1 min-w-0 overflow-hidden">
         <p className="conv-text-xs text-muted-foreground mb-1">Result{tool ? ` (${tool})` : ""}</p>
-        <details className={cn(!isLong && "open")}>
+        <RevealDetails text={output} className={cn(!isLong && "open")}>
           <summary className="conv-text-xs text-muted-foreground cursor-pointer hover:text-foreground">
             Output
           </summary>
@@ -853,9 +854,9 @@ function ToolResultMessage({ tool, output }: { tool: string; output: string }) {
             className="mt-1 bg-muted/50 p-2 rounded overflow-x-auto max-h-48 overflow-y-auto scrollbar-none max-w-full whitespace-pre-wrap break-all"
             style={{ fontSize: "var(--conv-font-size, 12px)" }}
           >
-            {output.length > 1000 ? output.substring(0, 1000) + "..." : output}
+            <RevealableText text={output} limit={1000} />
           </pre>
-        </details>
+        </RevealDetails>
       </div>
     </div>
   );
@@ -865,7 +866,7 @@ function ThinkingMessage({ content }: { content: string }) {
   const text = content ?? "";
   const hasContent = text.trim().length > 0;
   const display = hasContent
-    ? (text.length > 500 ? text.substring(0, 500) + "..." : text)
+    ? <RevealableText text={text} limit={500} />
     : "Reasoning unavailable — this model does not expose its thinking content.";
   return (
     <div className="flex gap-3 py-3">
@@ -873,7 +874,7 @@ function ThinkingMessage({ content }: { content: string }) {
         <Brain className="w-4 h-4 text-blue-500" />
       </div>
       <div className="flex-1 min-w-0 overflow-hidden">
-        <details>
+        <RevealDetails text={text}>
           <summary className="conv-text-sm font-medium text-foreground cursor-pointer hover:underline">
             Thinking...
           </summary>
@@ -885,7 +886,7 @@ function ThinkingMessage({ content }: { content: string }) {
           >
             {display}
           </div>
-        </details>
+        </RevealDetails>
       </div>
     </div>
   );

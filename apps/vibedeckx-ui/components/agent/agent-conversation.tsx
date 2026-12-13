@@ -16,6 +16,14 @@ import {
 } from "@/hooks/use-agent-session";
 import { AgentMessageItem } from "./agent-message";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
+import {
+  ConversationRevealController,
+  RevealContext,
+  RevealEntryScope,
+  RevealFallbackPanel,
+  type ActiveReveal,
+} from "./conversation-reveal";
+import { useRevealRequest } from "@/lib/session-reveal";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -431,6 +439,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     hasEarlierHistory,
     isLoadingEarlier,
     loadEarlierHistory,
+    revealEntry,
     sendMessage,
     sendEnsuredMessage,
     discardEnsuredSessionIfEmpty,
@@ -495,6 +504,12 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
 
   // Older test doubles/plugins may not expose window metadata yet.
   const messageEntryIndices = loadedMessageEntryIndices ?? messages.map((_, index) => index);
+
+  // Content-search "open at this message": the controller runs the sequence,
+  // the context tells the target's cards to show the hit.
+  const revealRequest = useRevealRequest();
+  const [activeReveal, setActiveReveal] = useState<ActiveReveal | null>(null);
+  const noRevealEntry = useCallback(async () => "missing" as const, []);
 
   // Surface a commander-spawned session into this open window (auto-swap).
   useSurfaceCommanderSession(
@@ -1930,6 +1945,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
                 )}
               </div>
             ) : (
+              <RevealContext.Provider value={activeReveal}>
               <AgentConversationContext.Provider value={{ sendMessage, messages, providers, acceptPlan: handleAcceptPlan, permissionMode: session?.permissionMode ?? permissionMode, agentType: session?.agentType ?? agentType, sessionId: session?.id ?? null, projectId, branch, target: sessionTarget, targetLabel: sessionTargetLabel, openSchedule: onOpenSchedule, openTask: onOpenTask }}>
                 <div
                   className="space-y-1 outline-none"
@@ -1990,17 +2006,23 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
                       <div
                         key={messageEntryIndices[index] ?? index}
                         data-message-idx={index}
+                        data-entry-index={messageEntryIndices[index] ?? index}
                         {...(msg.type === "user" ? { "data-user-msg-idx": index } : {})}
-                        className="scroll-mt-2"
+                        className="scroll-mt-2 rounded-md transition-colors duration-500 data-[reveal-highlight]:bg-amber-500/10"
                       >
-                        <AgentMessageItem
-                          message={msg}
-                          messageIndex={index}
-                          entryIndex={messageEntryIndices[index] ?? index}
-                          streaming={
-                            msg.type === "assistant" && turnInFlight && index === messages.length - 1
-                          }
-                        />
+                        <RevealEntryScope entryIndex={messageEntryIndices[index] ?? index}>
+                          {activeReveal?.fallback && activeReveal.entryIndex === (messageEntryIndices[index] ?? index) && (
+                            <RevealFallbackPanel message={msg} query={activeReveal.query} />
+                          )}
+                          <AgentMessageItem
+                            message={msg}
+                            messageIndex={index}
+                            entryIndex={messageEntryIndices[index] ?? index}
+                            streaming={
+                              msg.type === "assistant" && turnInFlight && index === messages.length - 1
+                            }
+                          />
+                        </RevealEntryScope>
                       </div>
                     )
                   )}
@@ -2012,9 +2034,20 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
                   )}
                 </div>
               </AgentConversationContext.Provider>
+              </RevealContext.Provider>
             )}
           </ConversationContent>
           <ConversationScrollButton />
+          <ConversationRevealController
+            request={revealRequest}
+            requestedSessionId={sessionId ?? null}
+            loadedSessionId={session?.id ?? null}
+            ready={isInitialized && !isLoading && !isCachePreview}
+            entryIndices={messageEntryIndices}
+            revealEntry={revealEntry ?? noRevealEntry}
+            contentRef={messagesRef}
+            onActiveChange={setActiveReveal}
+          />
           <ConversationAnchorHold
             messageCount={messages.length}
             turnInFlight={turnInFlight}

@@ -3,6 +3,7 @@ import type { Storage } from "./storage/types.js";
 import {
   buildHistoryWindow,
   historyHead,
+  type HistoryWindowOptions,
   type SessionHistoryHead,
   type SessionHistoryWindow,
 } from "./session-history-window.js";
@@ -56,7 +57,7 @@ export class SessionHistoryReader {
   async readWindow(
     sessionId: string,
     historyEpoch: number,
-    opts: { before?: number | null; turns?: number } = {},
+    opts: HistoryWindowOptions = {},
   ): Promise<SessionHistoryWindow> {
     return buildHistoryWindow(await this.readAll(sessionId), historyEpoch, opts);
   }

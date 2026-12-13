@@ -1799,6 +1799,52 @@ export async function searchAll(q: string, opts?: { signal?: AbortSignal }): Pro
   return res.json();
 }
 
+export type ContentSearchScope = "project" | "all";
+export interface ContentSearchMatch {
+  entryIndex: number;
+  /** Tool name, or user / assistant / error / approval … */
+  kind: string;
+  excerpt: string;
+}
+export interface ContentSearchSession {
+  id: string;
+  projectId: string;
+  projectName: string;
+  targetId: string;
+  branch: string | null;
+  title: string | null;
+  status: string;
+  agentType: string | null;
+  lastActiveAt: number | null;
+  hitCount: number;
+  matches: ContentSearchMatch[];
+}
+export interface ContentSearchResponse {
+  sessions: ContentSearchSession[];
+  truncated: boolean;
+  incomplete: Array<{
+    projectId: string;
+    projectName: string;
+    machineName: string;
+    reason: "offline" | "worker too old" | "timed out" | "not searched" | "error";
+  }>;
+}
+
+/** Full-text search over session transcripts. The query travels in the body. */
+export async function searchSessionContent(
+  body: { query: string; scope: ContentSearchScope; projectId?: string; maxSessions?: number },
+  opts?: { signal?: AbortSignal },
+): Promise<ContentSearchResponse> {
+  const res = await authFetch(`${getApiBase()}/api/search/content`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: opts?.signal,
+  });
+  if (!res.ok) throw new Error(`searchSessionContent failed: ${res.status}`);
+  return res.json();
+}
+
 export async function refreshSearchCache(): Promise<{ ok: boolean; cacheState: SearchCacheState }> {
   const res = await authFetch(`${getApiBase()}/api/search/refresh`, { method: "POST" });
   if (!res.ok) throw new Error(`refreshSearchCache failed: ${res.status}`);
