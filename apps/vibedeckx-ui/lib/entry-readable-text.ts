@@ -101,6 +101,19 @@ export function findQuery(text: string, query: string): number {
  */
 const DATA_URI_PAYLOAD = /(data:image\/[a-z0-9.+-]+;base64,)[A-Za-z0-9+/=]{16,}/gi;
 const IMAGE_BASE64_FIELD = /(\\*"imageBase64\\*"\s*:\s*\\*")[A-Za-z0-9+/=]{16,}/g;
+/** [start, end) spans of image payload data in `text` (prefixes excluded). */
+export function imagePayloadSpans(text: string): Array<[number, number]> {
+  if (!text.includes("base64") && !text.includes("Base64")) return [];
+  const spans: Array<[number, number]> = [];
+  for (const pattern of [DATA_URI_PAYLOAD, IMAGE_BASE64_FIELD]) {
+    for (const match of text.matchAll(new RegExp(pattern.source, pattern.flags))) {
+      const start = (match.index ?? 0) + match[1].length;
+      spans.push([start, (match.index ?? 0) + match[0].length]);
+    }
+  }
+  return spans;
+}
+
 export function stripImagePayloads(text: string): string {
   if (!text.includes("base64") && !text.includes("Base64")) return text;
   return text.replace(DATA_URI_PAYLOAD, "$1").replace(IMAGE_BASE64_FIELD, "$1");

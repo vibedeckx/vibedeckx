@@ -32,7 +32,7 @@ export function BranchOpinionCard({ agentName, edited, text }: { agentName: stri
   const collapsed = overflows && !expanded;
   return (
     <div data-branch-opinion="" className="my-1.5 overflow-hidden rounded-lg border border-amber-500/25 bg-amber-500/[0.04]">
-      <div className="flex items-center gap-1.5 border-b border-amber-500/15 px-3 py-1.5 conv-text-xs">
+      <div data-reveal-ignore="" className="flex items-center gap-1.5 border-b border-amber-500/15 px-3 py-1.5 conv-text-xs">
         <CornerUpLeft className="size-3 shrink-0 text-amber-600 dark:text-amber-400" />
         <span className="truncate font-medium text-amber-700 dark:text-amber-300">{agentName}</span>
         <span className="shrink-0 text-muted-foreground">· answer from the branch session</span>
@@ -55,6 +55,7 @@ export function BranchOpinionCard({ agentName, edited, text }: { agentName: stri
       </div>
       {overflows && (
         <button
+          data-reveal-ignore=""
           type="button"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}

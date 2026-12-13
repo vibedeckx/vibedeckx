@@ -251,6 +251,7 @@ function UserMessage({
     return (
       <MessageRow color="sky" icon={Workflow} title="Workflow">
         <div
+          data-reveal-text=""
           className="text-foreground prose prose-sm dark:prose-invert max-w-none break-words [&_pre]:overflow-x-auto [&_pre]:max-w-full [&_code]:break-all [&_p]:break-words"
           style={{ fontSize: "var(--conv-font-size, 14px)" }}
         >
@@ -337,6 +338,7 @@ function UserMessage({
           )}
         </p>
         <div
+          data-reveal-text=""
           className="text-foreground max-w-none break-words"
           style={{ fontSize: "var(--conv-font-size, 14px)" }}
         >
@@ -448,11 +450,12 @@ function AssistantMessage({
           {!streaming && <SpeakButton ownerKey={speakKey} text={content ?? ""} />}
         </div>
         {showSource ? (
-          <pre className="text-xs font-mono whitespace-pre-wrap break-words bg-muted/50 rounded-md p-3 overflow-x-auto text-foreground select-text">
+          <pre data-reveal-text="" className="text-xs font-mono whitespace-pre-wrap break-words bg-muted/50 rounded-md p-3 overflow-x-auto text-foreground select-text">
             {content ?? ""}
           </pre>
         ) : (
           <div
+            data-reveal-text=""
             className="text-foreground prose prose-sm dark:prose-invert max-w-none break-words [&_pre]:overflow-x-auto [&_pre]:max-w-full [&_code]:break-all [&_p]:break-words"
             style={{ fontSize: "var(--conv-font-size, 14px)" }}
           >
@@ -896,6 +899,7 @@ function ErrorMessage({ message, detail }: { message: string; detail?: string })
   return (
     <MessageRow color="red" icon={AlertCircle} title="Error">
       <p
+        data-reveal-text=""
         className="text-destructive/80 break-words whitespace-pre-wrap"
         style={{ fontSize: "var(--conv-font-size, 14px)" }}
       >
@@ -942,6 +946,7 @@ function SystemMessage({ content }: { content: string }) {
       </div>
       <div className="flex-1 min-w-0 overflow-hidden">
         <p
+          data-reveal-text=""
           className="text-muted-foreground break-words"
           style={{ fontSize: "var(--conv-font-size, 12px)" }}
         >

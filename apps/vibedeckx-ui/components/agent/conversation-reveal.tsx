@@ -10,8 +10,12 @@
  *   unchanged normally; on the target it shows the N characters around the
  *   hit with the hit as `<mark data-reveal-hit>`. `useRevealOpen` opens the
  *   enclosing `<details>` for as long as the reveal lasts.
- * - `RevealFallbackPanel` is for cards that render no mark: the hit's
- *   readable text, centred on the hit, above the message.
+ * - Messages that render their own text (markdown chat messages) get the
+ *   matched words highlighted in place via the CSS Custom Highlight API
+ *   (`::highlight(vdx-reveal-hit)`), without touching React's DOM.
+ * - `RevealFallbackPanel` is the last resort, when the hit is not on screen
+ *   at all (a tool input's key name, an uncovered collapsed card): the hit's
+ *   text, centred on the hit, above the message.
  * - `ConversationRevealController` runs the sequence: overlay → (one history
  *   request if needed) → stop stick-to-bottom → scroll the mark into view →
  *   final correction after the layout goes quiet (or a fixed 3 s deadline
@@ -24,7 +28,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import type { AgentMessage } from "@/hooks/use-agent-session";
 import { clearReveal, type RevealRequest } from "@/lib/session-reveal";
-import { entryReadableText, findQuery, windowAroundHit } from "@/lib/entry-readable-text";
+import { entryReadableText, findQuery, imagePayloadSpans, windowAroundHit } from "@/lib/entry-readable-text";
 
 export interface ActiveReveal {
   entryIndex: number;
@@ -140,6 +144,121 @@ export interface ConversationRevealControllerProps {
   onActiveChange: (reveal: ActiveReveal | null) => void;
 }
 
+/** CSS Custom Highlight name for a hit inside a message's own rendered text. */
+export const REVEAL_TEXT_HIGHLIGHT = "vdx-reveal-hit";
+
+type HighlightRegistry = { set(name: string, value: unknown): void; delete(name: string): void };
+function highlightRegistry(): { registry: HighlightRegistry; Highlight: new (...ranges: Range[]) => unknown } | null {
+  const css = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS;
+  const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+  return css?.highlights && Highlight ? { registry: css.highlights, Highlight } : null;
+}
+
+function isRendered(node: Node): boolean {
+  const parent = node.parentElement;
+  if (!parent) return false;
+  // UI embedded in message text (paste chips, file cards, card headers).
+  if (parent.closest("[data-reveal-ignore]")) return false;
+  // Inside a closed <details>, only the summary is on screen.
+  const details = parent.closest("details");
+  if (details && !details.open && !parent.closest("summary")) return false;
+  return true;
+}
+
+/**
+ * The first on-screen occurrence of `query` in an entry's rendered text, as a
+ * DOM Range — for messages that render their own markup (markdown chat
+ * text), where the hit can be highlighted in place without touching the
+ * React-owned DOM. Matches may span text nodes (inline code, emphasis).
+ */
+export function findTextHit(entry: Element, query: string): Range | null {
+  const needle = query.trim();
+  if (!needle || typeof document === "undefined") return null;
+  const nodes: Text[] = [];
+  const starts: number[] = [];
+  let text = "";
+  // Only the message's own text (`data-reveal-text` containers), never its
+  // chrome — the "You" label, buttons, badges.
+  // Skipped text (ignored UI, a closed <details>) and scope ends leave a
+  // separator no query contains, so a match never spans what was skipped —
+  // while adjacent text nodes (inline markdown) still join seamlessly.
+  const SEPARATOR = "\u0000";
+  const separate = () => {
+    if (text && !text.endsWith(SEPARATOR)) text += SEPARATOR;
+  };
+  for (const scope of entry.querySelectorAll("[data-reveal-text]")) {
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const value = node.nodeValue ?? "";
+      if (!value) continue;
+      if (!isRendered(node)) {
+        separate();
+        continue;
+      }
+      nodes.push(node as Text);
+      starts.push(text.length);
+      text += value;
+    }
+    separate();
+  }
+  if (nodes.length === 0) return null;
+  // Image data the search never matched (data URIs, imageBase64) is skipped.
+  const payloads = imagePayloadSpans(text);
+  const payloadAt = (at: number, end: number) => payloads.find(([start, stop]) => at < stop && end > start);
+  const locate = (offset: number): { node: Text; offset: number } => {
+    let index = 0;
+    while (index + 1 < nodes.length && starts[index + 1] <= offset) index++;
+    return { node: nodes[index], offset: offset - starts[index] };
+  };
+  for (let from = 0, guard = 0; guard < 50; guard++) {
+    const relative = findQuery(text.slice(from), needle);
+    if (relative < 0) return null;
+    const at = from + relative;
+    // Inside image data: jump past the whole payload, however many copies
+    // of the query it holds.
+    const payload = payloadAt(at, at + needle.length);
+    if (payload) {
+      from = payload[1];
+      continue;
+    }
+    const start = locate(at);
+    const end = locate(at + needle.length - 1);
+    const range = document.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset + 1);
+    // Laid-out text has client rects; jsdom has no layout at all.
+    if (typeof range.getClientRects !== "function" || range.getClientRects().length > 0) return range;
+    from = at + needle.length;
+  }
+  return null;
+}
+
+/**
+ * Centre a range's own box (not its parent element's, which for a long
+ * message can be screens tall, or one long code line wide) in each
+ * scrollable ancestor up to `outer`, innermost first: vertically always,
+ * horizontally when the match lies outside the ancestor's visible width.
+ */
+export function scrollRangeIntoView(range: Range, outer: HTMLElement | null): void {
+  if (typeof range.getBoundingClientRect !== "function") return;
+  let node: HTMLElement | null = range.startContainer.parentElement;
+  while (node) {
+    const style = getComputedStyle(node);
+    const scrollsY = node === outer || (node.scrollHeight > node.clientHeight && /(auto|scroll)/.test(style.overflowY));
+    const scrollsX = node.scrollWidth > node.clientWidth && /(auto|scroll)/.test(style.overflowX);
+    if (scrollsY || scrollsX) {
+      const box = range.getBoundingClientRect();
+      const frame = node.getBoundingClientRect();
+      if (scrollsY) node.scrollTop += box.top + box.height / 2 - (frame.top + node.clientHeight / 2);
+      if (scrollsX && (box.left < frame.left || box.right > frame.left + node.clientWidth)) {
+        node.scrollLeft += box.left + box.width / 2 - (frame.left + node.clientWidth / 2);
+      }
+    }
+    if (node === outer) break;
+    node = node.parentElement;
+  }
+}
+
 function hitIn(container: HTMLElement | null, entryIndex: number): HTMLElement | null {
   const entry = container?.querySelector<HTMLElement>(`[data-entry-index="${entryIndex}"]`);
   return entry?.querySelector<HTMLElement>("[data-reveal-hit]") ?? null;
@@ -247,7 +366,27 @@ export function ConversationRevealController({
         finish(id, "missing");
         return;
       }
-      if (!hitIn(contentRef.current, request.entryIndex)) {
+      const highlights = highlightRegistry();
+      // Clear the in-place highlight on any way out — cancel, a newer
+      // request, unmount — except a completed reveal, whose linger owns it.
+      let completed = false;
+      signal.addEventListener("abort", () => {
+        if (!completed) highlights?.registry.delete(REVEAL_TEXT_HIGHLIGHT);
+      });
+      const entryEl = () => contentRef.current?.querySelector<HTMLElement>(`[data-entry-index="${request.entryIndex}"]`) ?? null;
+      // Where the hit is on screen: a card's own <mark>, else the matched
+      // words in the message's rendered text (highlighted in place), else
+      // nothing — only then the "Matched content" panel.
+      const locate = (): { el: Element; range?: Range } | null => {
+        const mark = hitIn(contentRef.current, request.entryIndex);
+        if (mark) return { el: mark };
+        const entry = entryEl();
+        // Without the Highlight API an in-place hit could not be marked:
+        // fall through to the panel, which always renders a mark.
+        const range = entry && highlights ? findTextHit(entry, request.query) : null;
+        return range ? { el: range.startContainer.parentElement ?? entry!, range } : null;
+      };
+      if (!locate()) {
         latest.current.onActiveChange({ entryIndex: request.entryIndex, query: request.query, fallback: true });
         // The panel always renders a mark; wait (bounded) for it to commit.
         for (let frame = 0; frame < 10 && !hitIn(contentRef.current, request.entryIndex); frame++) {
@@ -257,9 +396,13 @@ export function ConversationRevealController({
       }
       const scrollToHit = () => {
         latest.current.stopScroll();
-        const target = hitIn(contentRef.current, request.entryIndex)
-          ?? contentRef.current?.querySelector<HTMLElement>(`[data-entry-index="${request.entryIndex}"]`);
-        target?.scrollIntoView({ block: "center" });
+        const hit = locate();
+        // Re-located every time: markdown renders in phases and replaces the
+        // text nodes a previous range pointed into.
+        if (hit?.range && highlights) highlights.registry.set(REVEAL_TEXT_HIGHLIGHT, new highlights.Highlight(hit.range));
+        (hit?.el ?? entryEl())?.scrollIntoView({ block: "center" });
+        // The element may be far taller than the match: refine on the range.
+        if (hit?.range) scrollRangeIntoView(hit.range, scrollRef.current);
       };
       scrollToHit();
       // Settle: quiet for REVEAL_QUIET_MS, or the fixed deadline, whichever
@@ -294,6 +437,7 @@ export function ConversationRevealController({
       const entry = contentRef.current?.querySelector<HTMLElement>(`[data-entry-index="${request.entryIndex}"]`);
       entry?.setAttribute("data-reveal-highlight", "");
       const highlightTimer = setTimeout(() => entry?.removeAttribute("data-reveal-highlight"), REVEAL_HIGHLIGHT_MS);
+      completed = true;
       finish(id, "done");
       // Cards keep showing the hit until the user scrolls away or 30 s pass.
       const scroller = scrollRef.current;
@@ -306,6 +450,7 @@ export function ConversationRevealController({
         clearTimeout(lingerTimer);
         clearTimeout(highlightTimer);
         entry?.removeAttribute("data-reveal-highlight");
+        highlights?.registry.delete(REVEAL_TEXT_HIGHLIGHT);
         scroller?.removeEventListener("wheel", userScroll);
         scroller?.removeEventListener("touchmove", userScroll);
         scroller?.removeEventListener("keydown", userScroll);

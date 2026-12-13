@@ -98,11 +98,14 @@ export function VPasteChip({ path, size }: { path: string; size: number }) {
  */
 function OpenInFiles({ path, className, children }: { path: string; className: string; children: ReactNode }) {
   const { openFile, scope } = useFileNavigation();
+  // data-reveal-ignore: a chip's label ("Pasted text", file name, size) is
+  // UI, not message text — a content-search reveal never highlights it.
   if (!scope) {
-    return <span className={className} title={path}>{children}</span>;
+    return <span data-reveal-ignore="" className={className} title={path}>{children}</span>;
   }
   return (
     <button
+      data-reveal-ignore=""
       type="button"
       className={`${className} cursor-pointer text-left transition-colors hover:border-foreground/25 hover:bg-muted`}
       title={`Open in Files — ${path}`}

@@ -14,6 +14,9 @@ import {
   RevealFallbackPanel,
   RevealableText,
   REVEAL_QUIET_MS,
+  REVEAL_TEXT_HIGHLIGHT,
+  findTextHit,
+  scrollRangeIntoView,
   type ActiveReveal,
 } from "./conversation-reveal";
 import { BashToolResultUI } from "./bash-tools";
@@ -74,7 +77,9 @@ const MESSAGES: Array<{ entryIndex: number; message: AgentMessage }> = [
 
 function Message({ message }: { message: AgentMessage }) {
   if (message.type === "tool_result") return <BashToolResultUI output={message.output} />;
-  return <p>{message.type === "assistant" ? message.content : ""}</p>;
+  if (message.type !== "assistant") return <p />;
+  // Same shape as the real chat message: chrome label + marked text body.
+  return <div><p>Agent</p><p data-reveal-text="">{message.content}</p></div>;
 }
 
 function StickProbe() {
@@ -192,13 +197,126 @@ describe("ConversationRevealController", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it("falls back to a matched-content panel when the card renders no mark", async () => {
+  it("highlights the matched words in a chat message's own text, with no panel", async () => {
+    const highlights = new Map<string, { ranges: Range[] }>();
+    vi.stubGlobal("CSS", { highlights });
+    vi.stubGlobal("Highlight", class { ranges: Range[]; constructor(...ranges: Range[]) { this.ranges = ranges; } });
     requestReveal({ sessionId: "s1", entryIndex: 4, query: "needle_42" });
     await mount();
     await wait(REVEAL_QUIET_MS + 200);
-    const panel = container.querySelector("[data-entry-index='4'] [data-reveal-fallback]");
-    expect(panel).not.toBeNull();
-    const mark = panel!.querySelector("[data-reveal-hit]");
+    expect(container.querySelector("[data-reveal-fallback]")).toBeNull();
+    const highlight = highlights.get(REVEAL_TEXT_HIGHLIGHT);
+    expect(highlight?.ranges[0].toString()).toBe("NEEDLE_42");
+    const paragraph = container.querySelector("[data-entry-index='4'] [data-reveal-text]");
+    expect(scrolled.at(-1)).toBe(paragraph);
+    expect(overlay()).toBeNull();
+  });
+
+  it("finds a hit that spans inline markup, only in the message text", async () => {
+    const entry = document.createElement("div");
+    entry.innerHTML = '<div data-reveal-text=""><p>see <code>Get</code> daylight <em>early</em> today</p></div>';
+    container.appendChild(entry);
+    expect(findTextHit(entry, "get daylight early")?.toString()).toBe("Get daylight early");
+    entry.innerHTML = '<div data-reveal-text=""><details><summary>Output</summary><pre>Get daylight early</pre></details><p>x</p></div>';
+    expect(findTextHit(entry, "Get daylight early")).toBeNull();
+    // The sender label is chrome, not message text.
+    entry.innerHTML = '<p><span>You</span></p><div data-reveal-text="">thank you</div>';
+    const you = findTextHit(entry, "you");
+    expect(you?.toString()).toBe("you");
+    expect(you?.startContainer.parentElement?.hasAttribute("data-reveal-text")).toBe(true);
+    // No marked text at all: nothing to highlight in place.
+    entry.innerHTML = "<p>You said thank you</p>";
+    expect(findTextHit(entry, "you")).toBeNull();
+    entry.remove();
+  });
+
+  it("skips copies of the query inside image payloads", async () => {
+    const entry = document.createElement("div");
+    const payload = `AAAA3369${"B".repeat(40)}`;
+    entry.innerHTML = `<div data-reveal-text="">{"imageBase64":"${payload}"} later bbox=[1334.0,3369.0]</div>`;
+    container.appendChild(entry);
+    const range = findTextHit(entry, "3369");
+    expect(range?.toString()).toBe("3369");
+    expect(range!.startOffset).toBe(entry.textContent!.indexOf("1334.0,3369") + "1334.0,".length);
+    entry.remove();
+  });
+
+  it("centres the match itself, not its (tall) parent element", async () => {
+    const outer = document.createElement("div");
+    const span = document.createElement("span");
+    span.textContent = "x".repeat(50) + "HIT";
+    outer.appendChild(span);
+    container.appendChild(outer);
+    Object.defineProperty(outer, "clientHeight", { value: 400 });
+    outer.getBoundingClientRect = () => ({ top: 100 } as DOMRect);
+    outer.scrollTop = 0;
+    const range = document.createRange();
+    range.setStart(span.firstChild!, 50);
+    range.setEnd(span.firstChild!, 53);
+    range.getBoundingClientRect = () => ({ top: 2100, height: 20 } as DOMRect);
+    scrollRangeIntoView(range, outer);
+    // 2100 + 10 - (100 + 200)
+    expect(outer.scrollTop).toBe(1810);
+    outer.remove();
+  });
+
+  it("scrolls a long code line sideways when the match is outside its visible width", async () => {
+    const pre = document.createElement("pre");
+    const span = document.createElement("span");
+    span.textContent = "y".repeat(200) + "HIT";
+    pre.appendChild(span);
+    container.appendChild(pre);
+    pre.style.overflowX = "auto";
+    Object.defineProperty(pre, "clientWidth", { value: 360 });
+    Object.defineProperty(pre, "scrollWidth", { value: 2000 });
+    pre.getBoundingClientRect = () => ({ top: 0, left: 100 } as DOMRect);
+    pre.scrollLeft = 0;
+    const range = document.createRange();
+    range.setStart(span.firstChild!, 200);
+    range.setEnd(span.firstChild!, 203);
+    range.getBoundingClientRect = () => ({ top: 0, height: 10, left: 1400, right: 1430, width: 30 } as DOMRect);
+    scrollRangeIntoView(range, null);
+    // 1400 + 15 - (100 + 180)
+    expect(pre.scrollLeft).toBe(1135);
+    // Already visible horizontally: left alone.
+    pre.scrollLeft = 0;
+    range.getBoundingClientRect = () => ({ top: 0, height: 10, left: 200, right: 230, width: 30 } as DOMRect);
+    scrollRangeIntoView(range, null);
+    expect(pre.scrollLeft).toBe(0);
+    pre.remove();
+  });
+
+  it("finds a match after many copies inside one image payload", async () => {
+    const entry = document.createElement("div");
+    const payload = "AAAA3369".repeat(80);
+    entry.innerHTML = `<div data-reveal-text="">data:image/png;base64,${payload} then x=3369</div>`;
+    container.appendChild(entry);
+    const range = findTextHit(entry, "3369");
+    expect(range?.toString()).toBe("3369");
+    expect(range!.startOffset).toBe(entry.textContent!.lastIndexOf("3369"));
+    entry.remove();
+  });
+
+  it("cancelling during settlement removes the in-place highlight", async () => {
+    const highlights = new Map<string, unknown>();
+    vi.stubGlobal("CSS", { highlights });
+    vi.stubGlobal("Highlight", class { constructor(..._ranges: Range[]) {} });
+    requestReveal({ sessionId: "s1", entryIndex: 4, query: "needle_42" });
+    await mount();
+    await wait(60);
+    expect(highlights.has(REVEAL_TEXT_HIGHLIGHT)).toBe(true);
+    expect(overlay()).not.toBeNull();
+    const cancel = [...container.querySelectorAll("button")].find((button) => button.textContent === "Cancel")!;
+    await act(async () => { cancel.click(); });
+    expect(overlay()).toBeNull();
+    expect(highlights.has(REVEAL_TEXT_HIGHLIGHT)).toBe(false);
+  });
+
+  it("without the Highlight API, falls back to the panel's mark", async () => {
+    requestReveal({ sessionId: "s1", entryIndex: 4, query: "needle_42" });
+    await mount();
+    await wait(REVEAL_QUIET_MS + 200);
+    const mark = container.querySelector("[data-entry-index='4'] [data-reveal-fallback] [data-reveal-hit]");
     expect(mark?.textContent).toBe("NEEDLE_42");
     expect(scrolled.at(-1)).toBe(mark);
   });
