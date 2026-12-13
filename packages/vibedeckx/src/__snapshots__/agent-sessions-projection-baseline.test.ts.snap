@@ -48,6 +48,7 @@ exports[`agent_sessions projection baseline (lifecycle design Phase 0) > freezes
   "getActivityById": [
     "project-chat-tools.ts",
     "routes/agent-session-routes.ts",
+    "routes/search-routes.ts",
     "routes/session-ownership.ts",
     "routes/ws-authz.ts",
     "workflow-engine.ts",
@@ -143,6 +144,10 @@ exports[`agent_sessions projection baseline (lifecycle design Phase 0) > freezes
   "renewActivationLease": [
     "agent-session-lifecycle.ts",
   ],
+  "searchEntriesByProject": [
+    "project-chat-tools.ts",
+    "routes/search-routes.ts",
+  ],
   "setActivationUserEntryIndex": [
     "agent-session-lifecycle.ts",
   ],
@@ -233,6 +238,7 @@ exports[`agent_sessions projection baseline (lifecycle design Phase 0) > freezes
   "markUserMessage",
   "releaseActivationLease",
   "renewActivationLease",
+  "searchEntriesByProject",
   "setActivationUserEntryIndex",
   "setBranchedFrom",
   "setFavorited",

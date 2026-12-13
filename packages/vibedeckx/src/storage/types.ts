@@ -902,6 +902,15 @@ export interface AgentSessionActivityFilter {
   titleQuery?: string;
 }
 
+/** One session whose transcript contains a content-search query. */
+export interface AgentSessionContentMatch {
+  sessionId: string;
+  /** Entries whose stored data contains the query. */
+  hitCount: number;
+  /** The newest matching entries (highest index first), raw stored JSON. */
+  entries: Array<{ entry_index: number; data: string }>;
+}
+
 export interface AgentSessionActivity {
   id: string;
   projectId: string;
@@ -1444,6 +1453,17 @@ export interface Storage {
     listRecentByProject: (projectId: string, limit: number) => Promise<AgentSession[]>;
     /** Checkout-first Project Overview projection. Dangling bound rows never fall back to snapshots. */
     listRecentActivityByProject: (projectId: string, limit: number, consumer?: WorkspaceBindingReadConsumer, filter?: AgentSessionActivityFilter) => Promise<AgentSessionActivity[]>;
+    /**
+     * Substring search over one project's visible session transcripts
+     * (case-insensitive for ASCII). Sessions whose title also contains the
+     * query rank first, then by hit count, then by recency. A scan, not an
+     * index: callers bound `maxSessions`/`entriesPerSession`.
+     */
+    searchEntriesByProject: (
+      projectId: string,
+      query: string,
+      opts: { maxSessions: number; entriesPerSession: number },
+    ) => Promise<AgentSessionContentMatch[]>;
     /** Checkout-first projection for one local session; undefined for missing or dangling bindings. */
     getActivityById: (id: string, consumer?: WorkspaceBindingReadConsumer) => Promise<AgentSessionActivity | undefined>;
     /** Newest stopped/error sessions, independent of the recent-sessions card window. */

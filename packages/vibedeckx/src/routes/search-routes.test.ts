@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { execSync } from "child_process";
 import path from "path";
+import Database from "better-sqlite3";
 
 const proxyMock = vi.hoisted(() => vi.fn());
 import { loopbackProxy } from "../__fixtures__/loopback-worker.js";
@@ -250,5 +251,84 @@ describe("automatic remote activity repair", () => {
       await storage.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("POST /api/path/session-content-search", () => {
+  let app: FastifyInstance;
+  let storage: Storage;
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(path.join(tmpdir(), "vdx-content-search-route-"));
+    storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
+    await storage.projects.create({ id: "p1", name: "proj", path: "/repo/p1" });
+    app = Fastify();
+    app.decorate("storage", storage);
+    app.decorate("agentSessionManager", { getSessionProcessAlive: () => false } as never);
+    app.decorate("reverseConnectManager", undefined as never);
+    await app.register(searchRoutes);
+    await app.ready();
+  });
+  afterEach(async () => {
+    await app.close();
+    await storage.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const search = (body: unknown) => app.inject({ method: "POST", url: "/api/path/session-content-search", payload: body as object });
+
+  it("returns matching sessions with metadata and excerpts centred on the newest hits", async () => {
+    await storage.agentSessions.create({ id: "s1", project_id: "p1", branch: "dev" });
+    await storage.agentSessions.updateTitle("s1", "查看PIC解析中隐式DCS识别");
+    await storage.agentSessions.upsertEntry("s1", 0, JSON.stringify({ type: "user", content: "看一下隐式DCS的识别" }));
+    const long = `${"前文".repeat(300)}已提交 32f51314cf，修正了 YL_410_1 的隐式 DCS 识别${"后文".repeat(300)}`;
+    await storage.agentSessions.upsertEntry("s1", 1, JSON.stringify({ type: "assistant", content: long }));
+    await storage.agentSessions.create({ id: "s2", project_id: "p1", branch: "" });
+    await storage.agentSessions.upsertEntry("s2", 0, JSON.stringify({ type: "user", content: "unrelated" }));
+
+    const res = await search({ path: "/repo/p1", query: "YL_410_1" });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const body = res.json();
+    expect(body.sessions).toHaveLength(1);
+    expect(body.sessions[0]).toMatchObject({
+      id: "s1", branch: "dev", title: "查看PIC解析中隐式DCS识别", hitCount: 1,
+    });
+    const [match] = body.sessions[0].matches;
+    expect(match).toMatchObject({ entryIndex: 1, type: "assistant" });
+    expect(match.excerpt).toContain("32f51314cf");
+    expect(match.excerpt.startsWith("…")).toBe(true);
+    expect(match.excerpt.length).toBeLessThan(500);
+  });
+
+  it("never returns a session whose checkout belongs to another project", async () => {
+    await storage.projects.create({ id: "p2", name: "other", path: "/repo/p2" });
+    const registered = await storage.workspaceRegistry.registerReadyCheckout({
+      projectId: "p1", branch: "dev", targetId: "local", worktreePath: "/repo/p1-dev", expectedBranch: "dev",
+    });
+    await storage.agentSessions.createBound({
+      id: "bound", project_id: "p1", branch: "dev", target_id: "local", checkout_id: registered.checkout.id,
+    });
+    await storage.agentSessions.upsertEntry("bound", 0, JSON.stringify({ type: "user", content: "YL_410_1" }));
+    // A stale snapshot points the row at p2; the checkout says p1.
+    const raw = new Database(path.join(dir, "test.sqlite"));
+    try {
+      raw.prepare("UPDATE agent_sessions SET project_id = ? WHERE id = ?").run("p2", "bound");
+    } finally {
+      raw.close();
+    }
+
+    expect((await search({ path: "/repo/p2", query: "YL_410_1" })).json()).toEqual({ sessions: [] });
+    expect((await search({ path: "/repo/p1", query: "YL_410_1" })).json().sessions.map((hit: { id: string }) => hit.id))
+      .toEqual(["bound"]);
+  });
+
+  it("answers an unknown project with no sessions and rejects bad input", async () => {
+    expect((await search({ path: "/repo/missing", query: "x" })).json()).toEqual({ sessions: [] });
+    expect((await search({ query: "x" })).statusCode).toBe(400);
+    expect((await search({ path: "/repo/p1", query: "  " })).statusCode).toBe(400);
+    expect((await search({ path: "/repo/p1", query: "x".repeat(257) })).statusCode).toBe(400);
   });
 });

@@ -1880,7 +1880,7 @@ describe("ProjectChatManager", () => {
           "create_agent_session", "create_task", "get_agent_session", "get_project_summary", "get_schedule_run", "get_task",
           "list_agent_sessions", "list_schedule_runs", "list_schedules", "list_starred_sessions", "list_tasks",
           "list_workspaces",
-          "run_schedule_now", "select_workspace", "send_agent_instruction", "update_task",
+          "run_schedule_now", "search_agent_sessions_content", "select_workspace", "send_agent_instruction", "update_task",
         ]);
         const result = await input.tools!.get_task.execute({ taskId: "task-1" });
         yield { type: "tool_use", content: JSON.stringify({ toolName: "get_task", input: { taskId: "task-1" } }) };

@@ -73,6 +73,7 @@ exports[`reverse-connect capability registry > registry snapshot (a diff here IS
   "http:POST /api/path/cross-remote/read-file",
   "http:POST /api/path/cross-remote/stat",
   "http:POST /api/path/execute",
+  "http:POST /api/path/session-content-search",
   "http:POST /api/path/terminals",
   "http:POST /api/path/terminals/:param/send",
   "http:POST /api/path/upload",

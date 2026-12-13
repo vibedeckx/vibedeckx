@@ -5,6 +5,16 @@ import type { SearchCatalogSessionEntry } from "../storage/types.js";
 import { proxyToRemoteAuto } from "../utils/remote-proxy.js";
 import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
 import { bindRemoteSessionMapping } from "../remote-agent-sessions.js";
+import {
+  clampInt,
+  CONTENT_SEARCH_DEFAULT_EXCERPTS,
+  CONTENT_SEARCH_DEFAULT_SESSIONS,
+  CONTENT_SEARCH_MAX_EXCERPTS,
+  CONTENT_SEARCH_MAX_SESSIONS,
+  CONTENT_SEARCH_QUERY_MAX_CHARS,
+  excerptStoredEntries,
+  type ContentSearchSessionHit,
+} from "../session-content-search.js";
 
 const searchRoutes: FastifyPluginAsync = async (fastify) => {
   // Worker-side: full project catalog for
@@ -31,6 +41,52 @@ const searchRoutes: FastifyPluginAsync = async (fastify) => {
           projectPath,
         );
         return reply.code(200).send(catalog);
+      } catch (error) {
+        return reply.code(500).send({ error: String(error) });
+      }
+    },
+  );
+
+  // Worker-side: substring search over one project's session transcripts,
+  // for the hub's Project Chat content search. The query travels in the body
+  // (never the URL) so search terms stay out of access and proxy logs.
+  fastify.post<{ Body: { path?: unknown; query?: unknown; maxSessions?: unknown; excerptsPerSession?: unknown } }>(
+    "/api/path/session-content-search",
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      const body = req.body ?? {};
+      if (typeof body.path !== "string" || !body.path) {
+        return reply.code(400).send({ error: "path is required" });
+      }
+      const query = typeof body.query === "string" ? body.query.trim() : "";
+      if (!query || query.length > CONTENT_SEARCH_QUERY_MAX_CHARS) {
+        return reply.code(400).send({ error: `query must be 1-${CONTENT_SEARCH_QUERY_MAX_CHARS} characters` });
+      }
+      // +1: the hub asks for one more than it shows to detect truncation.
+      const maxSessions = clampInt(body.maxSessions, 1, CONTENT_SEARCH_MAX_SESSIONS + 1, CONTENT_SEARCH_DEFAULT_SESSIONS);
+      const excerpts = clampInt(body.excerptsPerSession, 0, CONTENT_SEARCH_MAX_EXCERPTS, CONTENT_SEARCH_DEFAULT_EXCERPTS);
+      const project = await fastify.storage.projects.getByPath(body.path);
+      if (!project) return reply.code(200).send({ sessions: [] });
+      try {
+        const matches = await fastify.storage.agentSessions.searchEntriesByProject(
+          project.id, query, { maxSessions, entriesPerSession: excerpts },
+        );
+        const sessions: ContentSearchSessionHit[] = [];
+        for (const match of matches) {
+          const activity = await fastify.storage.agentSessions.getActivityById(match.sessionId);
+          if (!activity || activity.projectId !== project.id) continue;
+          sessions.push({
+            id: activity.id,
+            branch: activity.branch,
+            title: activity.title,
+            status: activity.status,
+            agentType: activity.agentType,
+            lastActiveAt: activity.lastActiveAt,
+            hitCount: match.hitCount,
+            matches: excerptStoredEntries(match.entries, query),
+          });
+        }
+        return reply.code(200).send({ sessions });
       } catch (error) {
         return reply.code(500).send({ error: String(error) });
       }

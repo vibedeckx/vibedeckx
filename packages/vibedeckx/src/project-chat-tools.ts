@@ -10,6 +10,19 @@ export { projectChatPublicOperationContent } from "./project-chat-public-operati
 import { projectChatPublicOperationContent } from "./project-chat-public-operation.js";
 import { sanitizeProjectChatPublicError } from "./project-chat-public-error.js";
 import { revertTaskPatch } from "./retention-holds.js";
+import {
+  CONTENT_SEARCH_DEFAULT_EXCERPTS,
+  CONTENT_SEARCH_DEFAULT_SESSIONS,
+  CONTENT_SEARCH_MAX_SESSIONS,
+  CONTENT_SEARCH_QUERY_MAX_CHARS,
+  CONTENT_SEARCH_RESULT_BYTE_LIMIT,
+  entryMatches,
+  excerptEntry,
+  excerptStoredEntries,
+  findQuery,
+  type ContentSearchExcerpt,
+  type ContentSearchSessionHit,
+} from "./session-content-search.js";
 
 const LIST_LIMIT = 20;
 // Deepest page list_agent_sessions serves; filters reach older sessions.
@@ -69,6 +82,19 @@ export interface ProjectSessionSummary {
 export interface ProjectSessionDetail extends ProjectSessionSummary {
   processAlive?: boolean;
   transcript: unknown[];
+  /** Set when a `query` was given: entries matching it; the transcript then shows them with neighbours. */
+  matchCount?: number;
+}
+
+/** One remote session hit, already wrapped to its hub (remote-prefixed) id. */
+export interface ProjectSessionContentHit extends ContentSearchSessionHit {
+  target: string;
+}
+
+export interface ProjectContentSearchResult {
+  sessions: ProjectSessionContentHit[];
+  /** Linked machines that could not be searched (offline, too old, error). */
+  unavailable: Array<{ target: string; name: string; reason: string }>;
 }
 
 /**
@@ -79,21 +105,113 @@ export interface RemoteProjectSessionReader {
   getMapping(sessionId: string): Promise<RemoteProjectSessionMapping | undefined>;
   getDetail(
     mapping: RemoteProjectSessionMapping,
-    limits: { maxEntries: number; maxChars: number },
+    limits: { maxEntries: number; maxChars: number; query?: string },
   ): Promise<ProjectSessionDetail | undefined>;
+  /** Content search across every machine linked to the project. */
+  searchContent?(
+    projectId: string,
+    query: string,
+    opts: { maxSessions: number },
+  ): Promise<ProjectContentSearchResult>;
 }
 
 interface RemoteProxyResult {
   ok: boolean;
   status: number;
   data: unknown;
+  errorCode?: string;
 }
+
+/** What the hub must record so a content-search hit is openable like a listed one. */
+export interface DiscoveredRemoteSession {
+  localSessionId: string;
+  projectId: string;
+  remoteServerId: string;
+  remoteSessionId: string;
+  branch: string | null;
+  remotePath: string;
+}
+
+const CONTENT_SEARCH_TIMEOUT_MS = 8_000;
 
 export function createRemoteProjectSessionReader(options: {
   storage: Storage;
-  proxy(remoteServerId: string, method: string, path: string): Promise<RemoteProxyResult>;
+  proxy(
+    remoteServerId: string,
+    method: string,
+    path: string,
+    body?: unknown,
+    opts?: { timeoutMs?: number },
+  ): Promise<RemoteProxyResult>;
+  /** Registers a session found by content search (mapping row + routing map). */
+  registerSession?(session: DiscoveredRemoteSession): Promise<void>;
 }): RemoteProjectSessionReader {
   return {
+    searchContent: async (projectId, query, opts) => {
+      const remotes = await options.storage.projectRemotes.getByProject(projectId);
+      const unavailable: ProjectContentSearchResult["unavailable"] = [];
+      const perRemote = await Promise.all(remotes.map(async (remote) => {
+        const result = await options.proxy(
+          remote.remote_server_id,
+          "POST",
+          "/api/path/session-content-search",
+          { path: remote.remote_path, query, maxSessions: opts.maxSessions, excerptsPerSession: CONTENT_SEARCH_DEFAULT_EXCERPTS },
+          { timeoutMs: CONTENT_SEARCH_TIMEOUT_MS },
+        ).catch(() => undefined);
+        const sessions = result?.ok ? safeProperty(safeRecord(result.data) ?? {}, "sessions") : undefined;
+        if (!result?.ok || !safeIsArray(sessions)) {
+          unavailable.push({
+            target: remote.remote_server_id,
+            name: remote.server_name,
+            reason: !result ? "request failed"
+              : result.status === 404 ? "worker too old for content search"
+              : result.errorCode ?? `status ${result.status}`,
+          });
+          return [];
+        }
+        const hits: ProjectSessionContentHit[] = [];
+        for (const raw of sessions.slice(0, opts.maxSessions)) {
+          const record = safeRecord(raw);
+          if (!record) continue;
+          const remoteSessionId = safeProperty(record, "id");
+          if (typeof remoteSessionId !== "string" || !remoteSessionId) continue;
+          const branchValue = safeProperty(record, "branch");
+          const branch = typeof branchValue === "string" && branchValue ? branchValue : null;
+          // Same id scheme as the catalog sync and the session-list proxy.
+          const localSessionId = `remote-${remote.remote_server_id}-${projectId}-${remoteSessionId}`;
+          if (!await options.storage.remoteSessionMappings.getByLocal(localSessionId)) {
+            if (!options.registerSession) continue;
+            try {
+              await options.registerSession({
+                localSessionId, projectId, remoteServerId: remote.remote_server_id,
+                remoteSessionId, branch, remotePath: remote.remote_path,
+              });
+            } catch {
+              continue;
+            }
+          }
+          const title = safeProperty(record, "title");
+          const status = safeProperty(record, "status");
+          const agentType = safeProperty(record, "agentType");
+          const lastActiveAt = safeProperty(record, "lastActiveAt");
+          const hitCount = safeProperty(record, "hitCount");
+          const matches = safeProperty(record, "matches");
+          hits.push({
+            id: localSessionId,
+            branch,
+            title: typeof title === "string" ? title : null,
+            status: typeof status === "string" ? status : "unknown",
+            agentType: typeof agentType === "string" ? agentType : null,
+            lastActiveAt: typeof lastActiveAt === "number" ? lastActiveAt : null,
+            hitCount: typeof hitCount === "number" ? hitCount : 0,
+            matches: boundedExcerpts(matches),
+            target: remote.remote_server_id,
+          });
+        }
+        return hits;
+      }));
+      return { sessions: perRemote.flat(), unavailable };
+    },
     getMapping: async (sessionId) => {
       const unscoped = await options.storage.remoteSessionMappings.getByLocal(sessionId);
       if (!unscoped) return undefined;
@@ -130,7 +248,8 @@ export function createRemoteProjectSessionReader(options: {
       const legacyAgentType = typeof agentType === "string" ? undefined : safeProperty(session, "agent_type");
       const model = safeProperty(session, "model");
       const messages = safeProperty(data, "messages");
-      const transcript = transcriptPreview(safeArrayTail(
+      const around = limits.query ? transcriptAround(messages, limits.query) : undefined;
+      const transcript = around ? around.transcript : transcriptPreview(safeArrayTail(
         messages,
         Math.min(normalizeCollectionLimit(limits.maxEntries), TRANSCRIPT_ENTRY_LIMIT),
       ));
@@ -145,9 +264,10 @@ export function createRemoteProjectSessionReader(options: {
           : typeof legacyAgentType === "string" ? legacyAgentType : null,
         model: typeof model === "string" ? model : null,
         processAlive: typeof processAlive === "boolean" ? processAlive : false,
-        transcript: JSON.stringify(transcript).length <= Math.min(limits.maxChars, TRANSCRIPT_CHAR_LIMIT) + 1_000
+        transcript: around || JSON.stringify(transcript).length <= Math.min(limits.maxChars, TRANSCRIPT_CHAR_LIMIT) + 1_000
           ? transcript
           : transcriptPreview(transcript),
+        ...(around ? { matchCount: around.matchCount } : {}),
       };
     },
   };
@@ -171,7 +291,12 @@ export type ProjectChatTools = {
     ListResult<ProjectSessionSummary & { lastActiveAt: string | null }> & { nextOffset?: number }
   >;
   list_starred_sessions: ProjectChatTool<Record<string, never>, ListResult<ProjectSessionSummary & { starredAt: string }>>;
-  get_agent_session: ProjectChatTool<{ sessionId: string }, ProjectSessionDetail>;
+  get_agent_session: ProjectChatTool<{ sessionId: string; query?: string }, ProjectSessionDetail>;
+  search_agent_sessions_content: ProjectChatTool<
+    { query: string; maxSessions?: number },
+    ListResult<ProjectSessionSummary & { lastActiveAt: string | null; hitCount: number; matches: ContentSearchExcerpt[] }>
+      & { unavailable?: ProjectContentSearchResult["unavailable"] }
+  >;
   list_schedules: ProjectChatTool<Record<string, never>, ListResult<Record<string, unknown>>>;
   list_schedule_runs: ProjectChatTool<Record<string, never>, ListResult<Record<string, unknown>>>;
   get_schedule_run: ProjectChatTool<{ runId: string }, Record<string, unknown> & { outputPreview: string; reportPreview: string }>;
@@ -473,6 +598,132 @@ function transcriptPreview(entries: unknown): unknown[] {
     result.push({ type, content });
   }
   return fitTranscriptBudget(result);
+}
+
+// get_agent_session(query): newest hits first, each with one neighbour per
+// side, inside a larger budget than the plain tail (excerpts, not heads).
+const QUERY_TRANSCRIPT_MAX_HITS = 6;
+const QUERY_TRANSCRIPT_NEIGHBOURS = 1;
+const QUERY_TRANSCRIPT_CHAR_LIMIT = 12_000;
+const QUERY_HIT_EXCERPT_RADIUS = 400;
+const QUERY_CONTEXT_CHAR_LIMIT = 300;
+const EXCERPT_CHAR_LIMIT = 1_000;
+
+interface QueryTranscriptEntry { index: number; type: string; content: string; match: boolean }
+
+function fitQueryTranscript(entries: QueryTranscriptEntry[]): QueryTranscriptEntry[] {
+  if (JSON.stringify(entries).length <= QUERY_TRANSCRIPT_CHAR_LIMIT) return entries;
+  let low = 0;
+  let high = Math.max(0, ...entries.map((entry) => entry.content.length));
+  let best = entries.map((entry) => ({ ...entry, content: "" }));
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const candidate = entries.map((entry) => ({ ...entry, content: preview(entry.content, middle) }));
+    if (JSON.stringify(candidate).length <= QUERY_TRANSCRIPT_CHAR_LIMIT) {
+      best = candidate;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return best;
+}
+
+/** The entries matching `query` (newest first picked, shown in order) with their neighbours. */
+export function transcriptAround(entries: unknown, query: string): { transcript: QueryTranscriptEntry[]; matchCount: number } {
+  if (!safeIsArray(entries)) return { transcript: [], matchCount: 0 };
+  let length: unknown;
+  try { length = entries.length; } catch { return { transcript: [], matchCount: 0 }; }
+  if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0) return { transcript: [], matchCount: 0 };
+  const at = (index: number): unknown => {
+    try { return entries[index]; } catch { return undefined; }
+  };
+  const hits: number[] = [];
+  for (let index = 0; index < length; index++) {
+    let matched = false;
+    try { matched = entryMatches(at(index), query); } catch { /* hostile entry */ }
+    if (matched) hits.push(index);
+  }
+  const shownHits = new Set(hits.slice(-QUERY_TRANSCRIPT_MAX_HITS));
+  const indexes = new Set<number>();
+  for (const hit of shownHits) {
+    for (let index = hit - QUERY_TRANSCRIPT_NEIGHBOURS; index <= hit + QUERY_TRANSCRIPT_NEIGHBOURS; index++) {
+      if (index >= 0 && index < length) indexes.add(index);
+    }
+  }
+  const ordered = [...indexes].sort((a, b) => a - b).slice(-TRANSCRIPT_ENTRY_LIMIT);
+  const transcript = ordered.map((index): QueryTranscriptEntry => {
+    const entry = at(index);
+    if (shownHits.has(index)) {
+      const { type, excerpt } = excerptEntry(entry, query, QUERY_HIT_EXCERPT_RADIUS);
+      return { index, type, content: excerpt, match: true };
+    }
+    const [context] = transcriptPreview([entry]) as Array<{ type: string; content: string }>;
+    return { index, type: context?.type ?? "message", content: preview(context?.content ?? "", QUERY_CONTEXT_CHAR_LIMIT), match: false };
+  });
+  return { transcript: fitQueryTranscript(transcript), matchCount: hits.length };
+}
+
+/** Re-bounds a query transcript received from the remote reader. */
+function boundedQueryTranscript(value: unknown): QueryTranscriptEntry[] {
+  const result: QueryTranscriptEntry[] = [];
+  for (const raw of safeArrayTail(value, TRANSCRIPT_ENTRY_LIMIT)) {
+    const record = safeRecord(raw);
+    if (!record) continue;
+    const index = safeProperty(record, "index");
+    result.push({
+      index: typeof index === "number" && Number.isSafeInteger(index) ? index : -1,
+      type: preview(safeProperty(record, "type"), TRANSCRIPT_TYPE_CHAR_LIMIT) || "message",
+      content: preview(safeProperty(record, "content"), QUERY_HIT_EXCERPT_RADIUS * 2 + CONTENT_SEARCH_QUERY_MAX_CHARS + 2),
+      match: safeProperty(record, "match") === true,
+    });
+  }
+  return fitQueryTranscript(result);
+}
+
+/** Sessions whose full excerpts survive trimming as long as anything else can go. */
+const CONTENT_SEARCH_PROTECTED_SESSIONS = 3;
+
+/**
+ * Keeps a content-search result under its UTF-8 byte cap, sparing the best
+ * hits: sessions below the top few drop to one excerpt, then drop entirely
+ * from the bottom (marking the result truncated); only then do the top few
+ * give up excerpts and, last, places.
+ */
+function fitContentSearchResult(result: { items: Array<{ matches: unknown[] }>; truncated: boolean }): void {
+  const over = () => Buffer.byteLength(JSON.stringify(result), "utf8") > CONTENT_SEARCH_RESULT_BYTE_LIMIT;
+  const trimFrom = (floor: number) => {
+    for (let index = result.items.length - 1; index >= floor && over(); index--) {
+      result.items[index].matches = result.items[index].matches.slice(0, 1);
+    }
+  };
+  const dropTo = (floor: number) => {
+    while (result.items.length > floor && over()) {
+      result.items.pop();
+      result.truncated = true;
+    }
+  };
+  trimFrom(CONTENT_SEARCH_PROTECTED_SESSIONS);
+  dropTo(CONTENT_SEARCH_PROTECTED_SESSIONS);
+  trimFrom(0);
+  dropTo(1);
+}
+
+/** Bounded excerpts from a worker reply (untrusted shape). */
+function boundedExcerpts(value: unknown): ContentSearchExcerpt[] {
+  if (!safeIsArray(value)) return [];
+  const result: ContentSearchExcerpt[] = [];
+  for (const raw of value.slice(0, 5)) {
+    const record = safeRecord(raw);
+    if (!record) continue;
+    const entryIndex = safeProperty(record, "entryIndex");
+    result.push({
+      entryIndex: typeof entryIndex === "number" && Number.isSafeInteger(entryIndex) ? entryIndex : -1,
+      type: preview(safeProperty(record, "type"), TRANSCRIPT_TYPE_CHAR_LIMIT) || "message",
+      excerpt: preview(safeProperty(record, "excerpt"), EXCERPT_CHAR_LIMIT),
+    });
+  }
+  return result;
 }
 
 export async function createProjectChatTools(options: CreateProjectChatToolsOptions): Promise<ProjectChatTools> {
@@ -1145,6 +1396,8 @@ export async function createProjectChatTools(options: CreateProjectChatToolsOpti
     },
     list_agent_sessions: {
       description: "List agent sessions across local and remote project workspaces, most recently active first. "
+        + "For browsing by branch, recency, or status; to find which sessions discussed something, use "
+        + "search_agent_sessions_content instead. "
         + "Filter by workspace `branch` (null = the main workspace) and/or a title substring `query`; "
         + "pass the returned `nextOffset` as `offset` to read older sessions.",
       inputSchema: z.object({
@@ -1246,9 +1499,15 @@ export async function createProjectChatTools(options: CreateProjectChatToolsOpti
       }),
     },
     get_agent_session: {
-      description: "Return status and a server-bounded recent transcript for one project agent session.",
-      inputSchema: z.object({ sessionId: z.string().min(1).max(MAX_TOOL_SELECTOR_ID) }).strict(),
-      execute: readInScope(async ({ sessionId }) => {
+      description: "Return status and a server-bounded transcript for one project agent session. "
+        + "Without `query` the transcript is the most recent entries. With `query` it is the entries containing "
+        + "that text (newest matches, each with its neighbours, `match: true` marking hits) and `matchCount`; use it "
+        + "to read what a session said about something, e.g. a conclusion or a commit, wherever it sits in a long session.",
+      inputSchema: z.object({
+        sessionId: z.string().min(1).max(MAX_TOOL_SELECTOR_ID),
+        query: z.string().trim().min(1).max(CONTENT_SEARCH_QUERY_MAX_CHARS).optional(),
+      }).strict(),
+      execute: readInScope(async ({ sessionId, query }) => {
         const local = await storage.agentSessions.getById(sessionId);
         if (local) {
           const projection = await storage.agentSessions.getActivityById(sessionId, "project-chat");
@@ -1264,8 +1523,16 @@ export async function createProjectChatTools(options: CreateProjectChatToolsOpti
             agentType: nullablePreview(local.agent_type, ENUM_CHAR_LIMIT),
             model: nullablePreview(local.model, MODEL_CHAR_LIMIT),
             processAlive: agentSessionManager.getSessionProcessAlive(local.id),
-            transcript: transcriptPreview(await agentSessionManager.loadMessages(local.id)),
+            transcript: [],
           };
+          const messages = await agentSessionManager.loadMessages(local.id);
+          if (query) {
+            const around = transcriptAround(messages, query);
+            detail.transcript = around.transcript;
+            detail.matchCount = around.matchCount;
+          } else {
+            detail.transcript = transcriptPreview(messages);
+          }
           await touch("agent_session", local.id);
           return detail;
         }
@@ -1290,7 +1557,7 @@ export async function createProjectChatTools(options: CreateProjectChatToolsOpti
           branch: typeof mappingBranch === "string" ? mappingBranch : null,
         };
         const remoteValue: unknown = await remoteSessions?.getDetail(mapping, {
-          maxEntries: TRANSCRIPT_ENTRY_LIMIT, maxChars: TRANSCRIPT_CHAR_LIMIT,
+          maxEntries: TRANSCRIPT_ENTRY_LIMIT, maxChars: TRANSCRIPT_CHAR_LIMIT, ...(query ? { query } : {}),
         });
         const remote = safeRecord(remoteValue);
         if (!remote) throw new Error("Agent session not found");
@@ -1314,10 +1581,86 @@ export async function createProjectChatTools(options: CreateProjectChatToolsOpti
           agentType: nullablePreview(safeProperty(remote, "agentType"), ENUM_CHAR_LIMIT),
           model: nullablePreview(safeProperty(remote, "model"), MODEL_CHAR_LIMIT),
           processAlive: typeof remoteProcessAlive === "boolean" ? remoteProcessAlive : false,
-          transcript: transcriptPreview(remoteTranscript),
+          transcript: query ? boundedQueryTranscript(remoteTranscript) : transcriptPreview(remoteTranscript),
         };
+        if (query) {
+          const remoteMatchCount = safeProperty(remote, "matchCount");
+          detail.matchCount = typeof remoteMatchCount === "number" && Number.isSafeInteger(remoteMatchCount) ? remoteMatchCount : 0;
+        }
         await touch("agent_session", mapping.id);
         return detail;
+      }),
+    },
+    search_agent_sessions_content: {
+      description: "Find which agent sessions in this project discussed something, by searching the full text of "
+        + "every session transcript (not just titles) on all linked machines. Returns sessions ranked by title match, "
+        + "then hit count, then recency, each with a few excerpts around the newest hits. Use a specific term "
+        + "(an identifier, error text, file or function name); matching is a case-insensitive substring match, so "
+        + "if nothing matches try one broader term rather than a string of synonyms. "
+        + "`unavailable` lists machines that could not be searched.",
+      inputSchema: z.object({
+        query: z.string().trim().min(1).max(CONTENT_SEARCH_QUERY_MAX_CHARS),
+        maxSessions: z.number().int().min(1).max(CONTENT_SEARCH_MAX_SESSIONS).optional(),
+      }).strict(),
+      execute: readInScope(async ({ query, maxSessions = CONTENT_SEARCH_DEFAULT_SESSIONS }) => {
+        // One extra per source: a source that alone has more than we show
+        // must still report truncation.
+        const fetchSessions = maxSessions + 1;
+        const [localMatches, remoteResult] = await Promise.all([
+          storage.agentSessions.searchEntriesByProject(projectId, query, {
+            maxSessions: fetchSessions, entriesPerSession: CONTENT_SEARCH_DEFAULT_EXCERPTS,
+          }),
+          remoteSessions?.searchContent
+            ? remoteSessions.searchContent(projectId, query, { maxSessions: fetchSessions })
+            : Promise.resolve<ProjectContentSearchResult>({ sessions: [], unavailable: [] }),
+        ]);
+        type Row = ProjectSessionContentHit & { projectId: string; model: string | null };
+        const rows: Row[] = [];
+        for (const match of localMatches) {
+          const activity = await storage.agentSessions.getActivityById(match.sessionId, "project-chat");
+          if (!activity || activity.projectId !== projectId || !isToolSelectorId(activity.id)) continue;
+          rows.push({
+            id: activity.id, projectId, branch: activity.branch, title: activity.title, status: activity.status,
+            target: activity.target, agentType: activity.agentType, model: activity.model,
+            lastActiveAt: activity.lastActiveAt, hitCount: match.hitCount,
+            matches: excerptStoredEntries(match.entries, query),
+          });
+        }
+        for (const hit of remoteResult.sessions) {
+          if (!isToolSelectorId(hit.id)) continue;
+          rows.push({ ...hit, projectId, model: null });
+        }
+        const titleHit = (row: Row) => (row.title !== null && findQuery(row.title, query) >= 0 ? 1 : 0);
+        rows.sort((left, right) => titleHit(right) - titleHit(left)
+          || right.hitCount - left.hitCount
+          || (right.lastActiveAt ?? 0) - (left.lastActiveAt ?? 0));
+        const ranked = rows.slice(0, maxSessions);
+        const result = {
+          items: ranked.map((row) => ({
+            id: preview(row.id, ID_CHAR_LIMIT),
+            projectId: preview(row.projectId, ID_CHAR_LIMIT),
+            branch: nullablePreview(row.branch, LIST_BRANCH_CHAR_LIMIT),
+            title: nullablePreview(row.title, LIST_NAME_CHAR_LIMIT),
+            status: preview(row.status, ENUM_CHAR_LIMIT),
+            target: preview(row.target, LIST_TARGET_CHAR_LIMIT),
+            agentType: nullablePreview(row.agentType, ENUM_CHAR_LIMIT),
+            model: nullablePreview(row.model, LIST_MODEL_CHAR_LIMIT),
+            lastActiveAt: row.lastActiveAt ? new Date(row.lastActiveAt).toISOString() : null,
+            hitCount: row.hitCount,
+            matches: boundedExcerpts(row.matches),
+          })),
+          truncated: rows.length > maxSessions,
+          ...(remoteResult.unavailable.length > 0
+            ? { unavailable: remoteResult.unavailable.map((entry) => ({
+              target: preview(entry.target, LIST_TARGET_CHAR_LIMIT),
+              name: preview(entry.name, LIST_NAME_CHAR_LIMIT),
+              reason: preview(entry.reason, 128),
+            })) }
+            : {}),
+        };
+        fitContentSearchResult(result);
+        await touchAll("agent_session", result.items.map((item) => item.id));
+        return result;
       }),
     },
     list_schedules: {

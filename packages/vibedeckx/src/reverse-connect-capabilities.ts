@@ -175,6 +175,9 @@ export const WORKER_CAPABILITIES: Record<string, WorkerCapability> = {
 
   // --- Search / notifications / cross-remote ---
   "http:GET /api/path/search-catalog": { since: "0.2.0", summary: "搜索目录快照" },
+  // Project Chat content search: substring scan of one project's transcripts.
+  // An older worker 404s; the hub tool reports that machine as unsearchable.
+  "http:POST /api/path/session-content-search": { since: "0.3.64", summary: "Project Chat:按正文搜索项目会话" },
   // Empirically probed: 0.2.15 → 404, 0.2.16 → 400 (route exists).
   "http:POST /api/notification-outbox/query": { since: "0.2.16", summary: "拉取 worker 通知 outbox" },
   "http:POST /api/path/cross-remote/exec": { since: "0.2.0", summary: "跨远程网关:执行命令" },

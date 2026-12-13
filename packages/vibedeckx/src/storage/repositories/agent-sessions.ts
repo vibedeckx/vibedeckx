@@ -25,6 +25,7 @@ import { WORKFLOW_ACTIVE_STATUSES } from "../workflow-run-status.js";
 import { VISIBLE_LIFECYCLE_STATES } from "../types.js";
 import { deleteSessionSideRows } from "./session-side-rows.js";
 import { escapeLike } from "./search-cache.js";
+import { jsonEscapedQuery } from "../../session-content-search.js";
 import { sessionUrlAlias } from "../../remote-ids.js";
 // NotificationOutboxEvent is referenced only through Storage's method
 // signatures, which this factory's return type already pins.
@@ -664,6 +665,60 @@ export const createAgentSessionRepos = (
       rows.forEach((row) => observeLocalActivity(consumer, row));
       await observeDanglingLocalScope(kdb, consumer, projectId);
       return rows.map(mapLocalActivity);
+    },
+
+    searchEntriesByProject: async (projectId, query, opts) => {
+      const needle = query.trim();
+      if (!needle || opts.maxSessions <= 0) return [];
+      // `data` is the entry's JSON, so match the query in its JSON-string
+      // form: a quote, backslash or newline in the query is stored escaped.
+      // DIALECT: sqlite LIKE is ASCII case-insensitive; pg needs ILIKE.
+      const pattern = `%${escapeLike(jsonEscapedQuery(needle))}%`;
+      const titlePattern = `%${escapeLike(needle.toLowerCase())}%`;
+      // Ownership follows the same checkout-first projection as every other
+      // activity read (bound rows belong to their workspace's project; only
+      // unbound legacy rows use the snapshot column), applied before ranking.
+      const ownedIds = localActivityBase(kdb, projectId)
+        .where(visibleLifecycleOf("s"))
+        .clearSelect()
+        .select("s.id");
+      const sessions = await kdb.selectFrom("agent_session_entries as e")
+        .innerJoin("agent_sessions as s", "s.id", "e.session_id")
+        .select("e.session_id")
+        .select(kdb.fn.countAll<number>().as("hit_count"))
+        .where("e.session_id", "in", ownedIds)
+        .where(sql<SqlBool>`e.data like ${pattern} escape '\\'`)
+        .groupBy(["e.session_id", "s.title", "s.activity_at"])
+        .orderBy(sql`lower(coalesce(s.title, '')) like ${titlePattern} escape '\\'`, "desc")
+        .orderBy("hit_count", "desc")
+        .orderBy("s.activity_at", "desc")
+        .limit(opts.maxSessions)
+        .execute();
+      if (sessions.length === 0) return [];
+      const ids = sessions.map((row) => row.session_id);
+      const perSession = Math.max(0, opts.entriesPerSession);
+      const entries = perSession === 0 ? [] : await kdb
+        .selectFrom((qb) => qb.selectFrom("agent_session_entries")
+          .select(["session_id", "entry_index", "data"])
+          .select(sql<number>`row_number() over (partition by session_id order by entry_index desc)`.as("rn"))
+          .where("session_id", "in", ids)
+          .where(sql<SqlBool>`data like ${pattern} escape '\\'`)
+          .as("hits"))
+        .select(["session_id", "entry_index", "data"])
+        .where("rn", "<=", perSession)
+        .orderBy("entry_index", "desc")
+        .execute();
+      const bySession = new Map<string, Array<{ entry_index: number; data: string }>>();
+      for (const row of entries) {
+        const list = bySession.get(row.session_id) ?? [];
+        list.push({ entry_index: row.entry_index, data: row.data });
+        bySession.set(row.session_id, list);
+      }
+      return sessions.map((row) => ({
+        sessionId: row.session_id,
+        hitCount: Number(row.hit_count),
+        entries: bySession.get(row.session_id) ?? [],
+      }));
     },
 
     getActivityById: async (id, consumer) => {

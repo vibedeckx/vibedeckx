@@ -10,6 +10,7 @@ import {
   type RemoteProjectSessionReader,
 } from "./project-chat-tools.js";
 import { createSqliteStorage } from "./storage/sqlite.js";
+import { projectChatAiTools } from "./project-chat-manager.js";
 import type { Storage } from "./storage/types.js";
 import { RetentionHoldSync, applyTaskChange, taskHoldSource } from "./retention-holds.js";
 import type { ProxyResult } from "./utils/remote-proxy.js";
@@ -210,7 +211,7 @@ describe("createProjectChatTools", () => {
       "create_agent_session", "create_task", "get_agent_session", "get_project_summary", "get_schedule_run", "get_task",
       "list_agent_sessions", "list_schedule_runs", "list_schedules", "list_starred_sessions", "list_tasks",
           "list_workspaces",
-      "run_schedule_now", "select_workspace", "send_agent_instruction", "update_task",
+      "run_schedule_now", "search_agent_sessions_content", "select_workspace", "send_agent_instruction", "update_task",
     ]);
     expect(Object.keys(surface).join(" ")).not.toMatch(/delete|stop|git|worktree|schedule_(create|update)|modify_schedule/i);
     for (const entry of Object.values(surface)) {
@@ -945,6 +946,181 @@ describe("createProjectChatTools", () => {
     const detail = await reader.getDetail(mapping!, { maxEntries: 20, maxChars: 6_000 });
     expect(proxy).toHaveBeenCalledWith(serverId, "GET", "/api/agent-sessions/worker%2Fsession");
     expect(detail).toEqual(expect.objectContaining({ id: "opaque-local-id", projectId: "project-1", transcript: expect.any(Array) }));
+  });
+
+  it("get_agent_session with a query shows the matching entries and their neighbours, wherever they sit", async () => {
+    await storage.agentSessions.create({ id: "local-session", project_id: "project-1", branch: "dev" });
+    const messages: Array<{ type: string; content: string }> = Array.from({ length: 50 }, (_, index) => ({
+      type: index % 2 ? "assistant" : "user", content: `turn ${index}`,
+    }));
+    messages[10] = { type: "user", content: "has YL_410_1 been fixed?" };
+    messages[30] = { type: "assistant", content: `${"a".repeat(3_000)} committed 32f51314cf for yl_410_1 ${"b".repeat(3_000)}` };
+    localMessages.mockResolvedValue(messages);
+    localAlive.mockReturnValue(false);
+    const surface = await tools();
+
+    const detail = await surface.get_agent_session.execute({ sessionId: "local-session", query: "YL_410_1" });
+
+    expect(detail.matchCount).toBe(2);
+    const transcript = detail.transcript as Array<{ index: number; match: boolean; content: string }>;
+    expect(transcript.map((entry) => [entry.index, entry.match])).toEqual([
+      [9, false], [10, true], [11, false], [29, false], [30, true], [31, false],
+    ]);
+    // The hit is excerpted around the match, not cut off at the entry's head.
+    expect(transcript[4].content).toContain("32f51314cf");
+    expect(transcript[4].content.length).toBeLessThan(1_000);
+
+    const plain = await surface.get_agent_session.execute({ sessionId: "local-session" });
+    expect(plain.matchCount).toBeUndefined();
+    expect(plain.transcript).toHaveLength(20);
+
+    const none = await surface.get_agent_session.execute({ sessionId: "local-session", query: "absent" });
+    expect(none).toMatchObject({ matchCount: 0, transcript: [] });
+  });
+
+  it("get_agent_session with a query reads a remote session's full transcript through the reader", async () => {
+    const serverId = await linkedRemoteServer();
+    await storage.remoteSessionMappings.upsert("remote-local-id", "project-1", serverId, "worker-session", "dev");
+    const messages = Array.from({ length: 40 }, (_, index) => ({ type: "assistant", content: `entry ${index}` }));
+    messages[5] = { type: "assistant", content: "fixed the implicit DCS detection" };
+    const proxy = vi.fn(async () => ({
+      ok: true, status: 200, data: { session: { id: "worker-session", status: "stopped" }, messages },
+    }));
+    remote = createRemoteProjectSessionReader({ storage, proxy });
+    const surface = await tools();
+
+    const detail = await surface.get_agent_session.execute({ sessionId: "remote-local-id", query: "implicit dcs" });
+
+    expect(detail.matchCount).toBe(1);
+    expect(detail.transcript).toEqual([
+      { index: 4, type: "assistant", content: "entry 4", match: false },
+      { index: 5, type: "assistant", content: "fixed the implicit DCS detection", match: true },
+      { index: 6, type: "assistant", content: "entry 6", match: false },
+    ]);
+  });
+
+  it("searches content on every linked machine, wrapping and registering unseen sessions", async () => {
+    const oldServer = await storage.remoteServers.create({ name: "old-worker" }, "user-1");
+    await storage.projectRemotes.add({ project_id: "project-1", remote_server_id: oldServer.id, remote_path: "/old" });
+    const knownId = `remote-${srv}-project-1-known`;
+    await storage.remoteSessionMappings.upsert(knownId, "project-1", srv, "known", "dev");
+    const proxy = vi.fn(async (serverId: string, _method: string, _path: string, body?: unknown) => {
+      if (serverId === oldServer.id) return { ok: false, status: 404, data: { error: "Not Found" } };
+      expect(body).toMatchObject({ path: "/repo", query: "YL_410_1", maxSessions: 5 });
+      return {
+        ok: true, status: 200, data: { sessions: [
+          { id: "known", branch: "dev", title: "Known", status: "stopped", agentType: "codex", lastActiveAt: 1, hitCount: 2,
+            matches: [{ entryIndex: 3, type: "assistant", excerpt: "…YL_410_1…" }] },
+          { id: "fresh", branch: "", title: "Fresh", status: "stopped", agentType: null, lastActiveAt: 2, hitCount: 1, matches: [] },
+        ] },
+      };
+    });
+    const registerSession = vi.fn(async (session: { localSessionId: string; projectId: string; remoteServerId: string; remoteSessionId: string; branch: string | null }) => {
+      await storage.remoteSessionMappings.upsert(session.localSessionId, session.projectId, session.remoteServerId, session.remoteSessionId, session.branch ?? "");
+    });
+    const reader = createRemoteProjectSessionReader({ storage, proxy, registerSession });
+
+    const result = await reader.searchContent!("project-1", "YL_410_1", { maxSessions: 5 });
+
+    expect(result.sessions.map((hit) => [hit.id, hit.branch, hit.hitCount, hit.target])).toEqual([
+      [knownId, "dev", 2, srv],
+      [`remote-${srv}-project-1-fresh`, null, 1, srv],
+    ]);
+    expect(result.sessions[0].matches).toEqual([{ entryIndex: 3, type: "assistant", excerpt: "…YL_410_1…" }]);
+    expect(registerSession).toHaveBeenCalledTimes(1);
+    expect(registerSession).toHaveBeenCalledWith({
+      localSessionId: `remote-${srv}-project-1-fresh`, projectId: "project-1", remoteServerId: srv,
+      remoteSessionId: "fresh", branch: null, remotePath: "/repo",
+    });
+    expect(result.unavailable).toEqual([
+      { target: oldServer.id, name: "old-worker", reason: "worker too old for content search" },
+    ]);
+
+  });
+
+  it("drops a content-search hit it cannot open when no registrar is configured", async () => {
+    const knownId = `remote-${srv}-project-1-known`;
+    await storage.remoteSessionMappings.upsert(knownId, "project-1", srv, "known", "dev");
+    const proxy = vi.fn(async () => ({
+      ok: true, status: 200, data: { sessions: [
+        { id: "known", branch: "dev", title: "Known", status: "stopped", hitCount: 1, matches: [] },
+        { id: "unmapped", branch: "dev", title: "Unmapped", status: "stopped", hitCount: 5, matches: [] },
+      ] },
+    }));
+    const reader = createRemoteProjectSessionReader({ storage, proxy });
+
+    const result = await reader.searchContent!("project-1", "x", { maxSessions: 5 });
+
+    expect(result.sessions.map((hit) => hit.id)).toEqual([knownId]);
+    expect(await storage.remoteSessionMappings.getByLocal(`remote-${srv}-project-1-unmapped`)).toBeUndefined();
+  });
+
+  it("keeps a maximal multi-byte content search inside the turn budget, best hits intact", async () => {
+    const excerpt = `…${"隐式DCS被识别成显式的问题".repeat(26)}…`;
+    remote.searchContent = vi.fn(async (_projectId: string, _query: string, opts: { maxSessions: number }) => ({
+      sessions: Array.from({ length: opts.maxSessions }, (_, index) => ({
+        id: `remote-hit-${index}`, branch: "dev", title: `会话 ${index}`, status: "stopped", agentType: "codex",
+        lastActiveAt: 1_000 - index, hitCount: 100 - index, target: srv,
+        matches: [0, 1, 2].map((entryIndex) => ({ entryIndex, type: "assistant", excerpt })),
+      })),
+      unavailable: [],
+    }));
+    const adapted = projectChatAiTools(await tools() as never) as unknown as Record<string, {
+      execute: (input: unknown, options: unknown) => Promise<{ items: Array<{ id: string; matches: unknown[] }>; truncated: boolean }>;
+    }>;
+
+    const result = await adapted.search_agent_sessions_content.execute(
+      { query: "隐式DCS", maxSessions: 20 }, { toolCallId: "search", messages: [] },
+    );
+
+    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(24 * 1024);
+    expect(result.truncated).toBe(true);
+    expect(result.items[0]).toMatchObject({ id: "remote-hit-0" });
+    expect(result.items[0].matches).toHaveLength(3);
+    expect(result.items.length).toBeGreaterThan(5);
+  });
+
+  it("reports truncation when a single source alone has more hits than are shown", async () => {
+    for (let index = 0; index < 11; index++) {
+      await storage.agentSessions.create({ id: `local-${index}`, project_id: "project-1", branch: "dev" });
+      await storage.agentSessions.upsertEntry(`local-${index}`, 0, JSON.stringify({ type: "user", content: "needle" }));
+    }
+    const surface = await tools();
+
+    const result = await surface.search_agent_sessions_content.execute({ query: "needle" });
+
+    expect(result.items).toHaveLength(10);
+    expect(result.truncated).toBe(true);
+    expect((await surface.search_agent_sessions_content.execute({ query: "needle", maxSessions: 11 })).truncated).toBe(false);
+  });
+
+  it("search_agent_sessions_content merges local and remote hits, title matches first", async () => {
+    await storage.agentSessions.create({ id: "local-hit", project_id: "project-1", branch: "dev" });
+    await storage.agentSessions.updateTitle("local-hit", "Unrelated title");
+    for (const index of [0, 1, 2]) {
+      await storage.agentSessions.upsertEntry("local-hit", index, JSON.stringify({ type: "assistant", content: `YL_410_1 note ${index}` }));
+    }
+    await storage.agentSessions.create({ id: "foreign-hit", project_id: "project-2", branch: "dev" });
+    await storage.agentSessions.upsertEntry("foreign-hit", 0, JSON.stringify({ type: "user", content: "YL_410_1" }));
+    remote.searchContent = vi.fn(async () => ({
+      sessions: [{
+        id: "remote-titled", branch: "dev", title: "Fix YL_410_1 detection", status: "stopped", agentType: "codex",
+        lastActiveAt: 1, hitCount: 1, matches: [{ entryIndex: 9, type: "assistant", excerpt: "…committed…" }], target: srv,
+      }],
+      unavailable: [{ target: "server-x", name: "laptop", reason: "request failed" }],
+    }));
+    const surface = await tools();
+
+    const result = await surface.search_agent_sessions_content.execute({ query: "yl_410_1" });
+
+    expect(result.items.map((item) => [item.id, item.hitCount])).toEqual([["remote-titled", 1], ["local-hit", 3]]);
+    expect(result.items[1].matches.map((match) => match.entryIndex)).toEqual([2, 1, 0]);
+    expect(result.items[1].matches[0].excerpt).toContain("YL_410_1 note 2");
+    expect(result.unavailable).toEqual([{ target: "server-x", name: "laptop", reason: "request failed" }]);
+    expect(JSON.stringify(result)).not.toContain("foreign-hit");
+    const refs = await storage.projectChatContextRefs.listByThread("thread-1", "project-1", "user-1");
+    expect(refs.map((ref) => ref.entity_id).sort()).toEqual(["local-hit", "remote-titled"]);
+    expect(() => surface.search_agent_sessions_content.inputSchema.parse({ query: " " })).toThrow();
   });
 
   it("revokes retained remote mappings when the project association is removed", async () => {
