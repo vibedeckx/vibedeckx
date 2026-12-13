@@ -1,6 +1,6 @@
 // The app's ⌃⇧/Ctrl+Alt shortcut namespace: the workspace tab shortcuts plus
 // the few non-tab bindings that share the same modifier pair (Start review,
-// Read aloud, Toggle Main Chat, Search session content).
+// Read aloud, Toggle Main Chat).
 // Shared between the right panel (window keydown → switch tab), the dialogs
 // that bind their own letter, and xterm hosts
 // (attachCustomKeyEventHandler → let the combo bubble instead of sending
@@ -51,9 +51,6 @@ export const SPEAK_SHORTCUT_CODE = 'KeyS';
 // Collapse/expand the Main Chat column. The exception to the rule above: it's
 // workspace-wide, so it does pass through xterm (see isXtermPassthrough).
 export const MAIN_CHAT_SHORTCUT_CODE = 'KeyM';
-// Search session content (full transcript text). App-wide like Main Chat, so
-// it passes through xterm too.
-export const CONTENT_SEARCH_SHORTCUT_CODE = 'KeyG';
 
 type ComboKeys = Pick<KeyboardEvent, 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey' | 'code'>;
 
@@ -79,7 +76,20 @@ export const matchComboShortcut = (event: ComboKeys, code: string) =>
 export const isXtermPassthrough = (event: ComboKeys) =>
   matchTabShortcut(event) !== null
   || matchComboShortcut(event, MAIN_CHAT_SHORTCUT_CODE)
-  || matchComboShortcut(event, CONTENT_SEARCH_SHORTCUT_CODE);
+  || matchContentSearchShortcut(event);
+
+/**
+ * Search session content: ⌘⇧K / Ctrl+Shift+K — the content-search sibling of
+ * ⌘K. Deliberately NOT in the ⌃⇧ namespace above: Chrome's Gemini claims
+ * ⌃⇧G on macOS (start selection mode) before the page sees it, and the rest
+ * of that corner (⌃G, ⌃⌘G) is Gemini's too. App-wide, so it passes through
+ * xterm (where Ctrl+Shift+K would otherwise send ^K).
+ */
+export const matchContentSearchShortcut = (event: ComboKeys) =>
+  event.code === 'KeyK' && event.shiftKey && !event.altKey
+  && (isMacPlatform() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey);
+
+export const contentSearchShortcutHint = (isMac: boolean) => (isMac ? '⌘⇧K' : 'Ctrl+Shift+K');
 
 export const comboShortcutHint = (isMac: boolean, code: string) =>
   `${isMac ? '⌃⇧' : 'Ctrl+Alt+'}${code.slice(3)}`;

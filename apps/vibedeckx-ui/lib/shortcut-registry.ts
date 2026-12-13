@@ -4,7 +4,7 @@
 // entries derive from lib/tab-shortcuts.ts (the same data the bindings and
 // tooltips use), so the overlay can't drift from the actual keys.
 
-import { CONTENT_SEARCH_SHORTCUT_CODE, MAIN_CHAT_SHORTCUT_CODE, REVIEW_SHORTCUT_CODE, SPEAK_SHORTCUT_CODE, TAB_SHORTCUTS, comboShortcutHint } from './tab-shortcuts';
+import { contentSearchShortcutHint, MAIN_CHAT_SHORTCUT_CODE, REVIEW_SHORTCUT_CODE, SPEAK_SHORTCUT_CODE, TAB_SHORTCUTS, comboShortcutHint } from './tab-shortcuts';
 
 export interface ShortcutEntry {
   /** Rendered as <kbd> chips, one per alternative binding. */
@@ -27,7 +27,7 @@ export function shortcutGroups(isMac: boolean): ShortcutGroup[] {
       entries: [
         { hints: [meta(isMac, 'K')], description: 'Quick switcher' },
         {
-          hints: [comboShortcutHint(isMac, CONTENT_SEARCH_SHORTCUT_CODE)],
+          hints: [contentSearchShortcutHint(isMac)],
           description: 'Search session content',
         },
         { hints: [meta(isMac, 'J')], description: 'Notifications' },

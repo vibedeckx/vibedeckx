@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { comboShortcutHint, isXtermPassthrough, matchComboShortcut, matchTabShortcut } from "./tab-shortcuts";
+import { comboShortcutHint, isXtermPassthrough, matchComboShortcut, matchContentSearchShortcut, matchTabShortcut } from "./tab-shortcuts";
 
 const realPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
 
@@ -69,10 +69,25 @@ describe("isXtermPassthrough", () => {
     setPlatform("Linux x86_64");
     expect(isXtermPassthrough(key("KeyD", { ctrlKey: true, altKey: true }))).toBe(true);
     expect(isXtermPassthrough(key("KeyM", { ctrlKey: true, altKey: true }))).toBe(true);
-    expect(isXtermPassthrough(key("KeyG", { ctrlKey: true, altKey: true }))).toBe(true);
+    expect(isXtermPassthrough(key("KeyK", { ctrlKey: true, shiftKey: true }))).toBe(true);
     expect(isXtermPassthrough(key("KeyR", { ctrlKey: true, altKey: true }))).toBe(false);
     expect(isXtermPassthrough(key("KeyM", { ctrlKey: true }))).toBe(false);
     setPlatform("MacIntel");
     expect(isXtermPassthrough(key("KeyM", { ctrlKey: true, shiftKey: true }))).toBe(true);
   });
 });
+
+describe("matchContentSearchShortcut", () => {
+  it("is ⌘⇧K on macOS and Ctrl+Shift+K elsewhere, never the ⌃⇧G Gemini key", () => {
+    setPlatform("MacIntel");
+    expect(matchContentSearchShortcut(key("KeyK", { metaKey: true, shiftKey: true }))).toBe(true);
+    expect(matchContentSearchShortcut(key("KeyK", { metaKey: true }))).toBe(false);
+    expect(matchContentSearchShortcut(key("KeyK", { ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(matchContentSearchShortcut(key("KeyG", { ctrlKey: true, shiftKey: true }))).toBe(false);
+    setPlatform("Linux x86_64");
+    expect(matchContentSearchShortcut(key("KeyK", { ctrlKey: true, shiftKey: true }))).toBe(true);
+    expect(matchContentSearchShortcut(key("KeyK", { ctrlKey: true, shiftKey: true, altKey: true }))).toBe(false);
+    expect(matchContentSearchShortcut(key("KeyG", { ctrlKey: true, altKey: true }))).toBe(false);
+  });
+});
+

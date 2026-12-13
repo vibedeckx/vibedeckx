@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useRef, useCallback, useMemo, useTransition, useSyncExternalStore } from 'react';
-import { CONTENT_SEARCH_SHORTCUT_CODE, MAIN_CHAT_SHORTCUT_CODE, comboShortcutHint, isMacPlatform, matchComboShortcut } from '@/lib/tab-shortcuts';
+import { MAIN_CHAT_SHORTCUT_CODE, comboShortcutHint, isMacPlatform, matchComboShortcut, matchContentSearchShortcut } from '@/lib/tab-shortcuts';
 import { ProjectInfoView } from '@/components/project/project-info-view';
 import { ProjectChatWorkbench } from '@/components/project-chat';
 import { useProjects } from '@/hooks/use-projects';
@@ -775,18 +775,19 @@ export default function Home() {
   // Cmd/Ctrl+Shift+O starts a new agent conversation — same as clicking the
   // New Conversation button. Workspace view only; also raises the Agent tab
   // so the action is visible when Diff/Terminal/Executors is in front.
+  // ⌘⇧K / Ctrl+Shift+K opens session content search.
   // ⌃⇧M / Ctrl+Alt+M toggles the Main Chat column, like the header button
   // (same workspace-view gate as that button).
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (matchContentSearchShortcut(event)) {
+        event.preventDefault();
+        if (!event.repeat) openContentSearch('');
+        return;
+      }
       if (event.key === "k" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setSwitcherOpen((o) => !o);
-        return;
-      }
-      if (matchComboShortcut(event, CONTENT_SEARCH_SHORTCUT_CODE)) {
-        event.preventDefault();
-        if (!event.repeat) openContentSearch('');
         return;
       }
       if (matchComboShortcut(event, MAIN_CHAT_SHORTCUT_CODE)) {

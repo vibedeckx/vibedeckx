@@ -2,7 +2,7 @@
 
 /**
  * Search the text of session transcripts — separate from Cmd+K (titles,
- * workspaces), opened from Cmd+K's last row or ⌃⇧G / Ctrl+Alt+G.
+ * workspaces), opened from Cmd+K's last row or ⌘⇧K / Ctrl+Shift+K.
  *
  * Enter searches; once results for the typed query are on screen, ↑↓ move
  * between excerpts and Enter opens the selected one at its message. The
