@@ -16,11 +16,19 @@ import {
   ProjectChatManager,
   ProjectChatWorkspaceSelectionConflictError,
   projectChatAiTools,
+  createProjectChatToolBudget,
+  projectChatStepOverride,
+  PROJECT_CHAT_MAX_STEPS,
+  PROJECT_CHAT_TOOL_CALL_LIMIT,
+  PROJECT_CHAT_TOOL_RESULT_BYTE_LIMIT,
   type ProjectChatModelRunner,
   type ProjectChatRunInput,
   type ProjectChatStreamEvent,
 } from "./project-chat-manager.js";
 import { projectChatPublicOperationContent } from "./project-chat-tools.js";
+import { stepCountIs, streamText } from "ai";
+import { MockLanguageModelV3 } from "ai/test";
+import { z } from "zod";
 
 async function* streamParts(parts: unknown[]): AsyncGenerator<unknown> {
   for (const part of parts) yield part;
@@ -1738,20 +1746,108 @@ describe("ProjectChatManager", () => {
 
   it("enforces one race-safe call budget across parallel adapted tools", async () => {
     const execute = vi.fn(async () => ({ ok: true }));
-    const domain = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`tool_${index}`, {
+    const domain = Object.fromEntries(Array.from({ length: PROJECT_CHAT_TOOL_CALL_LIMIT + 2 }, (_, index) => [`tool_${index}`, {
       description: "bounded",
       inputSchema: { parse: (value: unknown) => value },
       execute,
     }])) as never;
-    const adapted = projectChatAiTools(domain);
+    const budget = createProjectChatToolBudget();
+    const adapted = projectChatAiTools(domain, budget);
 
     const settled = await Promise.allSettled(Object.values(adapted).map((entry, index) =>
       (entry as unknown as { execute: (input: unknown, options: unknown) => Promise<unknown> })
         .execute({}, { toolCallId: `call-${index}`, messages: [] })));
 
-    expect(settled.filter((result) => result.status === "fulfilled")).toHaveLength(8);
-    expect(settled.filter((result) => result.status === "rejected")).toHaveLength(2);
-    expect(execute).toHaveBeenCalledTimes(8);
+    expect(settled.filter((result) => result.status === "fulfilled")).toHaveLength(PROJECT_CHAT_TOOL_CALL_LIMIT);
+    const rejected = settled.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+    expect(rejected).toHaveLength(2);
+    // The error doubles as an instruction to the model to wrap up.
+    expect(String(rejected[0].reason)).toContain("answer now");
+    expect(execute).toHaveBeenCalledTimes(PROJECT_CHAT_TOOL_CALL_LIMIT);
+    expect(budget.exhausted).toBe(true);
+  });
+
+  it("marks the budget exhausted as soon as the last allowed call is used", async () => {
+    const domain = { only: {
+      description: "bounded",
+      inputSchema: { parse: (value: unknown) => value },
+      execute: async () => ({ ok: true }),
+    } } as never;
+    const budget = createProjectChatToolBudget();
+    const adapted = projectChatAiTools(domain, budget) as unknown as Record<string, { execute: (input: unknown, options: unknown) => Promise<unknown> }>;
+    for (let i = 0; i < PROJECT_CHAT_TOOL_CALL_LIMIT - 1; i++) {
+      await adapted.only.execute({}, { toolCallId: `c-${i}`, messages: [] });
+    }
+    expect(budget.exhausted).toBe(false);
+    await adapted.only.execute({}, { toolCallId: "last", messages: [] });
+    expect(budget.exhausted).toBe(true);
+  });
+
+  it("ends a tool-hungry turn with a text answer instead of a run of budget errors", async () => {
+    // A model that fans out 6 parallel calls whenever it has tools; it can only
+    // answer in text once the planner takes them away.
+    const seen: Array<{ tools: number; choice: unknown }> = [];
+    let step = 0;
+    const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
+    const model = new MockLanguageModelV3({
+      doStream: async (options: { tools?: unknown[]; toolChoice?: unknown }) => {
+        seen.push({ tools: options.tools?.length ?? 0, choice: options.toolChoice });
+        step++;
+        const parts: unknown[] = [{ type: "stream-start", warnings: [] }];
+        if (options.tools?.length) {
+          for (let i = 0; i < 6; i++) parts.push({ type: "tool-call", toolCallId: `s${step}-${i}`, toolName: "search", input: "{}" });
+          parts.push({ type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" }, usage });
+        } else {
+          parts.push({ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "final answer" }, { type: "text-end", id: "t" });
+          parts.push({ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage });
+        }
+        return { stream: new ReadableStream({ start(controller) { parts.forEach((part) => controller.enqueue(part)); controller.close(); } }) };
+      },
+    } as never);
+    const budget = createProjectChatToolBudget();
+    const tools = projectChatAiTools({
+      search: { description: "search", inputSchema: z.object({}), execute: async () => ({ ok: true }) },
+    } as never, budget);
+
+    const result = streamText({
+      model,
+      prompt: "find it",
+      tools,
+      prepareStep: ({ stepNumber }) => projectChatStepOverride(budget, stepNumber),
+      stopWhen: stepCountIs(PROJECT_CHAT_MAX_STEPS),
+    });
+
+    expect(await result.text).toBe("final answer");
+    expect(budget.reservedCalls).toBe(PROJECT_CHAT_TOOL_CALL_LIMIT);
+    expect(seen).toHaveLength(4);
+    expect(seen[3]).toEqual({ tools: 0, choice: { type: "none" } });
+  });
+
+  it("takes tools away once the budget is spent or on the final step, forcing a text answer", () => {
+    const budget = createProjectChatToolBudget();
+    expect(projectChatStepOverride(budget, 0)).toBeUndefined();
+    expect(projectChatStepOverride(budget, PROJECT_CHAT_MAX_STEPS - 2)).toBeUndefined();
+    expect(projectChatStepOverride(budget, PROJECT_CHAT_MAX_STEPS - 1)).toEqual({ toolChoice: "none", activeTools: [] });
+    budget.exhausted = true;
+    expect(projectChatStepOverride(budget, 1)).toEqual({ toolChoice: "none", activeTools: [] });
+  });
+
+  it("marks the budget exhausted when a result fills the byte budget exactly, keeping that result", async () => {
+    // JSON.stringify of a string adds 2 quote bytes.
+    const half = "x".repeat(PROJECT_CHAT_TOOL_RESULT_BYTE_LIMIT / 2 - 2);
+    const domain = { fill: {
+      description: "fill",
+      inputSchema: { parse: (value: unknown) => value },
+      execute: async () => half,
+    } } as never;
+    const budget = createProjectChatToolBudget();
+    const adapted = projectChatAiTools(domain, budget) as unknown as Record<string, { execute: (input: unknown, options: unknown) => Promise<unknown> }>;
+
+    await expect(adapted.fill.execute({}, { toolCallId: "a", messages: [] })).resolves.toBe(half);
+    expect(budget.exhausted).toBe(false);
+    await expect(adapted.fill.execute({}, { toolCallId: "b", messages: [] })).resolves.toBe(half);
+    expect(budget.resultBytes).toBe(PROJECT_CHAT_TOOL_RESULT_BYTE_LIMIT);
+    expect(budget.exhausted).toBe(true);
   });
 
   it("rejects cumulative adapted tool results beyond the turn byte budget", async () => {
@@ -1761,7 +1857,8 @@ describe("ProjectChatManager", () => {
       inputSchema: { parse: (value: unknown) => value },
       execute: async () => result,
     }])) as never;
-    const adapted = projectChatAiTools(domain);
+    const budget = createProjectChatToolBudget();
+    const adapted = projectChatAiTools(domain, budget);
     const calls = Object.values(adapted).map((entry, index) =>
       (entry as unknown as { execute: (input: unknown, options: unknown) => Promise<unknown> })
         .execute({}, { toolCallId: `large-${index}`, messages: [] }));
@@ -1771,6 +1868,7 @@ describe("ProjectChatManager", () => {
     const rejected = settled.find((entry) => entry.status === "rejected") as PromiseRejectedResult;
     expect(String(rejected.reason)).toContain("result byte budget");
     expect(String(rejected.reason).length).toBeLessThan(200);
+    expect(budget.exhausted).toBe(true);
   });
 
   it("binds authorized read tools to the production runner input without changing the fake runner seam", async () => {

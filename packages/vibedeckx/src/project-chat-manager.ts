@@ -41,8 +41,12 @@ export const PROJECT_CHAT_SYSTEM_PROMPT = [
   "There is no delete capability, no worktree creation, no schedule configuration, no agent-session stop, and no Git capability.",
   "When you mention a task, workspace, agent session, schedule, or schedule run whose id a tool returned, write it as a Markdown link so the user can click to open it: [label](#ref:<type>:<id>), where <type> is task, workspace, agent_session, schedule, or schedule_run and <id> is the exact id from the tool result (for example [Fix login bug](#ref:agent_session:abc123)).",
   "Never invent ids or link items no tool returned.",
+  "Each turn allows at most 16 tool calls. Start with one broad list or search, then fetch details for only the 1-3 most relevant results; do not retry searches with synonym after synonym.",
+  "If a tool reports the turn's tool budget is exhausted, stop calling tools and answer with the results you already have, saying what you could not check.",
 ].join(" ");
-export const PROJECT_CHAT_TOOL_CALL_LIMIT = 8;
+export const PROJECT_CHAT_TOOL_CALL_LIMIT = 16;
+/** Model steps per turn; the last one is always forced to be a text answer. */
+export const PROJECT_CHAT_MAX_STEPS = 10;
 export const PROJECT_CHAT_TOOL_RESULT_BYTE_LIMIT = 64 * 1024;
 export const PROJECT_CHAT_LIVE_MESSAGE_LIMIT = 200;
 export const PROJECT_CHAT_LIVE_MESSAGE_BYTE_LIMIT = 256 * 1024;
@@ -344,7 +348,8 @@ class DefaultProjectChatModelRunner implements ProjectChatModelRunner {
   constructor(private readonly storage: Storage) {}
 
   async *run(input: ProjectChatRunInput): AsyncGenerator<ProjectChatStreamEvent> {
-    const tools = input.tools ? projectChatAiTools(input.tools) : {};
+    const budget = createProjectChatToolBudget();
+    const tools = input.tools ? projectChatAiTools(input.tools, budget) : {};
     const result = streamText({
       model: await resolveChatModel(this.storage, input.userId, "project-chat"),
       system: PROJECT_CHAT_SYSTEM_PROMPT,
@@ -356,7 +361,11 @@ class DefaultProjectChatModelRunner implements ProjectChatModelRunner {
         })),
       abortSignal: input.signal,
       tools,
-      stopWhen: stepCountIs(8),
+      // Once the tool budget is spent (or the step cap is one away), take the
+      // tools away so the next step is the answer instead of a run of
+      // budget errors that ends the turn without one.
+      prepareStep: ({ stepNumber }) => projectChatStepOverride(budget, stepNumber),
+      stopWhen: stepCountIs(PROJECT_CHAT_MAX_STEPS),
       experimental_telemetry: {
         isEnabled: true,
         functionId: "project-chat",
@@ -373,20 +382,47 @@ class DefaultProjectChatModelRunner implements ProjectChatModelRunner {
   }
 }
 
-export function projectChatAiTools(domainTools: ProjectChatTools): ToolSet {
+/** Per-turn tool budget shared by every adapted tool and the step planner. */
+export interface ProjectChatToolBudget {
+  reservedCalls: number;
+  resultBytes: number;
+  exhausted: boolean;
+}
+
+export function createProjectChatToolBudget(): ProjectChatToolBudget {
+  return { reservedCalls: 0, resultBytes: 0, exhausted: false };
+}
+
+export function projectChatStepOverride(
+  budget: ProjectChatToolBudget,
+  stepNumber: number,
+): { toolChoice: "none"; activeTools: [] } | undefined {
+  if (budget.exhausted || stepNumber >= PROJECT_CHAT_MAX_STEPS - 1) {
+    // Both: some OpenAI-compatible providers ignore tool_choice "none".
+    return { toolChoice: "none", activeTools: [] };
+  }
+  return undefined;
+}
+
+const BUDGET_EXHAUSTED_HINT = "Do not call more tools; answer now with the results you already have.";
+
+export function projectChatAiTools(
+  domainTools: ProjectChatTools,
+  budget: ProjectChatToolBudget = createProjectChatToolBudget(),
+): ToolSet {
   const adapted: ToolSet = {};
-  let reservedCalls = 0;
-  let resultBytes = 0;
   for (const [name, entry] of Object.entries(domainTools)) {
     const generic = entry as ProjectChatTool<unknown, unknown>;
     adapted[name] = tool({
       description: generic.description,
       inputSchema: generic.inputSchema,
       execute: async (args) => {
-        if (reservedCalls >= PROJECT_CHAT_TOOL_CALL_LIMIT) {
-          throw new Error(`Project Chat tool call budget exceeded (${PROJECT_CHAT_TOOL_CALL_LIMIT} per turn)`);
+        if (budget.reservedCalls >= PROJECT_CHAT_TOOL_CALL_LIMIT) {
+          budget.exhausted = true;
+          throw new Error(`Project Chat tool call budget exceeded (${PROJECT_CHAT_TOOL_CALL_LIMIT} per turn). ${BUDGET_EXHAUSTED_HINT}`);
         }
-        reservedCalls++;
+        budget.reservedCalls++;
+        if (budget.reservedCalls >= PROJECT_CHAT_TOOL_CALL_LIMIT) budget.exhausted = true;
         const result = await generic.execute(args);
         let serialized: string;
         try {
@@ -395,10 +431,14 @@ export function projectChatAiTools(domainTools: ProjectChatTools): ToolSet {
           throw new Error("Project Chat tool result could not be serialized");
         }
         const bytes = Buffer.byteLength(serialized, "utf8");
-        if (resultBytes + bytes > PROJECT_CHAT_TOOL_RESULT_BYTE_LIMIT) {
-          throw new Error(`Project Chat tool result byte budget exceeded (${PROJECT_CHAT_TOOL_RESULT_BYTE_LIMIT} per turn)`);
+        if (budget.resultBytes + bytes > PROJECT_CHAT_TOOL_RESULT_BYTE_LIMIT) {
+          budget.exhausted = true;
+          throw new Error(`Project Chat tool result byte budget exceeded (${PROJECT_CHAT_TOOL_RESULT_BYTE_LIMIT} per turn). ${BUDGET_EXHAUSTED_HINT}`);
         }
-        resultBytes += bytes;
+        budget.resultBytes += bytes;
+        // A full byte budget fits no further result (even `null` is 4 bytes);
+        // stop offering tools now rather than letting one more call execute.
+        if (budget.resultBytes >= PROJECT_CHAT_TOOL_RESULT_BYTE_LIMIT) budget.exhausted = true;
         return result;
       },
     }) as ToolSet[string];
