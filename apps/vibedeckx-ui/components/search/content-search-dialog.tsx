@@ -21,7 +21,7 @@ import {
   type ContentSearchScope,
   type ContentSearchSession,
 } from "@/lib/api";
-import { splitOnHits } from "@/lib/entry-readable-text";
+import { findQuery, splitOnHits } from "@/lib/entry-readable-text";
 
 export interface ContentSearchOpenTarget {
   session: ContentSearchSession;
@@ -77,6 +77,23 @@ export function Highlighted({ text, query }: { text: string; query: string }) {
         : <span key={index}>{part.text}</span>)}
     </>
   );
+}
+
+/** Characters kept before the first hit, so it is on screen in a one-line row. */
+const EXCERPT_LEAD_CHARS = 40;
+
+/**
+ * An excerpt as one line: whitespace collapsed (line breaks, indentation),
+ * and started shortly before the first hit so the end-truncated row still
+ * shows it.
+ */
+export function excerptLine(excerpt: string, query: string): string {
+  const line = excerpt.replace(/\s+/g, " ").trim();
+  const at = findQuery(line, query);
+  if (at <= EXCERPT_LEAD_CHARS) return line;
+  const start = line.lastIndexOf(" ", at - EXCERPT_LEAD_CHARS + 10);
+  const from = start > 0 && start < at ? start + 1 : at - EXCERPT_LEAD_CHARS;
+  return `…${line.slice(from).replace(/^…/, "")}`;
 }
 
 /** One-line summary of the machines/projects the search could not cover. */
@@ -294,15 +311,23 @@ export function ContentSearchDialog({
                     onMouseMove={() => setSelected(index)}
                     onClick={() => openAt(index)}
                     className={cn(
-                      "flex w-full items-start gap-2 px-3 py-1.5 text-left text-xs",
+                      "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs",
                       index === selected ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
                     )}
                   >
-                    <span className="mt-px shrink-0 rounded border px-1 py-px text-[10px] leading-tight text-muted-foreground">
-                      {kindLabel(match.kind)}
+                    {/* Fixed-width label column so every excerpt starts at the
+                        same x; one line per excerpt so every row has the same
+                        height. */}
+                    <span className="flex w-24 shrink-0">
+                      <span
+                        className="max-w-full truncate rounded border px-1 py-px text-[10px] leading-tight text-muted-foreground"
+                        title={kindLabel(match.kind)}
+                      >
+                        {kindLabel(match.kind)}
+                      </span>
                     </span>
-                    <span className="line-clamp-3 min-w-0 whitespace-pre-wrap break-words text-foreground/90">
-                      <Highlighted text={match.excerpt} query={state.query} />
+                    <span className="min-w-0 flex-1 truncate text-foreground/90" data-excerpt="">
+                      <Highlighted text={excerptLine(match.excerpt, state.query)} query={state.query} />
                     </span>
                   </button>
                 );

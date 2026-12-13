@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/api", () => ({ searchSessionContent: vi.fn() }));
 
 import { searchSessionContent, type ContentSearchResponse } from "@/lib/api";
-import { ContentSearchDialog, incompleteSummary } from "./content-search-dialog";
+import { ContentSearchDialog, excerptLine, incompleteSummary } from "./content-search-dialog";
 
 const searchMock = vi.mocked(searchSessionContent);
 
@@ -168,3 +168,24 @@ describe("incompleteSummary", () => {
       .toBe("Partial results: box offline.");
   });
 });
+
+describe("excerptLine", () => {
+  it("collapses line breaks into one line", () => {
+    expect(excerptLine("\n  fx is signed in\n\n`fx status` reports:", "status")).toBe("fx is signed in `fx status` reports:");
+  });
+
+  it("starts shortly before a late hit so a one-line row shows it", () => {
+    const excerpt = `${"word ".repeat(60)}the model here and more`;
+    const line = excerptLine(excerpt, "MODEL");
+    expect(line.startsWith("…")).toBe(true);
+    const at = line.toLowerCase().indexOf("model");
+    expect(at).toBeGreaterThan(0);
+    expect(at).toBeLessThanOrEqual(45);
+    expect(line.endsWith("the model here and more")).toBe(true);
+  });
+
+  it("leaves an early hit alone", () => {
+    expect(excerptLine("What model are you using?", "model")).toBe("What model are you using?");
+  });
+});
+
