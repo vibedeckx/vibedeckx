@@ -162,6 +162,25 @@ describe("ContentSearchDialog keyboard focus", () => {
   });
 });
 
+describe("ContentSearchDialog backdrop", () => {
+  const overlayClass = () => document.querySelector("[data-slot='dialog-overlay']")?.className ?? "";
+
+  it("appears at full strength when handed over from Cmd+K, and fades in otherwise", async () => {
+    await act(async () => {
+      root.render(
+        <ContentSearchDialog open onOpenChange={vi.fn()} projectId="p1" openNonce={1} continueBackdrop onOpenMatch={onOpenMatch} />,
+      );
+    });
+    expect(overlayClass()).toContain("data-[state=open]:animate-none!");
+    await act(async () => {
+      root.render(
+        <ContentSearchDialog open onOpenChange={vi.fn()} projectId="p1" openNonce={2} onOpenMatch={onOpenMatch} />,
+      );
+    });
+    expect(overlayClass()).not.toContain("animate-none");
+  });
+});
+
 describe("incompleteSummary", () => {
   it("is null when complete and counts many projects", () => {
     expect(incompleteSummary([])).toBeNull();

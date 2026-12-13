@@ -762,12 +762,19 @@ export default function Home() {
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // Session content search: `nonce` re-arms the dialog's open-time search.
-  const [contentSearch, setContentSearch] = useState<{ open: boolean; query: string; nonce: number }>(
-    { open: false, query: '', nonce: 0 },
+  const [contentSearch, setContentSearch] = useState<{ open: boolean; query: string; nonce: number; fromSwitcher: boolean }>(
+    { open: false, query: '', nonce: 0, fromSwitcher: false },
   );
+  // Read in the callback, not a dependency: the handoff only needs to know
+  // whether ⌘K is on screen at the moment content search opens.
+  const switcherOpenRef = useRef(false);
+  useEffect(() => { switcherOpenRef.current = switcherOpen; }, [switcherOpen]);
   const openContentSearch = useCallback((query: string) => {
+    // Opening from ⌘K swaps one dialog for the other in the same commit; the
+    // new backdrop must not fade in from clear, or the page flashes bright.
+    const fromSwitcher = switcherOpenRef.current;
     setSwitcherOpen(false);
-    setContentSearch((previous) => ({ open: true, query, nonce: previous.nonce + 1 }));
+    setContentSearch((previous) => ({ open: true, query, nonce: previous.nonce + 1, fromSwitcher }));
   }, []);
   const hasProject = !!currentProject;
 
@@ -1640,6 +1647,7 @@ Please proceed step by step and let me know if there are any issues or conflicts
           projectId={currentProject?.id ?? null}
           initialQuery={contentSearch.query}
           openNonce={contentSearch.nonce}
+          continueBackdrop={contentSearch.fromSwitcher}
           onOpenMatch={handleContentSearchOpen}
         />
       </ProjectRemotesProvider>

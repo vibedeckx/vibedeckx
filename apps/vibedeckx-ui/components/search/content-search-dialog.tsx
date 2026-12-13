@@ -39,6 +39,12 @@ export interface ContentSearchDialogProps {
   initialQuery?: string;
   /** Changes with every open so the same initial query searches again. */
   openNonce?: number;
+  /**
+   * Opened straight from ⌘K, whose backdrop vanished in the same commit:
+   * show this backdrop at full strength at once instead of fading it in from
+   * clear, so the page does not flash bright between the two dialogs.
+   */
+  continueBackdrop?: boolean;
   onOpenMatch: (target: ContentSearchOpenTarget) => void;
 }
 
@@ -120,7 +126,7 @@ export function incompleteSummary(incomplete: ContentSearchResponse["incomplete"
 }
 
 export function ContentSearchDialog({
-  open, onOpenChange, projectId, initialQuery = "", openNonce = 0, onOpenMatch,
+  open, onOpenChange, projectId, initialQuery = "", openNonce = 0, continueBackdrop = false, onOpenMatch,
 }: ContentSearchDialogProps) {
   const [query, setQuery] = useState(initialQuery);
   const [scope, setScope] = useState<ContentSearchScope>(projectId ? "project" : "all");
@@ -228,6 +234,7 @@ export function ContentSearchDialog({
       <DialogContent
         className="top-[max(1rem,calc(50%_-_240px))] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-2xl"
         showCloseButton={false}
+        overlayClassName={continueBackdrop ? "data-[state=open]:animate-none!" : undefined}
       >
         <DialogTitle className="sr-only">Search session content</DialogTitle>
         <DialogDescription className="sr-only">Search the full text of agent session transcripts</DialogDescription>
