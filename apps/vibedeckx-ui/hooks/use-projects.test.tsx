@@ -18,6 +18,12 @@ vi.mock("@/lib/api", () => ({
   },
 }));
 
+const stream = vi.hoisted(() => ({ listener: null as null | ((data: Record<string, unknown>) => void) }));
+vi.mock("@/hooks/global-event-stream", () => ({
+  STREAM_RECONNECTED_EVENT: "stream:reconnected",
+  useGlobalEventStream: (listener: (data: Record<string, unknown>) => void) => { stream.listener = listener; },
+}));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const projects = [
@@ -263,5 +269,198 @@ describe("useProjects load failure", () => {
     await act(async () => root.render(<LoadHarness routeProjectId="project-missing" />));
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     expect(container.textContent).toBe("not-found");
+  });
+});
+
+// Another tab or machine of the same user changes the project list; this tab
+// learns of it from project:changed, or from the stream reconnecting after it
+// was down (laptop sleep) and may have missed that event.
+describe("useProjects cross-tab sync", () => {
+  function SyncHarness({ routeProjectId }: { routeProjectId: string | null }) {
+    const { currentProject, projects: list, routeProjectPending, routeProjectNotFound, updateProject, selectProject, addProject, syncProjects, dismissProjectRemoved } = useProjects(routeProjectId);
+    useEffect(() => {
+      updateProjectHandle = updateProject;
+      handles = { selectProject, addProject, syncProjects, dismissProjectRemoved };
+    });
+    useEffect(() => {
+      observed.push({ projectId: currentProject?.id ?? null, pending: routeProjectPending, notFound: routeProjectNotFound });
+    }, [currentProject, routeProjectNotFound, routeProjectPending]);
+    const current = currentProject ? `${currentProject.name}/${currentProject.executor_mode}` : routeProjectNotFound ? "not-found" : "none";
+    return <output>{`${current}|${list.map((p) => p.name).join(",")}`}</output>;
+  }
+  let handles!: Pick<ReturnType<typeof useProjects>, "selectProject" | "addProject" | "syncProjects" | "dismissProjectRemoved">;
+  const created = { id: "project-c", name: "C", executor_mode: "local", agent_mode: "local" } as Project;
+  const emit = (data: Record<string, unknown>) => act(async () => { stream.listener?.(data); });
+
+  it("adds a project created elsewhere without blanking the page as pending", async () => {
+    await act(async () => root.render(<SyncHarness routeProjectId="project-a" />));
+    observed = [];
+    getProjects.mockResolvedValue([created, ...projects]);
+
+    await emit({ type: "project:changed", projectId: "project-c", change: "created" });
+
+    expect(container.textContent).toBe("A/local|C,A,B");
+    expect(observed.some((o) => o.pending)).toBe(false);
+  });
+
+  it("re-syncs when the event stream reconnects", async () => {
+    await act(async () => root.render(<SyncHarness routeProjectId="project-a" />));
+    getProjects.mockResolvedValue([{ ...projects[0], name: "A2" }, projects[1], created]);
+
+    await emit({ type: "stream:reconnected" });
+
+    expect(container.textContent).toBe("A2/local|A2,B,C");
+  });
+
+  it("shows not-found once the open project was deleted elsewhere", async () => {
+    await act(async () => root.render(<SyncHarness routeProjectId="project-a" />));
+    getProjects.mockResolvedValue([projects[1]]);
+
+    await emit({ type: "project:changed", projectId: "project-a", change: "deleted" });
+
+    expect(container.textContent).toBe("not-found|B");
+  });
+
+  it("selects a routed project that only exists after the sync", async () => {
+    await act(async () => root.render(<SyncHarness routeProjectId="project-c" />));
+    expect(container.textContent).toBe("not-found|A,B");
+    getProjects.mockResolvedValue([created, ...projects]);
+
+    await emit({ type: "project:changed", projectId: "project-c", change: "created" });
+
+    expect(container.textContent).toBe("C/local|C,A,B");
+  });
+
+  it("keeps the current list when a sync fails", async () => {
+    await act(async () => root.render(<SyncHarness routeProjectId="project-a" />));
+    getProjects.mockRejectedValueOnce(new Error("Failed to fetch"));
+
+    await emit({ type: "stream:reconnected" });
+
+    expect(container.textContent).toBe("A/local|A,B");
+  });
+
+  it("does not overwrite an optimistic toggle still in flight", async () => {
+    await act(async () => root.render(<SyncHarness routeProjectId="project-a" />));
+    const put = deferred<Project>();
+    updateProjectApi.mockReturnValueOnce(put.promise);
+    let pending!: Promise<Project>;
+    act(() => { pending = updateProjectHandle("project-a", { executorMode: "srv-1" as Project["executor_mode"] }); });
+
+    // The server row read by the sync predates the toggle.
+    await emit({ type: "stream:reconnected" });
+    expect(container.textContent).toBe("A/srv-1|A,B");
+
+    await act(async () => {
+      put.resolve({ ...projects[0], executor_mode: "srv-1" } as Project);
+      await pending;
+    });
+    expect(container.textContent).toBe("A/srv-1|A,B");
+  });
+
+  it("refetches once more when a change lands during an in-flight sync", async () => {
+    await act(async () => root.render(<SyncHarness routeProjectId="project-a" />));
+    const stale = deferred<Project[]>();
+    getProjects.mockReturnValueOnce(stale.promise);
+    getProjects.mockResolvedValue([created, ...projects]);
+
+    await emit({ type: "stream:reconnected" });
+    await emit({ type: "project:changed", projectId: "project-c", change: "created" });
+    await act(async () => { stale.resolve(projects); });
+
+    // Initial load + the stale read + exactly one trailing read.
+    expect(getProjects).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toBe("A/local|C,A,B");
+  });
+  // The read in flight when the network dropped fails after the reconnect has
+  // already asked for another sync; that request must still be served.
+  it("still runs the queued sync when the in-flight read fails", async () => {
+    await act(async () => root.render(<SyncHarness routeProjectId="project-a" />));
+    const doomed = deferred<Project[]>();
+    getProjects.mockReturnValueOnce(doomed.promise);
+    getProjects.mockResolvedValue([created, ...projects]);
+
+    await emit({ type: "project:changed", projectId: "project-b", change: "updated" });
+    let clicked!: Promise<Project[] | null>;
+    await act(async () => {
+      stream.listener?.({ type: "stream:reconnected" });
+      clicked = handles.syncProjects();
+    });
+    await act(async () => { doomed.reject(new Error("Failed to fetch")); });
+
+    expect(getProjects).toHaveBeenCalledTimes(3);
+    expect((await clicked)?.map((p) => p.id)).toContain("project-c");
+    expect(container.textContent).toBe("A/local|C,A,B");
+  });
+
+  it("does not let the slower initial load overwrite a sync that started after it", async () => {
+    const initial = deferred<Project[]>();
+    getProjects.mockReturnValueOnce(initial.promise);
+    getProjects.mockResolvedValue([created, ...projects]);
+    await act(async () => root.render(<SyncHarness routeProjectId="project-a" />));
+
+    await emit({ type: "project:changed", projectId: "project-c", change: "created" });
+    expect(container.textContent).toBe("A/local|C,A,B");
+
+    await act(async () => { initial.resolve(projects); });
+    expect(container.textContent).toBe("A/local|C,A,B");
+    expect(observed.at(-1)).toEqual({ projectId: "project-a", pending: false, notFound: false });
+  });
+
+  // project:changed fires when the row is created, before the create dialog
+  // has linked its machines; the dialog selects the project itself when done.
+  it("does not auto-select a project that appears on a page with none", async () => {
+    getProjects.mockResolvedValue([]);
+    await act(async () => root.render(<SyncHarness routeProjectId={null} />));
+    getProjects.mockResolvedValue([created]);
+
+    await emit({ type: "project:changed", projectId: "project-c", change: "created" });
+    expect(container.textContent).toBe("none|C");
+
+    act(() => handles.addProject(created));
+    expect(container.textContent).toBe("C/local|C");
+  });
+
+  it("reads not-found when the project switched to in-page is deleted elsewhere", async () => {
+    await act(async () => root.render(<SyncHarness routeProjectId="project-a" />));
+    act(() => handles.selectProject(projects[1]));
+    getProjects.mockResolvedValue([projects[0]]);
+
+    await emit({ type: "project:changed", projectId: "project-b", change: "deleted" });
+    expect(container.textContent).toBe("not-found|A");
+
+    // A later sync must not quietly open the project the stale route id names.
+    await emit({ type: "stream:reconnected" });
+    expect(container.textContent).toBe("not-found|A");
+  });
+
+  it("stops reading not-found once another project is selected", async () => {
+    await act(async () => root.render(<SyncHarness routeProjectId="project-a" />));
+    getProjects.mockResolvedValue([projects[1]]);
+    await emit({ type: "project:changed", projectId: "project-a", change: "deleted" });
+    expect(container.textContent).toBe("not-found|B");
+
+    act(() => handles.selectProject(projects[1]));
+
+    expect(container.textContent).toBe("B/local|B");
+    expect(observed.at(-1)).toEqual({ projectId: "project-b", pending: false, notFound: false });
+  });
+  // "Back to projects" with nothing left to fall back to: the page must return
+  // to the empty welcome state instead of staying on "Project not found".
+  it.each([null, "project-a"])("leaves not-found for the empty state after the last project was deleted (route %s)", async (routeProjectId) => {
+    getProjects.mockResolvedValue([projects[0]]);
+    await act(async () => root.render(<SyncHarness routeProjectId={routeProjectId} />));
+    expect(container.textContent).toBe("A/local|A");
+    getProjects.mockResolvedValue([]);
+    await emit({ type: "project:changed", projectId: "project-a", change: "deleted" });
+    expect(container.textContent).toBe("not-found|");
+
+    // What the button does: no fallback project, so the URL goes to the root.
+    await act(async () => { handles.dismissProjectRemoved(); });
+    await act(async () => root.render(<SyncHarness routeProjectId={null} />));
+
+    expect(container.textContent).toBe("none|");
+    await emit({ type: "stream:reconnected" });
+    expect(container.textContent).toBe("none|");
   });
 });

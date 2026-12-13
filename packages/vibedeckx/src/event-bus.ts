@@ -47,7 +47,12 @@ export type GlobalEvent =
   // A reverse-connect worker came online / went offline. Fanned out once per
   // project linked to that server so the per-tenant SSE project filter applies
   // unchanged; consumers refetch /api/remote-servers on it instead of polling.
-  | { type: "remote-server:status"; projectId: string; remoteServerId: string; status: "online" | "offline" };
+  | { type: "remote-server:status"; projectId: string; remoteServerId: string; status: "online" | "offline" }
+  // The owner's project list changed (another tab/machine created, edited or
+  // deleted a project); consumers refetch /api/projects. `ownerId` routes the
+  // event without a DB lookup — a deleted project's owner can no longer be
+  // resolved — and is stripped before the event goes over the wire.
+  | { type: "project:changed"; projectId: string; change: "created" | "updated" | "deleted"; ownerId?: string };
 
 export class EventBus {
   private emitter = new EventEmitter();

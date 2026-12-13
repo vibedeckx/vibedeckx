@@ -89,6 +89,24 @@ describe("GET /api/events", () => {
     expect(getOwnerId).toHaveBeenCalledTimes(2);
   });
 
+  it("delivers project:changed for a deleted project to its owner, without the owner id", async () => {
+    // No row left to look the owner up from: only the carried owner routes it.
+    const { bus, base, getOwnerId } = await start(true, {});
+    const alice = await openStream(base, "alice");
+    const bob = await openStream(base, "bob");
+    streams.push(alice, bob);
+
+    bus.emit({ type: "project:changed", projectId: "gone", change: "deleted", ownerId: "alice" });
+    bus.emit({ type: "project:changed", projectId: "other", change: "created", ownerId: "bob" });
+
+    const changed = (s: Stream) => s.events.filter((e) => e.type === "project:changed");
+    await waitFor(() => changed(alice).length === 1 && changed(bob).length === 1);
+
+    expect(changed(alice)).toEqual([{ type: "project:changed", projectId: "gone", change: "deleted" }]);
+    expect(changed(bob)).toEqual([{ type: "project:changed", projectId: "other", change: "created" }]);
+    expect(getOwnerId).not.toHaveBeenCalled();
+  });
+
   it("gives a solo-mode stream every event", async () => {
     const { bus, base, getOwnerId } = await start(false, {});
     const solo = await openStream(base);

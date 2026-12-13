@@ -7,10 +7,15 @@ import "../server-types.js";
 
 // tailOutput/finalResult carry raw process output (stdout/stderr/PTY tail and
 // the agent's final message) for in-process consumers (chat-session-manager,
-// scheduler) only — never expose them over the wire.
+// scheduler) only — never expose them over the wire. Likewise `ownerId` on
+// project:changed is routing metadata for the fanout.
 function toWireEvent(event: GlobalEvent): GlobalEvent {
   if (event.type === "executor:stopped" && (event.tailOutput !== undefined || event.finalResult !== undefined)) {
     const { tailOutput: _tailOutput, finalResult: _finalResult, ...rest } = event;
+    return rest;
+  }
+  if (event.type === "project:changed" && event.ownerId !== undefined) {
+    const { ownerId: _ownerId, ...rest } = event;
     return rest;
   }
   return event;

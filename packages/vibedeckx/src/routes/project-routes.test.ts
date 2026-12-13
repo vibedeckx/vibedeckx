@@ -3,6 +3,7 @@ import { tmpdir } from "os";
 import path from "path";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EventBus, type GlobalEvent } from "../event-bus.js";
 import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
 import projectRoutes from "./project-routes.js";
@@ -13,6 +14,7 @@ describe("project routes refuse hub-local paths", () => {
   let app: FastifyInstance;
   let storage: Storage;
   let dir: string;
+  let events: GlobalEvent[];
 
   beforeEach(async () => {
     dir = mkdtempSync(path.join(tmpdir(), "vdx-project-routes-"));
@@ -20,6 +22,10 @@ describe("project routes refuse hub-local paths", () => {
     app = Fastify({ logger: false });
     app.decorate("authEnabled", false);
     app.decorate("storage", storage);
+    const eventBus = new EventBus();
+    events = [];
+    eventBus.subscribe((event) => events.push(event));
+    app.decorate("eventBus", eventBus);
     await app.register(projectRoutes);
     await app.ready();
   });
@@ -38,6 +44,23 @@ describe("project routes refuse hub-local paths", () => {
     const local = await app.inject({ method: "POST", url: "/api/projects", payload: { name: "q", path: dir } });
     expect(local.statusCode).toBe(400);
     expect((await storage.projects.getAll()).map((p) => p.name)).toEqual(["p"]);
+  });
+
+  // Other tabs/machines of the same user learn about list changes from this
+  // event; the owner rides along because a deleted project can't be looked up.
+  it("announces project create, update and delete to the owner", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/projects", payload: { name: "p" } });
+    const id = created.json().project.id as string;
+    const remote = await storage.remoteServers.create({ name: "This machine" });
+    await storage.projectRemotes.add({ project_id: id, remote_server_id: remote.id, remote_path: dir });
+    await app.inject({ method: "PUT", url: `/api/projects/${id}`, payload: { name: "renamed" } });
+    await app.inject({ method: "DELETE", url: `/api/projects/${id}` });
+
+    expect(events.filter((e) => e.type === "project:changed")).toEqual([
+      { type: "project:changed", projectId: id, change: "created", ownerId: "local" },
+      { type: "project:changed", projectId: id, change: "updated", ownerId: "local" },
+      { type: "project:changed", projectId: id, change: "deleted", ownerId: "local" },
+    ]);
   });
 
   it("refuses setting a path and leaves the legacy column inert", async () => {

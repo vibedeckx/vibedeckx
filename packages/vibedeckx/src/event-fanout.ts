@@ -66,6 +66,12 @@ export class EventFanout {
     // No user-scoped connections → nobody needs the owner.
     if (this.byUser.size === 0) return;
 
+    // The emitter already knows the owner (and the project row may be gone).
+    if (event.type === "project:changed" && event.ownerId !== undefined) {
+      this.deliverToUser(event.ownerId, event);
+      return;
+    }
+
     const queued = this.pending.get(event.projectId);
     if (queued) {
       queued.push(event);

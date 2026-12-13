@@ -4,6 +4,7 @@ import { MAIN_CHAT_SHORTCUT_CODE, comboShortcutHint, isMacPlatform, matchComboSh
 import { ProjectInfoView } from '@/components/project/project-info-view';
 import { ProjectChatWorkbench } from '@/components/project-chat';
 import { useProjects } from '@/hooks/use-projects';
+import { useProjectJump } from '@/hooks/use-project-jump';
 import { useWorktrees } from '@/hooks/use-worktrees';
 import {
   effectiveTarget,
@@ -176,10 +177,13 @@ export default function Home() {
     updateProject,
     deleteProject,
     selectProject,
+    syncProjects,
+    dismissProjectRemoved,
     routeProjectPending,
     routeProjectNotFound,
     routeProjectLoadFailed,
   } = useProjects(urlProject);
+  const { beginJump, cancelPendingJump, findProject } = useProjectJump(projects, syncProjects);
 
   // A cross-project jump (quick switcher, notification click) stages the
   // workspace — branch + optional session — it is navigating to here, tagged
@@ -480,13 +484,14 @@ export default function Home() {
   }, [setSelection]);
 
   const handleResidentSessionSelect = useCallback((resident: ResidentSidebarSession) => {
+    cancelPendingJump();
     if (resident.kind === 'preparing-review' && resident.runId) {
       openPreparingReview(resident.projectId, resident.runId, resident.branch);
       return;
     }
     selectBranchSession(resident.branch, resident.id);
     setActiveView('workspace');
-  }, [selectBranchSession, openPreparingReview]);
+  }, [cancelPendingJump, selectBranchSession, openPreparingReview]);
 
   const handleViewPreparingReview = useCallback((runId: string) => {
     const entry = preparingReviews.entries.find((candidate) => candidate.runId === runId);
@@ -721,14 +726,16 @@ export default function Home() {
     }
   }, [sessionNavPending, branchNavPending, selectedBranch, worktreesLoading, worktrees]);
 
+
   // Jump to the workspace a completion notification points at. Same project →
   // select the branch (and, when known, the exact completed session) directly;
   // different project → switch projects and let the auto-select effect honor
   // pendingWorkspaceRef once its worktrees load.
   const handleNavigateToWorkspace = useCallback(
     (projectId: string, branch: string | null, sessionId: string | null = null) => {
-      setActiveView('workspace');
+      const isCurrentJump = beginJump();
       if (projectId === currentProject?.id) {
+        setActiveView('workspace');
         if (sessionId) {
           selectBranchSession(branch, sessionId);
         } else {
@@ -736,17 +743,19 @@ export default function Home() {
         }
         return;
       }
-      const target = projects.find((p) => p.id === projectId);
-      if (!target) return;
-      // Same cross-project Agent-tab pin as the quick switcher, but only when a
-      // specific session is targeted (branch-only jumps keep their persisted
-      // tab — they suspend the agent hook via branchNavPending instead).
-      if (sessionId) setSessionNavPending(true);
-      else setBranchNavPending(true);
-      pendingWorkspaceRef.current = { projectId, branch, sessionId };
-      selectProject(target);
+      void findProject(projectId, isCurrentJump).then((target) => {
+        if (!target) return;
+        setActiveView('workspace');
+        // Same cross-project Agent-tab pin as the quick switcher, but only when a
+        // specific session is targeted (branch-only jumps keep their persisted
+        // tab — they suspend the agent hook via branchNavPending instead).
+        if (sessionId) setSessionNavPending(true);
+        else setBranchNavPending(true);
+        pendingWorkspaceRef.current = { projectId, branch, sessionId };
+        selectProject(target);
+      });
     },
-    [currentProject?.id, projects, selectProject, selectBranchSession, selectWorkspace],
+    [beginJump, currentProject?.id, findProject, selectProject, selectBranchSession, selectWorkspace],
   );
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -797,8 +806,12 @@ export default function Home() {
   // dropdown) so the hook's `projects` array and `currentProject` stay in
   // sync with the DB — a raw api call would leave them stale and make the
   // next cross-target check compare against an outdated agent_mode.
-  const resolveProjectForTarget = useCallback(async (projectId: string, targetId: string) => {
-    const project = projects.find((p) => p.id === projectId);
+  const resolveProjectForTarget = useCallback(async (
+    projectId: string,
+    targetId: string,
+    isCurrentJump: () => boolean = beginJump(),
+  ) => {
+    const project = await findProject(projectId, isCurrentJump);
     if (!project) return null;
     // No machine named (or a legacy "local"/"remote" alias, which means the
     // primary): stay where the project already is.
@@ -807,7 +820,7 @@ export default function Home() {
       return updateProject(project.id, { agentMode: targetId });
     }
     return project;
-  }, [projects, updateProject]);
+  }, [beginJump, findProject, updateProject]);
 
   const projectActivityActions = useProjectActivityActions({
     projectId: currentProject?.id ?? null,
@@ -893,20 +906,22 @@ export default function Home() {
 
   const handleSwitcherProject = useCallback((projectId: string) => {
     if (switcherNavigationInFlightRef.current) return;
-    const project = projects.find((p) => p.id === projectId);
-    if (!project) return;
     setSwitcherOpen(false);
-    selectProject(project);
-    setActiveView("project-info");
-  }, [projects, selectProject]);
+    void findProject(projectId, beginJump()).then((project) => {
+      if (!project) return;
+      selectProject(project);
+      setActiveView("project-info");
+    });
+  }, [beginJump, findProject, selectProject]);
 
   const handleSwitcherSession = useCallback(async (s: SearchResultSession) => {
     if (switcherNavigationInFlightRef.current) return;
     switcherNavigationInFlightRef.current = true;
     setSwitcherOpen(false);
     try {
-      const project = await resolveProjectForTarget(s.projectId, s.targetId);
-      if (!project) return;
+      const isCurrentJump = beginJump();
+      const project = await resolveProjectForTarget(s.projectId, s.targetId, isCurrentJump);
+      if (!project || !isCurrentJump()) return;
       // Full-row touch: keeps a copy the MRU merge can surface in Recents even
       // after this session drops out of the server's recency window. The
       // cross-project path never reaches selectBranchSession's id-only touch,
@@ -932,7 +947,7 @@ export default function Home() {
     } finally {
       switcherNavigationInFlightRef.current = false;
     }
-  }, [currentProject?.id, resolveProjectForTarget, selectProject, selectBranchSession]);
+  }, [beginJump, currentProject?.id, resolveProjectForTarget, selectProject, selectBranchSession]);
 
   // Sync state to URL. Pure serialization: `selection` is atomic (every
   // navigation states branch AND sessionId together), so there is no
@@ -1001,6 +1016,7 @@ export default function Home() {
   // unplaced machine is not a reason to stop, and one still creating it
   // only gets a word.
   const handleSidebarBranchChange = useCallback((branch: string | null) => {
+    cancelPendingJump();
     const worktree = branch === null ? undefined : worktrees.find((w) => w.branch === branch);
     const placement = workspacePlacement(worktree, currentProject?.agent_mode ?? '');
     if (placement.kind === 'absent') {
@@ -1011,7 +1027,7 @@ export default function Home() {
       toast.info(`'${branch}' is still being created on ${placement.machineName}`);
     }
     selectWorkspace(branch);
-  }, [worktrees, currentProject?.agent_mode, selectWorkspace]);
+  }, [cancelPendingJump, worktrees, currentProject?.agent_mode, selectWorkspace]);
 
   // A workspace picked in the quick switcher opens exactly like its sidebar
   // row: the project's current remote is left alone (a workspace checked out
@@ -1020,17 +1036,20 @@ export default function Home() {
   // runs once the new project's worktrees load (the auto-select effect).
   const handleSwitcherWorkspace = useCallback((w: SearchResultWorkspace) => {
     setSwitcherOpen(false);
-    setActiveView("workspace");
+    const isCurrentJump = beginJump();
     if (w.projectId === currentProject?.id) {
+      setActiveView("workspace");
       handleSidebarBranchChange(w.branch);
       return;
     }
-    const target = projects.find((p) => p.id === w.projectId);
-    if (!target) return;
-    setBranchNavPending(true);
-    pendingWorkspaceRef.current = { projectId: w.projectId, branch: w.branch, sessionId: null, checkPlacement: true };
-    selectProject(target);
-  }, [currentProject?.id, projects, handleSidebarBranchChange, selectProject]);
+    void findProject(w.projectId, isCurrentJump).then((target) => {
+      if (!target) return;
+      setActiveView("workspace");
+      setBranchNavPending(true);
+      pendingWorkspaceRef.current = { projectId: w.projectId, branch: w.branch, sessionId: null, checkPlacement: true };
+      selectProject(target);
+    });
+  }, [beginJump, currentProject?.id, findProject, handleSidebarBranchChange, selectProject]);
 
   const handleMergeRequest = useCallback(() => {
     const prompt = `Please perform the following git operations for this worktree:
@@ -1131,6 +1150,7 @@ Please proceed step by step and let me know if there are any issues or conflicts
           <AppSidebar
             activeView={activeView}
             onViewChange={(view) => {
+              cancelPendingJump();
               if (view !== "project-chat") setSelectedProjectChatThreadId(null);
               setActiveView(view);
             }}
@@ -1174,6 +1194,7 @@ Please proceed step by step and let me know if there are any issues or conflicts
             mergeRepositoryServerId={mergeRepositoryServerId}
             onMergeTargetChange={setMergeTarget}
             onMergeBadgeClick={(branch) => {
+              cancelPendingJump();
               selectWorkspace(branch);
               setActiveView("workspace");
               setDiffCompareNonce((n) => n + 1);
@@ -1184,15 +1205,20 @@ Please proceed step by step and let me know if there are any issues or conflicts
             onResidentSessionSelect={handleResidentSessionSelect}
             hasProject={!needsProject}
             projects={projects}
-            onSelectProject={selectProject}
+            onSelectProject={(project) => {
+              cancelPendingJump();
+              selectProject(project);
+            }}
             onCreateProjectOpen={() => setCreateDialogOpen(true)}
             schedules={schedules}
             selectedScheduleId={selectedScheduleId}
             onScheduleSelect={(id) => {
+              cancelPendingJump();
               setSelectedScheduleId(id);
               setActiveView("schedules");
             }}
             onCreateScheduleOpen={() => {
+              cancelPendingJump();
               setActiveView("schedules");
               setScheduleCreateOpen(true);
             }}
@@ -1238,8 +1264,11 @@ Please proceed step by step and let me know if there are any issues or conflicts
                 ) : routeProjectNotFound ? (
                   <Button variant="outline" size="lg" onClick={() => {
                     const fallback = projects[0];
+                    cancelPendingJump();
                     if (fallback) {
                       selectProject(fallback);
+                    } else {
+                      dismissProjectRemoved();
                     }
                     window.history.replaceState(
                       null,

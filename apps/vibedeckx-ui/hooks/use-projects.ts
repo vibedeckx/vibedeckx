@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { api, type Project } from "@/lib/api";
+import { STREAM_RECONNECTED_EVENT, useGlobalEventStream } from "@/hooks/global-event-stream";
 
 export function useProjects(initialProjectId?: string | null) {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -12,6 +13,14 @@ export function useProjects(initialProjectId?: string | null) {
   // project exists, so it must not read as "not found".
   const [loadError, setLoadError] = useState(false);
   const fetchingRef = useRef(false);
+  // The selected project was deleted on another tab/machine (see syncProjects).
+  const [currentRemoved, setCurrentRemoved] = useState(false);
+  const currentRemovedRef = useRef(false);
+  // GET /api/projects ordering across the initial load, its retry and the
+  // background sync: requests are numbered when issued and a response older
+  // than one already applied is dropped instead of overwriting newer data.
+  const requestSeqRef = useRef(0);
+  const appliedSeqRef = useRef(0);
   const [restoredRouteProjectId, setRestoredRouteProjectId] = useState(initialProjectId);
   const currentProjectRef = useRef(currentProject);
   const initialProjectIdRef = useRef(initialProjectId);
@@ -22,14 +31,24 @@ export function useProjects(initialProjectId?: string | null) {
   const routeProjectMissing = !routeProjectPending && (initialProjectId
     ? !projects.some((project) => project.id === initialProjectId)
     : projects.length === 0);
-  const routeProjectNotFound = routeProjectMissing && !loadError && Boolean(initialProjectId);
+  // "Not found" describes the page only while nothing is selected: once the
+  // user picks another valid project the stale route id must stop blocking it.
+  // `currentRemoved` covers the selection vanishing under a route id that
+  // still resolves (the URL hook's id lags project switches made in-page).
+  const routeProjectNotFound = !routeProjectPending && !loadError && !currentProject
+    && ((routeProjectMissing && Boolean(initialProjectId)) || currentRemoved);
   const routeProjectLoadFailed = routeProjectMissing && loadError;
 
   const fetchProjects = useCallback(async () => {
     fetchingRef.current = true;
     setLoading(true);
+    const seq = ++requestSeqRef.current;
     try {
       const data = await api.getProjects();
+      // A background sync issued after this request already landed: its list
+      // is newer, and it has done the selection too.
+      if (seq < appliedSeqRef.current) return;
+      appliedSeqRef.current = seq;
       setProjects(data);
       setLoadError(false);
       if (data.length > 0 && !currentProjectRef.current) {
@@ -40,7 +59,7 @@ export function useProjects(initialProjectId?: string | null) {
       }
     } catch (error) {
       console.warn("[useProjects] failed to load projects", error);
-      setLoadError(true);
+      if (seq > appliedSeqRef.current) setLoadError(true);
     } finally {
       fetchingRef.current = false;
       setLoading(false);
@@ -83,7 +102,8 @@ export function useProjects(initialProjectId?: string | null) {
     remotePath?: string;
   }) => {
     const project = await api.createProject(opts);
-    setProjects((prev) => [project, ...prev]);
+    // The project:changed sync can land the row before this response does.
+    setProjects((prev) => [project, ...prev.filter((p) => p.id !== project.id)]);
     setCurrentProject(project);
     return project;
   };
@@ -99,6 +119,97 @@ export function useProjects(initialProjectId?: string | null) {
   // optimistic value; `baseline` is the last server-confirmed project, restored
   // if the chain's final request fails.
   const optimisticRef = useRef(new Map<string, { seq: number; baseline: Project }>());
+
+  // Background re-sync of the list with the server: another tab or machine of
+  // the same user created, edited or deleted a project (project:changed), or
+  // the event stream reconnected and may have missed such a change (laptop
+  // sleep). Unlike fetchProjects it never raises `loading` — that would blank
+  // the page as "route pending" — and a failure just keeps the current list.
+  // Calls made while one is in flight share it and trigger one trailing
+  // refetch, so the resolved list is never older than the call.
+  const syncRef = useRef<{ promise: Promise<Project[] | null>; rerun: boolean } | null>(null);
+  const syncProjects = useCallback((): Promise<Project[] | null> => {
+    const active = syncRef.current;
+    if (active) {
+      active.rerun = true;
+      return active.promise;
+    }
+    const state = { rerun: false, promise: Promise.resolve<Project[] | null>(null) };
+    state.promise = (async () => {
+      try {
+        // A failed read must not swallow a sync requested while it was in
+        // flight (the stream reconnecting, a notification click): that
+        // request is typically the one made after the network came back.
+        let data: Project[] | null;
+        let seq: number;
+        do {
+          state.rerun = false;
+          seq = ++requestSeqRef.current;
+          try {
+            data = await api.getProjects();
+          } catch (error) {
+            console.warn("[useProjects] failed to sync projects", error);
+            data = null;
+          }
+        } while (state.rerun);
+        if (!data) return null;
+        const list = data;
+        if (seq < appliedSeqRef.current) return list;
+        appliedSeqRef.current = seq;
+        // A project with an optimistic toggle in flight keeps its local value
+        // (the server row may predate the newest toggle); the fresh row becomes
+        // what a failed toggle rolls back to.
+        const optimistic = optimisticRef.current;
+        for (const fresh of list) {
+          const chain = optimistic.get(fresh.id);
+          if (chain) chain.baseline = fresh;
+        }
+        setProjects((prev) => list.map((fresh) => (
+          optimistic.has(fresh.id) ? prev.find((p) => p.id === fresh.id) ?? fresh : fresh
+        )));
+        setLoadError(false);
+        const selected = currentProjectRef.current;
+        if (selected && !list.some((p) => p.id === selected.id)) {
+          // Deleted elsewhere: drop it so the page reads as "not found"
+          // instead of one that keeps querying a project that is gone.
+          currentRemovedRef.current = true;
+          setCurrentRemoved(true);
+        }
+        setCurrentProject((prev) => {
+          if (!prev) {
+            // Only the project the URL names is selected from here. Nothing is
+            // auto-picked for a page with no selection: project:changed fires
+            // as soon as the row exists, before the create dialog has linked
+            // its machines, and selecting it then would load an empty machine
+            // list that nothing reloads.
+            if (currentRemovedRef.current) return prev;
+            const routeId = initialProjectIdRef.current;
+            return (routeId && list.find((p) => p.id === routeId)) || null;
+          }
+          const fresh = list.find((p) => p.id === prev.id);
+          if (!fresh) return null;
+          if (optimistic.has(prev.id)) return prev;
+          return JSON.stringify(fresh) === JSON.stringify(prev) ? prev : fresh;
+        });
+        return list;
+      } finally {
+        syncRef.current = null;
+      }
+    })();
+    syncRef.current = state;
+    return state.promise;
+  }, []);
+
+  useEffect(() => {
+    if (!currentProject) return;
+    currentRemovedRef.current = false;
+    setCurrentRemoved(false);
+  }, [currentProject]);
+
+  useGlobalEventStream((data) => {
+    const type = (data as { type?: string }).type;
+    if (type === "project:changed" || type === STREAM_RECONNECTED_EVENT) void syncProjects();
+  });
 
   const updateProject = async (id: string, opts: {
     name?: string;
@@ -155,9 +266,16 @@ export function useProjects(initialProjectId?: string | null) {
   };
 
   const addProject = (project: Project) => {
-    setProjects((prev) => [project, ...prev]);
+    setProjects((prev) => [project, ...prev.filter((p) => p.id !== project.id)]);
     setCurrentProject(project);
   };
+
+  // The user left the "Project not found" page for the project list and there
+  // is no project left to select — selecting one is what normally clears this.
+  const dismissProjectRemoved = useCallback(() => {
+    currentRemovedRef.current = false;
+    setCurrentRemoved(false);
+  }, []);
 
   const selectProject = (project: Project) => {
     setCurrentProject(project);
@@ -176,5 +294,7 @@ export function useProjects(initialProjectId?: string | null) {
     deleteProject,
     selectProject,
     refresh: fetchProjects,
+    syncProjects,
+    dismissProjectRemoved,
   };
 }

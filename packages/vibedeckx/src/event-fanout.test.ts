@@ -113,6 +113,22 @@ describe("EventFanout", () => {
     expect(got).toHaveLength(0);
   });
 
+  it("routes project:changed by its carried owner, with no lookup", () => {
+    const getOwnerId = vi.fn(async () => undefined);
+    const fanout = new EventFanout({ getOwnerId });
+    const alice: GlobalEvent[] = [];
+    const bob: GlobalEvent[] = [];
+    fanout.add("alice", (e) => alice.push(e));
+    fanout.add("bob", (e) => bob.push(e));
+
+    // The project row is already gone: only the carried owner can route this.
+    fanout.dispatch({ type: "project:changed", projectId: "gone", change: "deleted", ownerId: "alice" });
+
+    expect(alice).toHaveLength(1);
+    expect(bob).toHaveLength(0);
+    expect(getOwnerId).not.toHaveBeenCalled();
+  });
+
   it("reports lookup failures and retries on the next event", async () => {
     const onError = vi.fn();
     const getOwnerId = vi.fn()

@@ -165,6 +165,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       executor_mode: executorMode,
     }, userId);
 
+    fastify.eventBus.emit({ type: "project:changed", projectId: id, change: "created", ownerId: userId });
     return reply.code(201).send({ project });
   });
 
@@ -223,6 +224,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(404).send({ error: "Project not found" });
     }
 
+    fastify.eventBus.emit({ type: "project:changed", projectId: req.params.id, change: "updated", ownerId: userId });
     return reply.code(200).send({ project: await withResolvedMachineModes(fastify.storage, updated) });
   });
 
@@ -237,6 +239,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
     }
 
     await fastify.storage.projects.delete(req.params.id, userId);
+    fastify.eventBus.emit({ type: "project:changed", projectId: req.params.id, change: "deleted", ownerId: userId });
     return reply.code(200).send({ success: true });
   });
 

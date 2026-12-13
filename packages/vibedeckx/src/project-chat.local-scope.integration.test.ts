@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import Database from "better-sqlite3";
 
+import { EventBus } from "./event-bus.js";
 import { ProjectChatManager, type ProjectChatModelRunner } from "./project-chat-manager.js";
 import projectActivityRoutes from "./routes/project-activity-routes.js";
 import projectChatRoutes from "./routes/project-chat-routes.js";
@@ -64,6 +65,7 @@ describe("Project Chat local user scope", () => {
     app = Fastify({ logger: false });
     app.decorate("authEnabled", false);
     app.decorate("storage", storage);
+    app.decorate("eventBus", new EventBus());
     app.decorate("projectChatManager", manager);
     await app.register(projectRoutes);
     await app.register(projectActivityRoutes);
