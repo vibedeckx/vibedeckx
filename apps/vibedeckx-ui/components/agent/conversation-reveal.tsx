@@ -12,7 +12,8 @@
  *   enclosing `<details>` for as long as the reveal lasts.
  * - Messages that render their own text (markdown chat messages) get the
  *   matched words highlighted in place via the CSS Custom Highlight API
- *   (`::highlight(vdx-reveal-hit)`), without touching React's DOM.
+ *   (`::highlight(vdx-reveal-hit)`, styled at runtime — see
+ *   ensureRevealHighlightStyle), without touching React's DOM.
  * - `RevealFallbackPanel` is the last resort, when the hit is not on screen
  *   at all (a tool input's key name, an uncovered collapsed card): the hit's
  *   text, centred on the hit, above the message.
@@ -147,11 +148,30 @@ export interface ConversationRevealControllerProps {
 /** CSS Custom Highlight name for a hit inside a message's own rendered text. */
 export const REVEAL_TEXT_HIGHLIGHT = "vdx-reveal-hit";
 
+/**
+ * The highlight's colours. Injected at runtime rather than kept in
+ * globals.css: the production CSS pipeline (Turbopack's parser) rejects the
+ * `::highlight()` pseudo-element and fails the build, while every browser
+ * that has the Highlight API parses it fine.
+ */
+const REVEAL_HIGHLIGHT_STYLE_ID = "vdx-reveal-hit-style";
+const REVEAL_HIGHLIGHT_CSS = `::highlight(${"vdx-reveal-hit"}) { background-color: rgb(252 211 77 / 0.7); color: inherit; }
+.dark ::highlight(${"vdx-reveal-hit"}) { background-color: rgb(245 158 11 / 0.5); }`;
+function ensureRevealHighlightStyle(): void {
+  if (typeof document === "undefined" || document.getElementById(REVEAL_HIGHLIGHT_STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = REVEAL_HIGHLIGHT_STYLE_ID;
+  style.textContent = REVEAL_HIGHLIGHT_CSS;
+  document.head.appendChild(style);
+}
+
 type HighlightRegistry = { set(name: string, value: unknown): void; delete(name: string): void };
 function highlightRegistry(): { registry: HighlightRegistry; Highlight: new (...ranges: Range[]) => unknown } | null {
   const css = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS;
   const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
-  return css?.highlights && Highlight ? { registry: css.highlights, Highlight } : null;
+  if (!css?.highlights || !Highlight) return null;
+  ensureRevealHighlightStyle();
+  return { registry: css.highlights, Highlight };
 }
 
 function isRendered(node: Node): boolean {

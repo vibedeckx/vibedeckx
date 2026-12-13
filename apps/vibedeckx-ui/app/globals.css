@@ -329,13 +329,3 @@ code:has(.code-fold-toggle:hover, .code-fold-spacer:hover) .code-fold-toggle,
   color: var(--muted-foreground);
   opacity: 0.7;
 }
-
-/* Content-search reveal: the matched words inside a message's own rendered
-   text (see components/agent/conversation-reveal.tsx). */
-::highlight(vdx-reveal-hit) {
-  background-color: rgb(252 211 77 / 0.7);
-  color: inherit;
-}
-.dark ::highlight(vdx-reveal-hit) {
-  background-color: rgb(245 158 11 / 0.5);
-}

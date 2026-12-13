@@ -207,6 +207,10 @@ describe("ConversationRevealController", () => {
     expect(container.querySelector("[data-reveal-fallback]")).toBeNull();
     const highlight = highlights.get(REVEAL_TEXT_HIGHLIGHT);
     expect(highlight?.ranges[0].toString()).toBe("NEEDLE_42");
+    // The ::highlight() colours are injected once at runtime (the build's
+    // CSS parser rejects them in globals.css).
+    expect(document.querySelectorAll("#vdx-reveal-hit-style")).toHaveLength(1);
+    expect(document.getElementById("vdx-reveal-hit-style")?.textContent).toContain("::highlight(vdx-reveal-hit)");
     const paragraph = container.querySelector("[data-entry-index='4'] [data-reveal-text]");
     expect(scrolled.at(-1)).toBe(paragraph);
     expect(overlay()).toBeNull();
