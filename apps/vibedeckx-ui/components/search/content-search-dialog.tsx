@@ -22,6 +22,7 @@ import {
   type ContentSearchSession,
 } from "@/lib/api";
 import { findQuery, splitOnHits } from "@/lib/entry-readable-text";
+import { MatchKindIcon } from "./match-kind-icon";
 
 export interface ContentSearchOpenTarget {
   session: ContentSearchSession;
@@ -315,17 +316,10 @@ export function ContentSearchDialog({
                       index === selected ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
                     )}
                   >
-                    {/* Fixed-width label column so every excerpt starts at the
-                        same x; one line per excerpt so every row has the same
-                        height. */}
-                    <span className="flex w-24 shrink-0">
-                      <span
-                        className="max-w-full truncate rounded border px-1 py-px text-[10px] leading-tight text-muted-foreground"
-                        title={kindLabel(match.kind)}
-                      >
-                        {kindLabel(match.kind)}
-                      </span>
-                    </span>
+                    {/* The conversation's icon for this kind of message (same
+                        width for all, so every excerpt starts at the same x);
+                        one line per excerpt so every row has the same height. */}
+                    <MatchKindIcon kind={match.kind} agentType={session.agentType} label={kindLabel(match.kind)} />
                     <span className="min-w-0 flex-1 truncate text-foreground/90" data-excerpt="">
                       <Highlighted text={excerptLine(match.excerpt, state.query)} query={state.query} />
                     </span>

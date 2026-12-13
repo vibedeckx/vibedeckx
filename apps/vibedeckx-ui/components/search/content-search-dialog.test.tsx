@@ -73,7 +73,10 @@ describe("ContentSearchDialog", () => {
     await key("Enter");
     expect(searchMock).toHaveBeenCalledWith({ query: "YL_410_1", scope: "project", projectId: "p1" }, expect.anything());
     expect(document.querySelectorAll("mark").length).toBeGreaterThan(0);
-    expect(document.body.textContent).toContain("Bash");
+    // The kind shows as the conversation's icon, labelled for hover / readers.
+    const icon = document.querySelector("[data-match-kind='Bash']");
+    expect(icon?.getAttribute("title")).toBe("Bash");
+    expect(icon?.querySelector("svg")).not.toBeNull();
     await key("ArrowDown");
     await key("Enter");
     expect(onOpenMatch).toHaveBeenCalledWith(expect.objectContaining({
