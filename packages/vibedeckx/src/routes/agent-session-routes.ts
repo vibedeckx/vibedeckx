@@ -1774,10 +1774,13 @@ const routes: FastifyPluginAsync = async (fastify) => {
       });
     }
 
-    // For dormant sessions, we need projectPath to spawn the process
+    // For dormant sessions, we need projectPath to spawn the process. A
+    // session awaiting login recovery counts too: sendUserMessage retires its
+    // failed process first, which leaves it dormant — without a path here the
+    // wake would be refused and the first Resend after signing in would 404.
     const session = fastify.agentSessionManager.getSession(req.params.sessionId);
     let projectPathForWake: string | undefined;
-    if (session?.dormant) {
+    if (session?.dormant || session?.needsAuthRecovery) {
       projectPathForWake = (await resolveProjectPath(session.projectId, fastify.storage)) ?? undefined;
       if (!projectPathForWake) {
         return reply.code(400).send({ error: "Cannot wake session: project has no local path" });

@@ -337,6 +337,25 @@ describe("path agent session preallocated identity", () => {
     expect(createNewSession).toHaveBeenCalledTimes(1);
   });
 
+  it("passes the project path for a session awaiting login recovery, so its first Resend can wake it", async () => {
+    // sendUserMessage retires the failed process (leaving the session dormant)
+    // before it wakes — the route can't wait for dormant to decide.
+    const { sendUserMessage, setStored, projects } = makeApp();
+    projects.set("p1", { id: "p1", path: "/repo", user_id: "local" });
+    setStored(
+      { id: "s-auth", project_id: "p1", branch: "dev", status: "stopped" },
+      { id: "s-auth", projectId: "p1", branch: "dev", status: "stopped", dormant: false, needsAuthRecovery: true },
+    );
+    await app.register(agentSessionRoutes);
+
+    const response = await app.inject({
+      method: "POST", url: "/api/agent-sessions/s-auth/message", payload: { content: "retry" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(sendUserMessage).toHaveBeenCalledWith("s-auth", "retry", "/repo", expect.anything());
+  });
+
   it("delivers concurrent requests with the same stable key exactly once", async () => {
     const { sendUserMessage } = makeApp();
     await app.register(agentSessionRoutes);
