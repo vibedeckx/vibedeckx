@@ -1103,6 +1103,9 @@ Please proceed step by step and let me know if there are any issues or conflicts
             </h1>
           </div>
           <div className="flex items-center gap-2.5">
+            {/* Leftmost so the status pill ("Update available" / "Disconnected")
+                grows into empty space instead of shoving the buttons beside it. */}
+            <ConnectionStatusIndicator />
             {/* Only the workspace view has a Main Chat column to toggle. */}
             {activeView === 'workspace' && !needsProject && (
               <Button
@@ -1130,7 +1133,6 @@ Please proceed step by step and let me know if there are any issues or conflicts
             <KeyboardShortcutsOverlay />
             <DocsButton />
             <DiscordButton inviteUrl={config?.discordInviteUrl} />
-            <ConnectionStatusIndicator />
             <CompletionNotificationsMenu
               notifications={notifications}
               unreadCount={unreadCount}
