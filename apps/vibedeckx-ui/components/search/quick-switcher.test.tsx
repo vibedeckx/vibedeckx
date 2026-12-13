@@ -181,5 +181,40 @@ describe("QuickSwitcher", () => {
     await act(async () => { row!.click(); });
     expect(onSearchContent).toHaveBeenCalledWith("YL_410_1");
   });
+
+  it("shows the content-search shortcut on the row, and the shortcut there carries the typed term", async () => {
+    const onSearchContent = vi.fn();
+    const pageWide = vi.fn();
+    window.addEventListener("keydown", pageWide);
+    try {
+      await act(async () => {
+        root.render(
+          <QuickSwitcher
+            open
+            onOpenChange={vi.fn()}
+            onNavigateProject={vi.fn()}
+            onNavigateWorkspace={vi.fn()}
+            onNavigateSession={vi.fn()}
+            onSearchContent={onSearchContent}
+          />,
+        );
+      });
+      const input = document.querySelector("input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "daylight");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      // jsdom's navigator.platform is not a Mac: Ctrl+Shift+K.
+      expect(document.querySelector("[data-content-search-hint]")?.textContent).toBe("Ctrl+Shift+K");
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyK", key: "K", ctrlKey: true, shiftKey: true, bubbles: true }));
+      });
+      expect(onSearchContent).toHaveBeenCalledWith("daylight");
+      // The page-wide binding (empty dialog) never sees it.
+      expect(pageWide).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", pageWide);
+    }
+  });
 });
 

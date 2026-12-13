@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
-  CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList,
+  CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut,
 } from "@/components/ui/command";
+import { contentSearchShortcutHint, isMacPlatform, matchContentSearchShortcut } from "@/lib/tab-shortcuts";
 import { Button } from "@/components/ui/button";
 import {
   searchAll, refreshSearchCache,
@@ -33,6 +34,8 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const noopSubscribe = () => () => {};
+
 export interface QuickSwitcherProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -56,6 +59,7 @@ export function QuickSwitcher({
   open, onOpenChange, onNavigateProject, onNavigateWorkspace, onNavigateSession, onSearchContent,
 }: QuickSwitcherProps) {
   const [query, setQuery] = useState("");
+  const isMac = useSyncExternalStore(noopSubscribe, isMacPlatform, () => false);
   const [results, setResults] = useState<SearchResponse | null>(null);
   const [error, setError] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -205,6 +209,15 @@ export function QuickSwitcher({
         placeholder="Search projects, workspaces, sessions…"
         value={query}
         onValueChange={setQuery}
+        onKeyDown={(event) => {
+          // ⌘⇧K here is the content-search row (whose hint shows it): carry
+          // the typed term over. Stopped so the page-wide binding doesn't
+          // also open an empty dialog.
+          if (!onSearchContent || !matchContentSearchShortcut(event)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onSearchContent(query.trim());
+        }}
       />
       <CommandList>
         {error && (
@@ -274,6 +287,7 @@ export function QuickSwitcher({
             >
               <TextSearch />
               <span className="truncate">Search session content for &ldquo;{query.trim()}&rdquo;</span>
+              <CommandShortcut data-content-search-hint="">{contentSearchShortcutHint(isMac)}</CommandShortcut>
             </CommandItem>
           </CommandGroup>
         )}
