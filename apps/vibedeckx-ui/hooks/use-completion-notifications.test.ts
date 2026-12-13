@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,6 +30,7 @@ import {
   CATCH_UP_SOUND_WINDOW_MS,
   LEGACY_STORAGE_KEY,
   SOUND_FOR_KIND,
+  SOUND_URLS,
   groupNotifications,
   upsertNotification,
   useCompletionNotifications,
@@ -51,13 +55,27 @@ const row = (overrides: Partial<ServerNotification> = {}): ServerNotification =>
 
 describe('SOUND_FOR_KIND', () => {
   it('gives success, review-ready, and failure three distinct cues', () => {
-    expect(SOUND_FOR_KIND.session_result_ready).toBe('/sounds/sound1.mp3');
-    expect(SOUND_FOR_KIND.review_ready).toBe('/sounds/sound2.mp3');
-    expect(SOUND_FOR_KIND.session_failed).toBe('/sounds/failure.mp3');
+    expect(SOUND_FOR_KIND.session_result_ready).toBe(SOUND_URLS.completion);
+    expect(SOUND_FOR_KIND.review_ready).toBe(SOUND_URLS.review);
+    expect(SOUND_FOR_KIND.session_failed).toBe(SOUND_URLS.failure);
     // Both failure kinds share the failure cue — the distinction the user needs
     // is success vs. review vs. something-went-wrong.
-    expect(SOUND_FOR_KIND.workflow_failed).toBe('/sounds/failure.mp3');
+    expect(SOUND_FOR_KIND.workflow_failed).toBe(SOUND_URLS.failure);
     expect(new Set(Object.values(SOUND_FOR_KIND)).size).toBe(3);
+  });
+});
+
+describe('SOUND_URLS', () => {
+  // The files are served with a one-day TTL and no content hash in the name, so
+  // the ?v= query is the only thing that makes a replaced sound reach users.
+  // Replacing a file without bumping its version would silently keep the old
+  // cue in every cache — this catches that.
+  it.each(Object.entries(SOUND_URLS))('%s carries the sha256 prefix of its file', (_name, url) => {
+    const match = /^\/sounds\/([\w-]+\.mp3)\?v=([0-9a-f]{8})$/.exec(url);
+    expect(match).not.toBeNull();
+    const [, file, version] = match!;
+    const bytes = readFileSync(join(__dirname, '..', 'public', 'sounds', file));
+    expect(version).toBe(createHash('sha256').update(bytes).digest('hex').slice(0, 8));
   });
 });
 
@@ -317,13 +335,13 @@ describe('useCompletionNotifications', () => {
     await render();
     await pushSse(row({ id: 'a', kind: 'session_result_ready' }));
     expect(latest.notifications.map((n) => n.id)).toEqual(['a']);
-    expect(played.srcs).toEqual(['/sounds/sound1.mp3']);
+    expect(played.srcs).toEqual([SOUND_URLS.completion]);
   });
 
   it.each([
-    ['review_ready', '/sounds/sound2.mp3'],
-    ['session_failed', '/sounds/failure.mp3'],
-    ['workflow_failed', '/sounds/failure.mp3'],
+    ['review_ready', SOUND_URLS.review],
+    ['session_failed', SOUND_URLS.failure],
+    ['workflow_failed', SOUND_URLS.failure],
   ] as const)('plays the %s cue', async (kind, src) => {
     await render();
     await pushSse(row({ id: `n-${kind}`, kind }));
@@ -436,7 +454,7 @@ describe('useCompletionNotifications', () => {
   it('still plays the sound for the session on screen, even though it auto-reads', async () => {
     await render('s1');
     await pushSse(row({ id: 'a', session_id: 's1', kind: 'session_result_ready' }));
-    expect(played.srcs).toEqual(['/sounds/sound1.mp3']);
+    expect(played.srcs).toEqual([SOUND_URLS.completion]);
     expect(latest.notifications[0].read_at).not.toBeNull();
     expect(latest.unreadCount).toBe(0);
   });
@@ -635,7 +653,7 @@ describe('useCompletionNotifications', () => {
       api.getNotifications.mockResolvedValue([row({ id: 'missed', created_at: Date.now() - 30_000 })]);
       await reconnect();
       expect(latest.notifications.map((n) => n.id)).toEqual(['missed']);
-      expect(played.srcs).toEqual(['/sounds/sound1.mp3']);
+      expect(played.srcs).toEqual([SOUND_URLS.completion]);
     });
 
     it('adds a stale milestone to the bell silently — a late cue means nothing', async () => {
@@ -671,7 +689,7 @@ describe('useCompletionNotifications', () => {
       ]);
       await reconnect();
       expect(latest.notifications).toHaveLength(2);
-      expect(played.srcs).toEqual(['/sounds/failure.mp3']);
+      expect(played.srcs).toEqual([SOUND_URLS.failure]);
     });
 
     it('stays silent for a missed milestone already read elsewhere', async () => {
@@ -693,7 +711,7 @@ describe('useCompletionNotifications', () => {
 
         await act(async () => { await vi.advanceTimersByTimeAsync(CATCH_UP_RETRY_DELAYS_MS[0]); });
         expect(latest.notifications.map((n) => n.id)).toEqual(['missed']);
-        expect(played.srcs).toEqual(['/sounds/sound1.mp3']);
+        expect(played.srcs).toEqual([SOUND_URLS.completion]);
       } finally {
         vi.useRealTimers();
       }
@@ -747,7 +765,7 @@ describe('useCompletionNotifications', () => {
         await render('s1', finishedAt);
         api.getNotifications.mockResolvedValue([row({ id: 'x', session_id: 's1', created_at: finishedAt })]);
         await reconnect();
-        expect(played.srcs).toEqual(['/sounds/sound1.mp3']);
+        expect(played.srcs).toEqual([SOUND_URLS.completion]);
       } finally {
         vi.useRealTimers();
       }
@@ -772,7 +790,7 @@ describe('useCompletionNotifications', () => {
       await render('s1', shownAt);
       api.getNotifications.mockResolvedValue([row({ id: 'x', session_id: 's1', created_at: Date.now() - 10_000 })]);
       await reconnect();
-      expect(played.srcs).toEqual(['/sounds/sound1.mp3']);
+      expect(played.srcs).toEqual([SOUND_URLS.completion]);
       expect(latest.unreadCount).toBe(1);
       expect(api.markNotificationRead).not.toHaveBeenCalledWith('x');
     });
@@ -787,7 +805,7 @@ describe('useCompletionNotifications', () => {
         row({ id: 'fast', kind: 'session_failed', session_id: 's1', created_at: shownAt + 3_000 }),
       ]);
       await reconnect();
-      expect(played.srcs).toEqual(['/sounds/failure.mp3']);
+      expect(played.srcs).toEqual([SOUND_URLS.failure]);
       expect(latest.unreadCount).toBe(1);
       expect(api.markNotificationRead).not.toHaveBeenCalledWith('fast');
     });
@@ -813,7 +831,7 @@ describe('useCompletionNotifications', () => {
       await rerender('s2');
       api.getNotifications.mockResolvedValue([row({ id: 'x', session_id: 's1', created_at: Date.now() - 30_000 })]);
       await reconnect();
-      expect(played.srcs).toEqual(['/sounds/sound1.mp3']);
+      expect(played.srcs).toEqual([SOUND_URLS.completion]);
       expect(latest.unreadCount).toBe(1);
       expect(api.markNotificationRead).not.toHaveBeenCalledWith('x');
     });
@@ -827,7 +845,7 @@ describe('useCompletionNotifications', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
         api.getNotifications.mockResolvedValue([row({ id: 'x', session_id: 's1', created_at: Date.now() - 10_000 })]);
         await reconnect();
-        expect(played.srcs).toEqual(['/sounds/sound1.mp3']);
+        expect(played.srcs).toEqual([SOUND_URLS.completion]);
         expect(latest.unreadCount).toBe(1);
       } finally {
         vi.useRealTimers();

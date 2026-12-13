@@ -28,6 +28,27 @@ export type { NotificationKind, ServerNotification } from '@/lib/api';
  */
 
 /**
+ * Cue URLs, each pinned to its file's content with `?v=<first 8 hex of the
+ * file's sha256>`.
+ *
+ * The files are unhashed (`public/sounds/`), so the server sends them with a
+ * one-day TTL (`staticCacheControl` in packages/vibedeckx/src/server.ts) and
+ * browsers / Cloudflare reuse the cached bytes without asking again. Swapping a
+ * file in place therefore kept playing the old cue for up to a day. Bumping the
+ * version makes it a new URL, so every client fetches the new bytes on its next
+ * page load.
+ *
+ * When you replace a sound, update its version here:
+ *   sha256sum public/sounds/<name>.mp3 | cut -c1-8
+ * `use-completion-notifications.test.ts` fails if a version doesn't match.
+ */
+export const SOUND_URLS = {
+  completion: '/sounds/sound1.mp3?v=b1e7f2db',
+  review: '/sounds/sound2.mp3?v=6e38213d',
+  failure: '/sounds/failure.mp3?v=f7aeddf9',
+} as const;
+
+/**
  * Per-kind cue. Exported as a pure map so tests can assert the three distinct
  * paths without playing audio.
  *
@@ -36,16 +57,16 @@ export type { NotificationKind, ServerNotification } from '@/lib/api';
  * something-went-wrong is the distinction that carries information.
  */
 export const SOUND_FOR_KIND: Record<NotificationKind, string> = {
-  session_result_ready: '/sounds/sound1.mp3',
-  review_ready: '/sounds/sound2.mp3',
-  session_failed: '/sounds/failure.mp3',
-  workflow_failed: '/sounds/failure.mp3',
-  loop_done: '/sounds/sound1.mp3',
+  session_result_ready: SOUND_URLS.completion,
+  review_ready: SOUND_URLS.review,
+  session_failed: SOUND_URLS.failure,
+  workflow_failed: SOUND_URLS.failure,
+  loop_done: SOUND_URLS.completion,
   // The plan is parked, not broken: the "look at this" cue, not the failure one.
-  commander_stalled: '/sounds/sound2.mp3',
+  commander_stalled: SOUND_URLS.review,
   // Needs attention but nothing is broken mid-run — the failure cue would
   // overstate it; the review cue's "look at this when you can" register fits.
-  cross_remote_token_expired: '/sounds/sound2.mp3',
+  cross_remote_token_expired: SOUND_URLS.review,
 };
 
 /**
