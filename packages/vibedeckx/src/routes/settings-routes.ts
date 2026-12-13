@@ -35,6 +35,13 @@ import {
   pushAgentProcessSettingsToWorkers,
   resolveUserAgentProcessSettings,
 } from "../agent-process-downlink.js";
+import {
+  AGENT_DEFAULTS_SETTING_KEY,
+  isAgentDefaultMode,
+  parseAgentDefaults,
+  type AgentDefaultsSettings,
+} from "../agent-defaults.js";
+import { invalidAgentTypeMessage, isAgentType } from "../agent-types.js";
 
 /** Thrown by the chat-provider PUT handler's merge callback to abort the
  * atomic settings.update() write and surface a 400 with the given message. */
@@ -539,6 +546,59 @@ const routes: FastifyPluginAsync = async (fastify) => {
     console.log(`[Settings] Terminal updated: scrollback=${updated.scrollback}, fontSize=${updated.fontSize}, fontFamily="${updated.fontFamily}"`);
 
     return reply.code(200).send(updated);
+  });
+
+  // ---- Agent defaults ----
+  //
+  // Which agent a new Agent-window conversation starts with. Per user; the
+  // hub holds it (the UI talks to the hub), so no worker is involved.
+
+  fastify.get("/api/settings/agent-defaults", async (req, reply) => {
+    const userId = requireSettingsUser(req, reply);
+    if (userId === null) return;
+    return reply.code(200).send(parseAgentDefaults(await fastify.storage.userSettings.get(userId, AGENT_DEFAULTS_SETTING_KEY)));
+  });
+
+  fastify.put<{
+    Body: { mode?: unknown; fixedAgentType?: unknown };
+  }>("/api/settings/agent-defaults", async (req, reply) => {
+    const userId = requireSettingsUser(req, reply);
+    if (userId === null) return;
+    const { mode, fixedAgentType } = req.body ?? {};
+    if (mode !== undefined && !isAgentDefaultMode(mode)) {
+      return reply.code(400).send({ error: "mode must be one of: last, fixed" });
+    }
+    if (fixedAgentType !== undefined && !isAgentType(fixedAgentType)) {
+      return reply.code(400).send({ error: invalidAgentTypeMessage("fixedAgentType") });
+    }
+    // Atomic merge: a concurrent last-used write must not be lost.
+    const saved = await fastify.storage.userSettings.update(userId, AGENT_DEFAULTS_SETTING_KEY, (current) => {
+      const existing = parseAgentDefaults(current);
+      const next: AgentDefaultsSettings = {
+        ...existing,
+        mode: mode ?? existing.mode,
+        fixedAgentType: fixedAgentType ?? existing.fixedAgentType,
+      };
+      return JSON.stringify(next);
+    });
+    return reply.code(200).send(parseAgentDefaults(saved));
+  });
+
+  // Called by the Agent window only, when the user starts a conversation or
+  // switches its agent by hand — so system-started sessions never count.
+  fastify.put<{
+    Body: { agentType?: unknown };
+  }>("/api/settings/agent-defaults/last-used", async (req, reply) => {
+    const userId = requireSettingsUser(req, reply);
+    if (userId === null) return;
+    const agentType = req.body?.agentType;
+    if (!isAgentType(agentType)) {
+      return reply.code(400).send({ error: invalidAgentTypeMessage() });
+    }
+    const saved = await fastify.storage.userSettings.update(userId, AGENT_DEFAULTS_SETTING_KEY, (current) =>
+      JSON.stringify({ ...parseAgentDefaults(current), lastUsedAgentType: agentType }),
+    );
+    return reply.code(200).send(parseAgentDefaults(saved));
   });
 
   // ---- Conversation Settings ----

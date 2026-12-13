@@ -13,6 +13,7 @@ import { TtsSettings } from "./tts-settings";
 import { ProxySettings } from "./proxy-settings";
 import { TerminalSettingsSection } from "./terminal-settings";
 import { AgentProcessSettingsSection } from "./agent-process-settings";
+import { AgentDefaultsSettingsSection } from "./agent-defaults-settings";
 import { SessionRetentionSettingsSection } from "./session-retention-settings";
 import {
   SettingsLayout,
@@ -107,9 +108,12 @@ export function SettingsView() {
           id="agents"
           Icon={ICONS["agents"]}
           label="Agents"
-          description="Resident coding-agent process limits per workspace branch."
+          description="Default agent for new sessions, and resident process limits per workspace branch."
         >
-          <AgentProcessSettingsSection />
+          <div className="flex flex-col gap-4">
+            <AgentDefaultsSettingsSection />
+            <AgentProcessSettingsSection />
+          </div>
         </SettingsSection>
 
         <SettingsSection

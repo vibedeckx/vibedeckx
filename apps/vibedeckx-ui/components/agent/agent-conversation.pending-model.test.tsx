@@ -60,11 +60,43 @@ const draftState = vi.hoisted(() => ({ value: "", set: vi.fn() }));
  * pre-session state the pendingModel cases need.
  */
 const hookState: {
-  session: { id: string; model?: string | null } | null;
+  session: { id: string; model?: string | null; agentType?: string } | null;
   status: string;
   messages: unknown[];
   workflowRunUpdate: WorkflowRun | null;
-} = { session: null, status: "idle", messages: [], workflowRunUpdate: null };
+  /** The agent type the component last handed the hook — i.e. what it would start. */
+  agentType?: string;
+  switchAgentType: ReturnType<typeof vi.fn>;
+} = { session: null, status: "idle", messages: [], workflowRunUpdate: null, switchAgentType: vi.fn() };
+
+/** Settings → Agents → "New sessions start with"; null = not loaded yet. */
+const defaultsState = vi.hoisted(() => ({
+  settings: null as null | { mode: "last" | "fixed"; fixedAgentType: string; lastUsedAgentType: string | null },
+  status: "ready" as "loading" | "ready" | "error",
+  /** A revalidation is out (New Conversation). */
+  refreshing: false,
+  noteUsed: vi.fn(),
+  scope: 0,
+  /** What a first send waits on; defaults to the current settings. */
+  settle: null as null | (() => Promise<string>),
+}));
+vi.mock("@/hooks/use-agent-defaults", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/use-agent-defaults")>();
+  return {
+    ...actual,
+    useAgentDefaults: () => ({
+      settings: defaultsState.settings,
+      status: defaultsState.status,
+      refreshing: defaultsState.refreshing,
+      pending: defaultsState.status === "loading" || defaultsState.refreshing,
+    }),
+    noteAgentManuallyUsed: defaultsState.noteUsed,
+    agentDefaultsScope: () => defaultsState.scope,
+    refreshAgentDefaults: vi.fn(async () => {}),
+    settleDefaultAgentType: () =>
+      defaultsState.settle ? defaultsState.settle() : Promise.resolve(actual.resolveDefaultAgentType(defaultsState.settings as never)),
+  };
+});
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 
@@ -104,7 +136,7 @@ vi.mock("@/hooks/use-agent-session", () => ({
     explicitSessionId: explicitSessionId ?? null,
   } : null,
   sameAgentWorkspace: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
-  useAgentSession: () => ({
+  useAgentSession: (_p: unknown, _b: unknown, _m: unknown, agentType?: string) => (hookState.agentType = agentType, {
     session: hookState.session,
     messages: hookState.messages,
     status: hookState.status,
@@ -124,7 +156,7 @@ vi.mock("@/hooks/use-agent-session", () => ({
     uploadPaste,
     uploadAttachment,
     stopSession: vi.fn(),
-    switchAgentType: vi.fn(),
+    switchAgentType: hookState.switchAgentType,
     setModel,
     startNewConversation: vi.fn(),
     switchMode: vi.fn(),
@@ -459,6 +491,15 @@ describe("AgentConversation pendingModel", () => {
     hookState.status = "idle";
     hookState.messages = [];
     hookState.workflowRunUpdate = null;
+    hookState.agentType = undefined;
+    hookState.switchAgentType.mockReset();
+    hookState.switchAgentType.mockResolvedValue(null);
+    defaultsState.settings = null;
+    defaultsState.status = "ready";
+    defaultsState.refreshing = false;
+    defaultsState.settle = null;
+    defaultsState.scope = 0;
+    defaultsState.noteUsed.mockReset();
     reviewerRunState.value = null;
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -991,6 +1032,187 @@ describe("AgentConversation pendingModel", () => {
     });
   });
 
+  describe("default agent for a new conversation", () => {
+    it("starts an empty conversation with the fixed default agent", async () => {
+      defaultsState.settings = { mode: "fixed", fixedAgentType: "codex", lastUsedAgentType: "claude-code" };
+      await render("pA", "featA");
+      expect(hookState.agentType).toBe("codex");
+    });
+
+    it("starts with the last hand-used agent, falling back to Claude Code", async () => {
+      defaultsState.settings = { mode: "last", fixedAgentType: "claude-code", lastUsedAgentType: "codex" };
+      await render("pA", "featA");
+      expect(hookState.agentType).toBe("codex");
+
+      defaultsState.settings = { mode: "last", fixedAgentType: "codex", lastUsedAgentType: null };
+      await render("pA", "featB");
+      expect(hookState.agentType).toBe("claude-code");
+    });
+
+    it("keeps a hand pick when the default changes before the first send", async () => {
+      defaultsState.settings = { mode: "fixed", fixedAgentType: "claude-code", lastUsedAgentType: null };
+      await render("pA", "featA");
+      await act(async () => { q(container, "agent-codex")!.click(); });
+      expect(hookState.agentType).toBe("codex");
+
+      defaultsState.settings = { mode: "fixed", fixedAgentType: "claude-code", lastUsedAgentType: "claude-code" };
+      await render("pA", "featA");
+      expect(hookState.agentType).toBe("codex");
+    });
+
+    it("follows an open session's agent, not the default", async () => {
+      defaultsState.settings = { mode: "fixed", fixedAgentType: "claude-code", lastUsedAgentType: null };
+      hookState.session = { id: "s1", agentType: "codex" };
+      hookState.status = "stopped";
+      hookState.messages = [{ type: "user" }];
+      await render("pA", "featA");
+      expect(hookState.agentType).toBe("codex");
+    });
+
+    it("records the agent of a conversation started by hand", async () => {
+      defaultsState.settings = { mode: "fixed", fixedAgentType: "codex", lastUsedAgentType: null };
+      startConversation.mockResolvedValueOnce({
+        session: { id: "s-new", projectId: "pA", branch: "featA", status: "running", agentType: "codex" } as never,
+        origin: { projectId: "pA", branch: "featA", agentMode: "local", explicitSessionId: null },
+        adopted: false,
+      });
+      await render("pA", "featA");
+      await act(async () => {
+        await promptState.submit!({ text: "hello", files: [] });
+      });
+      expect(defaultsState.noteUsed).toHaveBeenCalledWith("codex", 0);
+    });
+
+    it("records a hand switch of an open session's agent, but not a failed one", async () => {
+      hookState.session = { id: "s1", agentType: "claude-code" };
+      hookState.status = "stopped";
+      hookState.messages = [{ type: "user" }];
+      await render("pA", "featA");
+
+      hookState.switchAgentType.mockResolvedValueOnce("busy");
+      await act(async () => { q(container, "agent-codex")!.click(); });
+      expect(defaultsState.noteUsed).not.toHaveBeenCalled();
+
+      await act(async () => { q(container, "agent-codex")!.click(); });
+      expect(defaultsState.noteUsed).toHaveBeenCalledWith("codex", 0);
+    });
+
+    it("does not record re-picking a reviewer session's own agent", async () => {
+      // A system-started Codex reviewer: picking Codex again is no switch.
+      hookState.session = { id: "rev", agentType: "codex" };
+      hookState.status = "stopped";
+      hookState.messages = [{ type: "user" }];
+      await render("pA", "featA");
+      await act(async () => { q(container, "agent-codex")!.click(); });
+      expect(hookState.switchAgentType).not.toHaveBeenCalled();
+      expect(defaultsState.noteUsed).not.toHaveBeenCalled();
+    });
+
+    it("does not inherit the previous session's agent while the default is still loading", async () => {
+      hookState.session = { id: "rev", agentType: "codex" };
+      hookState.status = "stopped";
+      hookState.messages = [{ type: "user" }];
+      defaultsState.status = "loading";
+      await render("pA", "featA");
+      expect(hookState.agentType).toBe("codex");
+
+      // New conversation: no session, default not loaded yet.
+      hookState.session = null;
+      hookState.messages = [];
+      await render("pA", "featA");
+      expect(hookState.agentType).toBe("claude-code");
+    });
+
+    it("holds a first send until the default has loaded, without touching the draft", async () => {
+      defaultsState.status = "loading";
+      draftState.value = "hello";
+      await render("pA", null);
+      expect((q(container, "prompt-submit") as HTMLButtonElement).disabled).toBe(true);
+
+      // Enter submits the form even with the button disabled.
+      await act(async () => { await promptState.submit!({ text: "hello", files: [] }); });
+      expect(startConversation).not.toHaveBeenCalled();
+      expect(draftState.set).not.toHaveBeenCalled();
+
+      defaultsState.status = "ready";
+      defaultsState.settings = { mode: "fixed", fixedAgentType: "fx", lastUsedAgentType: null };
+      await render("pA", null);
+      await act(async () => { await promptState.submit!({ text: "hello", files: [] }); });
+      expect(startConversation).toHaveBeenCalledWith("hello", "edit", null, undefined, expect.any(Function), "fx");
+    });
+
+    it("holds a first send while New Conversation revalidates the default", async () => {
+      defaultsState.settings = { mode: "fixed", fixedAgentType: "claude-code", lastUsedAgentType: null };
+      draftState.value = "hello";
+      defaultsState.refreshing = true;
+      await render("pA", "featA");
+      expect((q(container, "prompt-submit") as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => { await promptState.submit!({ text: "hello", files: [] }); });
+      expect(startConversation).not.toHaveBeenCalled();
+      expect(draftState.set).not.toHaveBeenCalled();
+    });
+
+    it("does not hold an open session's sends for the default", async () => {
+      defaultsState.status = "loading";
+      hookState.session = { id: "s1", agentType: "codex" };
+      hookState.status = "stopped";
+      hookState.messages = [{ type: "user" }];
+      await render("pA", "featA");
+      await act(async () => { await promptState.submit!({ text: "next", files: [] }); });
+      expect(sendMessage).toHaveBeenCalled();
+    });
+
+    it("records a hand start under the account it began in", async () => {
+      defaultsState.scope = 1;
+      let finish!: (v: EnsuredAgentSession) => void;
+      startConversation.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      await render("pA", "featA");
+      let submitted!: Promise<void>;
+      await act(async () => { submitted = promptState.submit!({ text: "hello", files: [] }); });
+
+      defaultsState.scope = 2; // account switched while the start was out
+      await act(async () => {
+        finish({
+          session: { id: "s-new", projectId: "pA", branch: "featA", status: "running", agentType: "codex" } as never,
+          origin: { projectId: "pA", branch: "featA", agentMode: "local", explicitSessionId: null },
+          adopted: false,
+        });
+        await submitted;
+      });
+      expect(defaultsState.noteUsed).toHaveBeenCalledWith("codex", 1);
+    });
+
+    it("falls back to Claude Code when the default failed to load", async () => {
+      hookState.session = { id: "rev", agentType: "codex" };
+      hookState.status = "stopped";
+      hookState.messages = [{ type: "user" }];
+      defaultsState.status = "error";
+      await render("pA", "featA");
+      hookState.session = null;
+      hookState.messages = [];
+      await render("pA", "featA");
+      expect(hookState.agentType).toBe("claude-code");
+      await act(async () => { await promptState.submit!({ text: "hi", files: [] }); });
+      expect(startConversation).toHaveBeenCalledWith("hi", "edit", null, undefined, expect.any(Function), "claude-code");
+    });
+
+    it("lets a hand pick send without waiting for the default", async () => {
+      defaultsState.status = "loading";
+      draftState.value = "go";
+      await render("pA", "featA");
+      await act(async () => { q(container, "agent-codex")!.click(); });
+      expect((q(container, "prompt-submit") as HTMLButtonElement).disabled).toBe(false);
+      await act(async () => { await promptState.submit!({ text: "go", files: [] }); });
+      expect(startConversation).toHaveBeenCalledWith("go", "edit", null, undefined, expect.any(Function), "codex");
+    });
+
+    it("does not record a pick that is never sent", async () => {
+      await render("pA", "featA");
+      await act(async () => { q(container, "agent-codex")!.click(); });
+      expect(defaultsState.noteUsed).not.toHaveBeenCalled();
+    });
+  });
+
   it("keeps the pending model when the agent dropdown re-picks the same agent", async () => {
     // Re-selecting the agent already in use is a no-op and must not silently
     // cost the user their choice.
@@ -1185,7 +1407,7 @@ describe("AgentConversation pendingModel", () => {
 
       // Text-only: one start under a stable key; the submission stays pending
       // so resending retries the same operation. Nothing to discard.
-      expect(startConversation).toHaveBeenCalledWith("retry me", "edit", null, undefined, expect.any(Function));
+      expect(startConversation).toHaveBeenCalledWith("retry me", "edit", null, undefined, expect.any(Function), "claude-code");
       expect(cancelPreparedConversation).not.toHaveBeenCalled();
       expect(draftState.set).toHaveBeenLastCalledWith("retry me");
     });
@@ -1269,7 +1491,7 @@ describe("AgentConversation pendingModel", () => {
         await promptState.submit!({ text: "plain", files: [] });
       });
       expect(activateConversation).not.toHaveBeenCalled();
-      expect(startConversation).toHaveBeenCalledWith("plain", "edit", null, undefined, expect.any(Function));
+      expect(startConversation).toHaveBeenCalledWith("plain", "edit", null, undefined, expect.any(Function), "claude-code");
     });
 
     it("does not cancel another workspace's identity when an old submission fails", async () => {
@@ -1373,7 +1595,7 @@ describe("AgentConversation pendingModel", () => {
       expect(uploadAttachment).toHaveBeenCalledTimes(1);
       expect(startConversation).toHaveBeenCalledWith(
         'read this\n<vfile path="/tmp/att/spec.pdf" name="spec.pdf" size="5" />',
-        "edit", null, undefined, expect.any(Function),
+        "edit", null, undefined, expect.any(Function), "claude-code",
       );
     });
 
@@ -1398,7 +1620,7 @@ describe("AgentConversation pendingModel", () => {
       expect(uploadAttachment).toHaveBeenCalledTimes(1);
       expect(startConversation).toHaveBeenCalledWith(
         'read this\n<vfile path="/tmp/att/spec.pdf" name="spec.pdf" size="5" />',
-        "edit", null, undefined, expect.any(Function),
+        "edit", null, undefined, expect.any(Function), "codex",
       );
     });
 
@@ -1595,7 +1817,7 @@ describe("AgentConversation pendingModel", () => {
       // No upload needed → no prepare; single-shot start with the image part.
       expect(startConversation).toHaveBeenCalledWith(
         [{ type: "text", text: "look" }, { type: "image", mediaType: "image/jpeg", data: "/9j/4AAQ" }],
-        "edit", null, undefined, expect.any(Function),
+        "edit", null, undefined, expect.any(Function), "claude-code",
       );
     });
 

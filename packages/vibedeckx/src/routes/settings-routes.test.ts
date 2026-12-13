@@ -77,6 +77,31 @@ describe("settings routes: per-user scoping", () => {
     expect(bad.statusCode).toBe(400);
   });
 
+  it("agent defaults: default to last-used, record per user, keep last-used across mode edits", async () => {
+    const initial = await app.inject({ method: "GET", url: "/api/settings/agent-defaults" });
+    expect(initial.json()).toEqual({ mode: "last", fixedAgentType: "claude-code", lastUsedAgentType: null });
+
+    const used = await app.inject({ method: "PUT", url: "/api/settings/agent-defaults/last-used", payload: { agentType: "codex" } });
+    expect(used.statusCode).toBe(200);
+    expect(used.json().lastUsedAgentType).toBe("codex");
+
+    const fixed = await app.inject({ method: "PUT", url: "/api/settings/agent-defaults", payload: { mode: "fixed", fixedAgentType: "fx" } });
+    expect(fixed.json()).toEqual({ mode: "fixed", fixedAgentType: "fx", lastUsedAgentType: "codex" });
+
+    auth.currentUserId = "user-2";
+    const other = await app.inject({ method: "GET", url: "/api/settings/agent-defaults" });
+    expect(other.json()).toEqual({ mode: "last", fixedAgentType: "claude-code", lastUsedAgentType: null });
+  });
+
+  it("agent defaults reject unknown modes and agent types", async () => {
+    const badMode = await app.inject({ method: "PUT", url: "/api/settings/agent-defaults", payload: { mode: "random" } });
+    expect(badMode.statusCode).toBe(400);
+    const badFixed = await app.inject({ method: "PUT", url: "/api/settings/agent-defaults", payload: { fixedAgentType: "gpt" } });
+    expect(badFixed.statusCode).toBe(400);
+    const badUsed = await app.inject({ method: "PUT", url: "/api/settings/agent-defaults/last-used", payload: {} });
+    expect(badUsed.statusCode).toBe(400);
+  });
+
   it("chat-provider API keys never leak across users", async () => {
     auth.currentUserId = "user-1";
     const put = await app.inject({

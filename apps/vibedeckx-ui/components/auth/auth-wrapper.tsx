@@ -7,6 +7,7 @@ import { setAuthToken, setTokenGetter, getFreshToken } from "@/lib/api";
 import { isSessionExpirySignOut } from "@/lib/session-expiry";
 import { setQuickSwitcherCacheUser } from "@/lib/quick-switcher-cache";
 import { setLastLocationUser } from "@/lib/last-location";
+import { setAgentDefaultsUser } from "@/hooks/use-agent-defaults";
 import { useAppConfig } from "@/hooks/use-app-config";
 import { Button } from "@/components/ui/button";
 import { LandingPage } from "./landing-page";
@@ -20,6 +21,7 @@ function AuthTokenSync({ children }: { children: React.ReactNode }) {
   // keep the module's default "solo" scope.
   useEffect(() => {
     setQuickSwitcherCacheUser(isSignedIn ? (userId ?? null) : null);
+    setAgentDefaultsUser(isSignedIn ? (userId ?? null) : null);
   }, [isSignedIn, userId]);
 
   useEffect(() => {

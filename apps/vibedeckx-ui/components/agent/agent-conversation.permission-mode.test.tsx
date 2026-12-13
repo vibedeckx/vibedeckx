@@ -99,6 +99,13 @@ vi.mock("@/hooks/project-remotes-context", () => ({
 vi.mock("@/hooks/use-conversation-settings", () => ({
   useConversationSettings: () => ({ settings: { agentFontSize: 13 } }),
 }));
+vi.mock("@/hooks/use-agent-defaults", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-agent-defaults")>()),
+  useAgentDefaults: () => ({ settings: null, status: "ready" }),
+  settleDefaultAgentType: async () => "claude-code",
+  noteAgentManuallyUsed: vi.fn(),
+  refreshAgentDefaults: vi.fn(async () => {}),
+}));
 vi.mock("@/hooks/use-workspace-draft", () => ({
   useWorkspaceDraft: () => ["", vi.fn()],
 }));
@@ -238,7 +245,7 @@ describe("AgentConversation permissionMode", () => {
     await act(async () => {
       await ref.current!.submitMessage("hi");
     });
-    expect(startConversation).toHaveBeenCalledWith("hi", "edit", null, undefined, expect.any(Function));
+    expect(startConversation).toHaveBeenCalledWith("hi", "edit", null, undefined, expect.any(Function), "claude-code");
   });
 
   it("re-syncs when a plan session is swapped for another plan session without a null in between", async () => {
@@ -270,7 +277,7 @@ describe("AgentConversation permissionMode", () => {
     await act(async () => {
       await ref.current!.submitMessage("plan this");
     });
-    expect(startConversation).toHaveBeenCalledWith("plan this", "plan", null, undefined, expect.any(Function));
+    expect(startConversation).toHaveBeenCalledWith("plan this", "plan", null, undefined, expect.any(Function), "claude-code");
   });
 
   it("delivers imperative first-sends as one start under the current mode", async () => {
@@ -292,6 +299,6 @@ describe("AgentConversation permissionMode", () => {
     });
 
     expect(startConversation).toHaveBeenCalledTimes(1);
-    expect(startConversation).toHaveBeenCalledWith("start task", "edit", null, undefined, expect.any(Function));
+    expect(startConversation).toHaveBeenCalledWith("start task", "edit", null, undefined, expect.any(Function), "claude-code");
   });
 });

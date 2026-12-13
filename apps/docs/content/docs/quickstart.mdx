@@ -27,6 +27,20 @@ In those setups, connect machines with `vibedeckx connect`. Projects created on 
   Only bind to `0.0.0.0` behind `--auth` or an authenticating proxy — anyone who can reach the server can run agents on this machine.
 </Callout>
 
+## Default agent for new sessions
+
+**Settings → Agents → New sessions start with** picks the agent a new session in
+the Agent window starts with:
+
+- **Last used agent** (the default): the agent of the session you last started
+  or switched to yourself. Sessions Vibedeckx starts for you, such as reviews,
+  loop runs, and sessions Main Chat starts, don't count. Until you have started
+  one, new sessions use Claude Code.
+- **A specific agent**: every new session starts with that agent.
+
+You can still change the agent in the composer before you send the first
+message.
+
 ## fx prompt executors and schedules
 
 Choose **fx** in a prompt executor or scheduled prompt to run `fx ask`. Install

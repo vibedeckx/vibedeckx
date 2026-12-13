@@ -82,6 +82,14 @@ import { remoteConnectionIcon } from "@/hooks/use-project-remotes";
 import { useProjectRemotesContext } from "@/hooks/project-remotes-context";
 import { useAgentTabFocus } from "@/hooks/agent-tab-focus-context";
 import { useConversationSettings } from "@/hooks/use-conversation-settings";
+import {
+  agentDefaultsScope,
+  noteAgentManuallyUsed,
+  refreshAgentDefaults,
+  resolveDefaultAgentType,
+  settleDefaultAgentType,
+  useAgentDefaults,
+} from "@/hooks/use-agent-defaults";
 import type { Project, AgentType, AgentProviderInfo, WorkflowRun, Task, ProjectReference } from "@/lib/api";
 import { getAgentProviders, translateText, branchAgentSession, api } from "@/lib/api";
 import { useMachineModels } from "@/hooks/use-machine-models";
@@ -344,6 +352,14 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
   const [isSubmitting, setIsSubmitting] = useState(false);
   const activeSubmissionRef = useRef<symbol | null>(null);
   const [agentType, setAgentType] = useState<AgentType>(DEFAULT_AGENT_TYPE);
+  // Settings → Agents → "New sessions start with". Until it loads (or if the
+  // load fails) an empty conversation shows Claude Code, never the agent of
+  // the session on screen before it; the first send settles the real default.
+  const { settings: agentDefaults, pending: agentDefaultsPending } = useAgentDefaults();
+  const defaultAgentType = resolveDefaultAgentType(agentDefaults);
+  // Set once the user picks an agent by hand for the conversation they are
+  // about to start, so a late-arriving default never overrides that pick.
+  const [agentPickedByHand, setAgentPickedByHand] = useState(false);
   const [providers, setProviders] = useState<AgentProviderInfo[]>([]);
   // Pre-session model choice. Mirrors how agentType is pre-selected before a
   // session exists (see the agent dropdown's `if (!session)` branch). Reset to
@@ -608,6 +624,27 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
       setAgentType(session.agentType);
     }
   }, [session?.agentType]);
+
+  // A hand pick belongs to the one conversation it was made for.
+  useEffect(() => {
+    setAgentPickedByHand(false);
+  }, [syncedSessionId, projectId, branch]);
+
+  // Without a session (New Conversation / empty workspace), start from the
+  // user's default instead of whatever session was on screen last — this
+  // component never remounts, so without it a reviewer's agent would leak in.
+  // Waits for the load to settle so the agent never changes under a load
+  // that is still resolving the workspace's latest session. A pending model
+  // pick counts as a hand pick: the model belongs to the agent it was made for.
+  const sessionSettled = !session && isInitialized && !isLoading && !navPending;
+  // An empty conversation whose agent is still the user's default may not be
+  // sent until that default has settled (first load, or the revalidation New
+  // Conversation starts). A hand pick does not wait. Typing stays possible.
+  const awaitingDefaultAgent = !session && !agentPickedByHand && pendingModel === null && agentDefaultsPending;
+  useEffect(() => {
+    if (!sessionSettled || agentPickedByHand || pendingModel !== null) return;
+    setAgentType(defaultAgentType);
+  }, [sessionSettled, defaultAgentType, agentPickedByHand, pendingModel]);
 
   // Reset per-workspace draft state when the workspace changes.
   //
@@ -963,6 +1000,8 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     if (isLoading || !session) return;
     await startNewConversation();
     setPendingModel(null);
+    // Pick up a default changed in another tab or on another machine.
+    void refreshAgentDefaults();
     onNewConversation?.();
     // Drop ?session=<id> from the URL — the new conversation has no
     // sessionId yet (one is created on first user message). Without
@@ -1007,11 +1046,14 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
         // No persisted session yet (placeholder): one `start` under a stable
         // key creates, spawns and delivers; the session exists only once it
         // has the message (prepared-session lifecycle, §10.1).
+        const scope = agentDefaultsScope();
+        const startAgentType = await settleStartAgentType();
         const started = await startConversation(
-          content, permissionMode, pendingModel, remoteGrants.selectedIds, remoteGrants.adoptInto,
+          content, permissionMode, pendingModel, remoteGrants.selectedIds, remoteGrants.adoptInto, startAgentType,
         );
         // Arm the title-pending loader the moment the session is real so the
         // dropdown goes straight from "New Session" to the skeleton.
+        if (started) noteAgentManuallyUsed(started.session.agentType ?? startAgentType, scope);
         if (started && isOriginDisplayed(started.origin)) {
           setPendingTitleSessionId(started.session.id);
         }
@@ -1019,7 +1061,8 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
         await sendMessage(content, undefined, remoteGrants.selectedIds);
       }
     }
-  }), [handleNewConversation, session, startConversation, sendMessage, permissionMode, pendingModel, onStatusChange, isOriginDisplayed, remoteGrants]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- settleStartAgentType reads the state listed here
+  }), [handleNewConversation, session, startConversation, sendMessage, permissionMode, pendingModel, onStatusChange, isOriginDisplayed, remoteGrants, agentType, agentPickedByHand]);
 
   const handlePasteText = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>, text: string) => {
@@ -1094,11 +1137,11 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
    * 15 min the server gives an `interactive_upload` preparation, since the
    * send still has to make its round trip.
    */
-  const preparedIsCurrent = (entry: PreparedEntry | null): boolean =>
+  const preparedIsCurrent = (entry: PreparedEntry | null, startAgentType: AgentType = agentType): boolean =>
     !!entry
       && entry.projectId === projectId
       && entry.branch === branch
-      && entry.agentType === agentType
+      && entry.agentType === startAgentType
       && entry.permissionMode === permissionMode
       && entry.model === pendingModel
       && Date.now() - entry.createdAt < PREPARED_MAX_AGE_MS;
@@ -1111,6 +1154,18 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
       prepared, projectId, branch: branch ?? null, agentType,
       permissionMode, model: pendingModel, createdAt: Date.now(),
     };
+  };
+
+  /**
+   * The agent a first send starts: the user's hand pick (an agent or a model
+   * chosen for it) as shown, otherwise their default — waited for if it is
+   * still loading, so a send right after page load cannot start the wrong one.
+   */
+  const settleStartAgentType = async (): Promise<AgentType> => {
+    if (agentPickedByHand || pendingModel !== null) return agentType;
+    // Only the return value: by the time it settles the user may be on
+    // another conversation, whose display the default-sync effect owns.
+    return settleDefaultAgentType();
   };
 
   /** Tombstone the identity in the pick-time slot, if any. */
@@ -1164,11 +1219,19 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     // agent said" needs no comment.
     const quotes = displayedSendBackQuotes.filter((q) => q.text.trim());
     if (!trimmedRaw && !hasFiles && !intentFromHistory && quotes.length === 0) return;
+    // Enter submits the form even while the button is disabled.
+    if (awaitingDefaultAgent) return;
 
     const submissionToken = Symbol("agent-submission");
     activeSubmissionRef.current = submissionToken;
     setIsSubmitting(true);
     try {
+    // Synchronous on purpose: the composer stays editable, so nothing may be
+    // awaited between accepting the submit and clearing the draft. Sending
+    // is held off instead while the default is still settling (see
+    // awaitingDefaultAgent), so here it is already known.
+    const scope = agentDefaultsScope();
+    const startAgentType = session || agentPickedByHand || pendingModel !== null ? agentType : defaultAgentType;
     setInput("");
     if (trimmedRaw) inputHistory.push(trimmedRaw);
     if (intent) setArmedIntent(null);
@@ -1427,7 +1490,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
       // in the pick-time slot — an unusable one is tombstoned rather than
       // left to the TTL. The instruction already carries the uploaded paths,
       // so a fresh `start` loses nothing.
-      if (!preparedIsCurrent(owned ?? preparedRef.current)) await abandonPrepared();
+      if (!preparedIsCurrent(owned ?? preparedRef.current, startAgentType)) await abandonPrepared();
       const prepared = owned?.prepared ?? null;
       owned = null;
       const draftGrantIds = remoteGrants.selectedIds;
@@ -1437,9 +1500,12 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
       // renders the new id; after this await would be frames too late.
       const started = prepared
         ? await activateConversation(prepared, content, draftGrantIds, remoteGrants.adoptInto)
-        : await startConversation(content, permissionMode, pendingModel, draftGrantIds, remoteGrants.adoptInto);
+        : await startConversation(content, permissionMode, pendingModel, draftGrantIds, remoteGrants.adoptInto, startAgentType);
       if (started) {
         releaseDetached();
+        // Only this hand-started path records "last used"; system-started
+        // sessions (reviewers, loops, Main Chat spawns) never come through here.
+        noteAgentManuallyUsed(started.session.agentType ?? startAgentType, scope);
         console.log(`[AgentConversation] handleSubmit: started session ${started.session.id}`);
         // Arm the title-pending loader now that the session exists so the
         // dropdown trigger goes straight from "New Session" to skeleton.
@@ -1581,17 +1647,24 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
                       // Mirrors the backend's switchAgentType / branch-override
                       // clears.
                       if (newType !== agentType) setPendingModel(null);
+                      setAgentPickedByHand(true);
                       setAgentType(newType);
                       return;
                     }
+                    // Re-picking the session's own agent is not a switch, and
+                    // must not record a system-started session's agent (a
+                    // reviewer's) as the user's last used one.
+                    if (newType === (session.agentType ?? agentType)) return;
                     // Non-destructive switch: history is preserved; the next
                     // message wakes the session under the new agent with full
                     // context replay. The server rejects with 409 mid-run.
+                    const scope = agentDefaultsScope();
                     const errMsg = await switchAgentType(newType);
                     if (errMsg) {
                       toast.error("Failed to switch agent", { description: errMsg });
                     } else {
                       setAgentType(newType);
+                      noteAgentManuallyUsed(newType, scope);
                     }
                   }}
                 >
@@ -2141,7 +2214,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
               >
                 <PromptInputSubmit
                   className="pointer-events-auto"
-                  disabled={(!input.trim() && !(activeIntent && session) && !displayedSendBackQuotes.some((q) => q.text.trim()) && !isLoading) || isTranslating || isSubmitting || uploads.pending}
+                  disabled={(!input.trim() && !(activeIntent && session) && !displayedSendBackQuotes.some((q) => q.text.trim()) && !isLoading) || isTranslating || isSubmitting || uploads.pending || awaitingDefaultAgent}
                   status={isSubmitting || isTranslating || uploads.pending ? "submitted" : isLoading ? "streaming" : "ready"}
                 />
               </div>

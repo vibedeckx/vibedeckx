@@ -2156,6 +2156,46 @@ export async function updateAgentProcessSettings(
   return res.json();
 }
 
+// ---- Agent defaults ----
+// Which agent a new Agent-window conversation starts with. Per user.
+
+export type AgentDefaultMode = "last" | "fixed";
+
+export interface AgentDefaultsSettings {
+  mode: AgentDefaultMode;
+  fixedAgentType: AgentType;
+  /** Agent of the conversation last started (or switched) by hand; null until then. */
+  lastUsedAgentType: AgentType | null;
+}
+
+export async function getAgentDefaults(): Promise<AgentDefaultsSettings> {
+  const res = await authFetch(`${getApiBase()}/api/settings/agent-defaults`);
+  if (!res.ok) throw new Error(`getAgentDefaults failed: ${res.status}`);
+  return res.json();
+}
+
+export async function updateAgentDefaults(
+  patch: Partial<Pick<AgentDefaultsSettings, "mode" | "fixedAgentType">>,
+): Promise<AgentDefaultsSettings> {
+  const res = await authFetch(`${getApiBase()}/api/settings/agent-defaults`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw new Error(`updateAgentDefaults failed: ${res.status}`);
+  return res.json();
+}
+
+export async function recordLastUsedAgent(agentType: AgentType): Promise<AgentDefaultsSettings> {
+  const res = await authFetch(`${getApiBase()}/api/settings/agent-defaults/last-used`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ agentType }),
+  });
+  if (!res.ok) throw new Error(`recordLastUsedAgent failed: ${res.status}`);
+  return res.json();
+}
+
 // ---- Session retention ----
 // Deletes sessions that have been inactive past the window, unless favorited.
 // One global value for the whole deployment; the server fans it out to every

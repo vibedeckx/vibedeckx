@@ -2495,6 +2495,11 @@ export function useAgentSession(projectId: string | null, branch: string | null,
     /** Composer draft grants; they land inside `start`'s prepare, before the instruction is delivered. */
     grantedRemoteIds?: string[],
     onCreated?: FirstSendCreatedCallback,
+    /**
+     * The agent to start, when the caller settled it after this render (the
+     * user's default arriving mid-send); otherwise the hook's own agentType.
+     */
+    startAgentType?: AgentType,
   ): Promise<EnsuredAgentSession | null> => {
     const ctx = currentOrigin();
     if (!ctx) return Promise.resolve(null);
@@ -2538,7 +2543,7 @@ export function useAgentSession(projectId: string | null, branch: string | null,
           ? activateAgentSession(pending.sessionId, { activationKey: pending.operationId, instruction: content, force })
           : startAgentSession(origin.projectId, {
             operationId: pending.operationId, branch: origin.branch, permissionMode: pending.permissionMode ?? permissionMode,
-            agentType, model: pending.model ?? model, instruction: content, force,
+            agentType: startAgentType ?? agentType, model: pending.model ?? model, instruction: content, force,
             grantedRemoteIds: pending.grantedRemoteIds ?? grantedRemoteIds,
           }), onCreated);
       } finally {
