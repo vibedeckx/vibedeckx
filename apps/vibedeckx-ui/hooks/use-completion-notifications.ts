@@ -43,9 +43,9 @@ export type { NotificationKind, ServerNotification } from '@/lib/api';
  * `use-completion-notifications.test.ts` fails if a version doesn't match.
  */
 export const SOUND_URLS = {
-  completion: '/sounds/sound1.mp3?v=1785d74c',
-  review: '/sounds/sound2.mp3?v=14f4e7b9',
-  failure: '/sounds/failure.mp3?v=f7aeddf9',
+  completion: '/sounds/sound1.mp3?v=adea5770',
+  review: '/sounds/sound2.mp3?v=ebcaa7d3',
+  failure: '/sounds/failure.mp3?v=a9472b98',
 } as const;
 
 /**
