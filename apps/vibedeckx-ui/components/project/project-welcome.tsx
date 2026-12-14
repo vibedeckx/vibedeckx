@@ -232,7 +232,7 @@ function AddMachineDialog({ onClose, onAdded }: { onClose: () => void; onAdded: 
           <DialogDescription>Give your machine a name. Next, you’ll get a command to run on it.</DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void addMachine(); }}>
-          <label className="block space-y-2 text-sm font-medium">
+          <label className="flex flex-col gap-2.5 text-sm font-medium">
             <span>Machine name</span>
             <Input value={name} disabled={saving} onChange={(event) => { setName(event.target.value); setError(""); }} placeholder="My laptop" />
           </label>
