@@ -5,11 +5,7 @@ import { Check, Loader2, Monitor, Plus } from "lucide-react";
 import { Logo } from "@/components/brand/logo";
 import { WelcomeMachineDialog } from "./welcome-machine-dialog";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-} from "@/components/ui/dialog";
 import { Hint } from "@/components/ui/hint";
-import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { api, type RemoteServer } from "@/lib/api";
 
@@ -17,8 +13,7 @@ export function ProjectWelcome({ onCreateProject }: { onCreateProject: (serverId
   const [servers, setServers] = useState<RemoteServer[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [adding, setAdding] = useState(false);
-  const [connecting, setConnecting] = useState<RemoteServer | null>(null);
+  const [connecting, setConnecting] = useState<RemoteServer | "new" | null>(null);
 
   // Unlinked machines don't emit project events. Refresh immediately on
   // returning from the terminal. Keep polling through the success screen
@@ -41,7 +36,7 @@ export function ProjectWelcome({ onCreateProject }: { onCreateProject: (serverId
         setFailed(true);
       }
       pending = false;
-      timer = setTimeout(refresh, connecting ? 2500 : 15000);
+      timer = setTimeout(refresh, connecting && connecting !== "new" ? 2500 : 15000);
     };
     void refresh();
     window.addEventListener("focus", refresh);
@@ -87,7 +82,7 @@ export function ProjectWelcome({ onCreateProject }: { onCreateProject: (serverId
               {!online && (servers.length === 0 ? (
                 <>
                   <p className="text-sm text-muted-foreground">Run one command on your computer or server.</p>
-                  <Button variant="accent" onClick={() => setAdding(true)}><Monitor /> Connect a machine</Button>
+                  <Button variant="accent" onClick={() => setConnecting("new")}><Monitor /> Connect a machine</Button>
                 </>
               ) : (
                 <>
@@ -103,7 +98,7 @@ export function ProjectWelcome({ onCreateProject }: { onCreateProject: (serverId
                         onSelect={() => setConnecting(server)}
                       />
                     ))}
-                    <Button variant="outline" className="bg-muted hover:bg-muted/70" onClick={() => setAdding(true)}>
+                    <Button variant="outline" className="bg-muted hover:bg-muted/70" onClick={() => setConnecting("new")}>
                       <Plus /> Add machine
                     </Button>
                   </div>
@@ -126,25 +121,18 @@ export function ProjectWelcome({ onCreateProject }: { onCreateProject: (serverId
           </li>
         </ol>
       )}
-      {adding && (
-        <AddMachineDialog
-          onClose={() => setAdding(false)}
+      {connecting && (
+        <WelcomeMachineDialog
+          server={connecting === "new" ? null : servers?.find((server) => server.id === connecting.id) ?? connecting}
+          statusError={failed}
+          onClose={() => setConnecting(null)}
           onAdded={(server) => {
-            setAdding(false);
             setServers((prev) => [server, ...(prev ?? []).filter((s) => s.id !== server.id)]);
             setConnecting(server);
           }}
-        />
-      )}
-      {connecting && (
-        <WelcomeMachineDialog
-          key={connecting.id}
-          server={servers?.find((server) => server.id === connecting.id) ?? connecting}
-          statusError={failed}
-          onClose={() => setConnecting(null)}
-          onCreateProject={() => {
+          onCreateProject={(serverId) => {
             setConnecting(null);
-            onCreateProject(connecting.id);
+            onCreateProject(serverId);
           }}
         />
       )}
@@ -205,46 +193,5 @@ function StepNumber({ step, connected }: { step: 1 | 2; connected: boolean }) {
     )}>
       {done ? <Check className="size-4" /> : step}
     </span>
-  );
-}
-
-function AddMachineDialog({ onClose, onAdded }: { onClose: () => void; onAdded: (server: RemoteServer) => void }) {
-  const [name, setName] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-
-  const addMachine = async () => {
-    if (!name.trim() || saving) return;
-    setSaving(true);
-    try {
-      onAdded(await api.createRemoteServer({ name: name.trim() }));
-    } catch (e) {
-      setSaving(false);
-      setError(e instanceof Error ? e.message : "Could not add machine");
-    }
-  };
-
-  return (
-    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
-      <DialogContent className="sm:max-w-md" showCloseButton={!saving}>
-        <DialogHeader>
-          <DialogTitle>Connect a machine</DialogTitle>
-          <DialogDescription>Give your machine a name. Next, you’ll get a command to run on it.</DialogDescription>
-        </DialogHeader>
-        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void addMachine(); }}>
-          <label className="flex flex-col gap-2.5 text-sm font-medium">
-            <span>Machine name</span>
-            <Input value={name} disabled={saving} onChange={(event) => { setName(event.target.value); setError(""); }} placeholder="My laptop" />
-          </label>
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          <DialogFooter>
-            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
-            <Button type="submit" variant="accent" disabled={saving || !name.trim()}>
-              {saving && <Loader2 className="animate-spin" />} Get command
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   );
 }

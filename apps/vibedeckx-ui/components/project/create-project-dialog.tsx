@@ -22,6 +22,8 @@ import { RemoteDirectoryBrowser } from "./remote-directory-browser";
 interface CreateProjectDialogProps {
   open: boolean;
   preferredServerId?: string;
+  /** The previous dialog already dimmed the page. */
+  continueBackdrop?: boolean;
   onOpenChange: (open: boolean) => void;
   onProjectCreated: (project: Project) => void;
   /** Navigate to the Remote Servers page; shown as a button when no machine can be used. */
@@ -82,6 +84,7 @@ function folderName(path: string): string {
 export function CreateProjectDialog({
   open,
   preferredServerId,
+  continueBackdrop,
   onOpenChange,
   onProjectCreated,
   onOpenRemoteServers,
@@ -240,6 +243,7 @@ export function CreateProjectDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         showCloseButton={false}
+        overlayClassName={continueBackdrop ? "data-[state=open]:animate-none!" : undefined}
         className="bg-card flex h-[640px] max-h-[calc(100vh-4rem)] w-[calc(100%-2rem)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:w-full sm:max-w-lg"
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && canSubmit) {

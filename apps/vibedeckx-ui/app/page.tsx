@@ -1604,6 +1604,7 @@ Please proceed step by step and let me know if there are any issues or conflicts
         <CreateProjectDialog
           open={createDialog !== null}
           preferredServerId={createDialog?.serverId}
+          continueBackdrop={!!createDialog?.serverId}
           onOpenChange={(open) => { if (!open) setCreateDialog(null); }}
           onProjectCreated={(project) => {
             addProject(project);

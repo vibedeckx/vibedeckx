@@ -23,6 +23,7 @@ const machine = (id: string, status: RemoteServer["status"] = "offline"): Remote
 const list = vi.mocked(api.getRemoteServers);
 const create = vi.fn();
 const dialog = () => document.querySelector('[role="dialog"]');
+const backdrop = () => document.querySelector('[data-slot="dialog-overlay"]');
 const button = (label: string) => Array.from((dialog() ?? document).querySelectorAll("button")).find((b) => b.textContent?.trim() === label)!;
 const click = (label: string) => act(async () => { button(label).click(); });
 const focus = () => act(async () => { window.dispatchEvent(new Event("focus")); });
@@ -56,6 +57,9 @@ describe("first project", () => {
     await render();
     expect(button("Create Project").disabled).toBe(true);
     await click("Connect a machine");
+    const originalBackdrop = backdrop();
+    expect(originalBackdrop).not.toBeNull();
+    expect(originalBackdrop?.className).not.toContain("animate-none");
     expect(button("Get command").disabled).toBe(true);
     const input = document.querySelector("input")!;
     await act(async () => {
@@ -64,6 +68,7 @@ describe("first project", () => {
     });
     list.mockResolvedValue([machine("laptop")]);
     await click("Get command");
+    expect(backdrop()).toBe(originalBackdrop);
     expect(document.body.textContent).toContain("Token unavailable");
     await click("Retry");
     expect(api.createRemoteServer).toHaveBeenCalledExactlyOnceWith({ name: "laptop" });
@@ -82,6 +87,7 @@ describe("first project", () => {
     expect(create).not.toHaveBeenCalled();
     expect(dialog()?.textContent).toContain("Machine connected");
     expect(dialog()?.textContent).toContain("laptop is online");
+    expect(backdrop()).toBe(originalBackdrop);
     expect(dialog()?.textContent).toContain("keep that terminal open");
     expect(dialog()?.querySelector("input")).toBeNull();
     expect(dialog()?.textContent).not.toContain("Waiting for your machine");
@@ -127,17 +133,22 @@ describe("first project", () => {
     expect(dialog()?.textContent).toContain("Machine name");
     await click("Cancel");
     await click("Troubleshoot");
+    const originalBackdrop = backdrop();
+    expect(originalBackdrop).not.toBeNull();
     expect(dialog()?.textContent).toContain("network access");
     expect(dialog()?.textContent).toContain("vibedeckx connect status");
     expect(api.getRemoteServerConnectToken).not.toHaveBeenCalled();
     await click("Show connection commands");
+    expect(backdrop()).toBe(originalBackdrop);
     expect(api.getRemoteServerConnectToken).toHaveBeenCalledExactlyOnceWith("dev");
     expect(dialog()?.textContent).toContain("Run in this terminal only");
     list.mockResolvedValue([{ ...dev, status: "online" }]);
     await focus();
     expect(dialog()?.textContent).toContain("Machine connected");
+    expect(backdrop()).toBe(originalBackdrop);
     list.mockResolvedValue([dev]);
     await focus();
+    expect(backdrop()).toBe(originalBackdrop);
     expect(button("Show connection commands")).toBeDefined();
     expect(dialog()?.querySelector("input")).toBeNull();
   });
@@ -189,13 +200,19 @@ describe("first project", () => {
     expect(create).toHaveBeenCalledExactlyOnceWith();
   });
 
-  it("preselects the newly connected machine even when the previous machine is online", async () => {
+  it("continues the backdrop and preselects the newly connected machine only on handoff", async () => {
     localStorage.setItem("vibedeckx:create-project:last-machine", "old");
     list.mockResolvedValue([machine("old", "online"), machine("new", "online")]);
     vi.mocked(api.browseRemoteServerDirectory).mockResolvedValue({ path: "/", items: [] });
     await act(async () => {
-      root.render(<CreateProjectDialog open preferredServerId="new" onOpenChange={vi.fn()} onProjectCreated={vi.fn()} />);
+      root.render(<CreateProjectDialog open continueBackdrop preferredServerId="new" onOpenChange={vi.fn()} onProjectCreated={vi.fn()} />);
     });
     expect(api.browseRemoteServerDirectory).toHaveBeenCalledWith("new", "/");
+    expect(backdrop()?.className).toContain("data-[state=open]:animate-none!");
+    await act(async () => {
+      root.render(<CreateProjectDialog key="direct" open onOpenChange={vi.fn()} onProjectCreated={vi.fn()} />);
+    });
+    expect(backdrop()?.className).not.toContain("animate-none");
+    expect(api.browseRemoteServerDirectory).toHaveBeenLastCalledWith("old", "/");
   });
 });
