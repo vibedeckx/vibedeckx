@@ -698,9 +698,8 @@ export function RemoteServersSettings() {
             {deleteTargetOnline ? (
               <DialogDescription>
                 <span className="font-semibold">{deleteTargetLive?.name}</span> is
-                still connected. Stop the worker on that machine first: once the
-                server is deleted, its token no longer works and the worker can
-                never reconnect. This dialog updates when it goes offline.
+                still connected. Stop the worker on that machine first, then
+                delete it.
               </DialogDescription>
             ) : (
               <DialogDescription>
