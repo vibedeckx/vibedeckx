@@ -8,7 +8,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { api, type RemoteServer } from "@/lib/api";
+import { api, type ConnectTokenResult, type RemoteServer } from "@/lib/api";
 
 interface WelcomeMachineDialogProps {
   server: RemoteServer | null;
@@ -20,30 +20,38 @@ interface WelcomeMachineDialogProps {
 
 export function WelcomeMachineDialog({ server, statusError, onClose, onAdded, onCreateProject }: WelcomeMachineDialogProps) {
   const [name, setName] = useState("");
+  const [initialCommands, setInitialCommands] = useState<ConnectTokenResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
   const addMachine = async () => {
     if (!name.trim() || saving) return;
     setSaving(true);
+    setError("");
     try {
-      onAdded(await api.createRemoteServer({ name: name.trim() }));
+      // Keep the form visible through both requests. If the second fails,
+      // retry against the machine we already created.
+      const machine = server ?? await api.createRemoteServer({ name: name.trim() });
+      if (!server) onAdded(machine);
+      setInitialCommands(await api.getRemoteServerConnectToken(machine.id));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not add machine");
+      setError(e instanceof Error ? e.message : "Could not prepare connection commands");
     } finally {
       setSaving(false);
     }
   };
 
   // Keep the portal and backdrop mounted across steps. Only their contents change.
-  const compact = !server || server.status === "online";
+  const creating = saving && !server;
+  const showForm = !server || (server.status !== "online" && (saving || !!error));
+  const compact = showForm || server.status === "online";
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !creating) onClose(); }}>
       <DialogContent
         className={compact ? "max-h-[90vh] overflow-y-auto sm:max-w-md" : "max-h-[90vh] overflow-y-auto sm:max-w-lg"}
-        showCloseButton={!saving}
+        showCloseButton={!creating}
       >
-        {!server ? (
+        {showForm ? (
           <>
             <DialogHeader>
               <DialogTitle>Connect a machine</DialogTitle>
@@ -52,13 +60,13 @@ export function WelcomeMachineDialog({ server, statusError, onClose, onAdded, on
             <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void addMachine(); }}>
               <label className="flex flex-col gap-2.5 text-sm font-medium">
                 <span>Machine name</span>
-                <Input value={name} disabled={saving} onChange={(event) => { setName(event.target.value); setError(""); }} placeholder="My laptop" />
+                <Input value={name} disabled={saving || !!server} onChange={(event) => { setName(event.target.value); setError(""); }} placeholder="My laptop" />
               </label>
               {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
               <DialogFooter>
-                <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
+                <Button type="button" variant="outline" disabled={creating} onClick={onClose}>{server ? "Close" : "Cancel"}</Button>
                 <Button type="submit" variant="accent" disabled={saving || !name.trim()}>
-                  {saving && <Loader2 className="animate-spin" />} Get command
+                  {saving && <Loader2 className="animate-spin" />} {server && error ? "Retry" : "Get command"}
                 </Button>
               </DialogFooter>
             </form>
@@ -68,7 +76,7 @@ export function WelcomeMachineDialog({ server, statusError, onClose, onAdded, on
         ) : server.last_connected_at ? (
           <TroubleshootStep server={server} statusError={statusError} onClose={onClose} />
         ) : (
-          <MachineConnectPanel server={server} statusError={statusError} onClose={onClose} />
+          <MachineConnectPanel server={server} initialCommands={initialCommands} statusError={statusError} onClose={onClose} />
         )}
       </DialogContent>
     </Dialog>

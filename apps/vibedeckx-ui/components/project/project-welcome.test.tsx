@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type RemoteServer } from "@/lib/api";
+import { api, type ConnectTokenResult, type RemoteServer } from "@/lib/api";
 import { ProjectWelcome } from "./project-welcome";
 import { CreateProjectDialog } from "./create-project-dialog";
 
@@ -31,6 +31,15 @@ let root: Root;
 let container: HTMLDivElement;
 const render = () => act(async () => { root.render(<ProjectWelcome onCreateProject={create} />); });
 
+async function enterName(name: string) {
+  const input = dialog()!.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, name);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return input;
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -50,6 +59,51 @@ afterEach(() => {
 });
 
 describe("first project", () => {
+  it("keeps the name form visible until both commands are ready, without a second token request", async () => {
+    const laptop = machine("laptop", "unknown");
+    list.mockResolvedValue([]);
+    vi.mocked(api.createRemoteServer).mockResolvedValue(laptop);
+    let resolve!: (result: ConnectTokenResult) => void;
+    vi.mocked(api.getRemoteServerConnectToken).mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    await render();
+    await click("Connect a machine");
+    const input = await enterName(" laptop ");
+    list.mockResolvedValue([laptop]);
+    await click("Get command");
+    expect(api.getRemoteServerConnectToken).toHaveBeenCalledWith("laptop");
+    expect(dialog()?.querySelector("input")).toBe(input);
+    expect(button("Get command").disabled).toBe(true);
+    expect(dialog()?.querySelector('[aria-label="Loading commands"]')).toBeNull();
+    expect(dialog()?.textContent).not.toContain("Waiting for your machine");
+    await act(async () => {
+      resolve({ token: "ready", installCommand: "install ready", connectCommand: "connect ready" });
+    });
+    expect(Array.from(dialog()!.querySelectorAll("input"), (el) => el.value)).toEqual(["install ready", "connect ready"]);
+    expect(dialog()?.textContent).toContain("Waiting for your machine");
+    expect(api.getRemoteServerConnectToken).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows closing during token retrieval and ignores commands that arrive after reopening", async () => {
+    const laptop = machine("laptop", "unknown");
+    list.mockResolvedValue([]);
+    vi.mocked(api.createRemoteServer).mockResolvedValue(laptop);
+    let resolve!: (result: ConnectTokenResult) => void;
+    vi.mocked(api.getRemoteServerConnectToken).mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    await render();
+    await click("Connect a machine");
+    await enterName("laptop");
+    list.mockResolvedValue([laptop]);
+    await click("Get command");
+    await click("Close");
+    expect(dialog()).toBeNull();
+    await click("Connect laptop");
+    await act(async () => {
+      resolve({ token: "late", installCommand: "install late", connectCommand: "connect late" });
+    });
+    expect(dialog()?.querySelector("input")?.value).toBe("install example");
+    expect(api.createRemoteServer).toHaveBeenCalledTimes(1);
+  });
+
   it("retries commands in place and waits for explicit confirmation on the chosen machine", async () => {
     list.mockResolvedValue([]);
     vi.mocked(api.createRemoteServer).mockResolvedValue(machine("laptop", "unknown"));
@@ -61,17 +115,15 @@ describe("first project", () => {
     expect(originalBackdrop).not.toBeNull();
     expect(originalBackdrop?.className).not.toContain("animate-none");
     expect(button("Get command").disabled).toBe(true);
-    const input = document.querySelector("input")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, " laptop ");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    const input = await enterName(" laptop ");
     list.mockResolvedValue([machine("laptop")]);
     await click("Get command");
     expect(backdrop()).toBe(originalBackdrop);
     expect(document.body.textContent).toContain("Token unavailable");
+    expect(input.disabled).toBe(true);
     await click("Retry");
     expect(api.createRemoteServer).toHaveBeenCalledExactlyOnceWith({ name: "laptop" });
+    expect(api.getRemoteServerConnectToken).toHaveBeenCalledTimes(2);
     expect(api.getRemoteServerConnectToken).toHaveBeenLastCalledWith("laptop");
     expect(document.querySelector<HTMLInputElement>('[aria-label="Run in this terminal only"]')?.value).toBe("connect example");
     expect(document.body.textContent).toContain("Waiting for your machine");

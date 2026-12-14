@@ -12,6 +12,7 @@ import { api, type ConnectTokenResult, type RemoteServer } from "@/lib/api";
 interface MachineConnectPanelProps {
   server: RemoteServer;
   onClose: () => void;
+  initialCommands?: ConnectTokenResult | null;
   statusError?: boolean;
   management?: {
     busy: boolean;
@@ -37,21 +38,22 @@ export function MachineConnectDialog({ server, onClose, onTokenChanged }: {
   );
 }
 
-export function MachineConnectPanel({ server, onClose, management, statusError }: MachineConnectPanelProps) {
-  const [commands, setCommands] = useState<ConnectTokenResult | null>(null);
+export function MachineConnectPanel({ server, onClose, initialCommands, management, statusError }: MachineConnectPanelProps) {
+  const [commands, setCommands] = useState<ConnectTokenResult | null>(initialCommands ?? null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [rotateConfirm, setRotateConfirm] = useState(false);
   const busy = management?.busy ?? false;
 
   useEffect(() => {
+    if (initialCommands) return;
     let cancelled = false;
     api.getRemoteServerConnectToken(server.id).then(
       (result) => { if (!cancelled) setCommands(result); },
       (e) => { if (!cancelled) setError(e instanceof Error ? e.message : "Could not load commands"); },
     );
     return () => { cancelled = true; };
-  }, [server.id, attempt]);
+  }, [server.id, attempt, initialCommands]);
 
   const changeToken = async (action: "rotate" | "revoke") => {
     if (!management) return;
