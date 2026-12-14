@@ -121,9 +121,9 @@ export function ProjectWelcome({ onCreateProject }: { onCreateProject: (serverId
             <StepNumber step={2} connected={online} />
             <div className="min-w-0 flex-1 space-y-3">
               <h2 className={cn("text-sm leading-6 font-semibold", !online && "text-muted-foreground")}>Create your first project</h2>
-              {online && (
-                <p className="text-sm text-muted-foreground">Pick a folder on your machine to start a project.</p>
-              )}
+              <p className="text-sm text-muted-foreground">
+                {online ? "Pick a folder on your machine to start a project." : "Available once a machine is connected."}
+              </p>
               <Hint label={online ? null : "Connect a machine first"}>
                 <span className="inline-flex">
                   <Button variant={online ? "accent" : "outline"} disabled={!online} onClick={() => onCreateProject()}>
