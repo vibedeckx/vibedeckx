@@ -715,18 +715,18 @@ export function RemoteServersSettings() {
             <div className="space-y-3">
               <StopCommand
                 command="vibedeckx connect uninstall"
-                hint="Installed as a service (recommended): stops it and keeps it from starting at boot."
+                label="If it's installed as a service:"
                 copied={copiedStopCommand === 'vibedeckx connect uninstall'}
                 onCopy={copyStopCommand}
               />
               <StopCommand
                 command="vibedeckx connect stop"
-                hint="Running as a background daemon."
+                label="If it runs in the background:"
                 copied={copiedStopCommand === 'vibedeckx connect stop'}
                 onCopy={copyStopCommand}
               />
               <p className="text-xs text-muted-foreground">
-                Running in a terminal? Press Ctrl+C there.
+                If it runs in a terminal, press Ctrl+C there.
               </p>
               <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
                 <p className="text-xs text-muted-foreground">
@@ -801,24 +801,24 @@ function CommandBox({
 
 function StopCommand({
   command,
-  hint,
+  label,
   copied,
   onCopy,
 }: {
   command: string;
-  hint: string;
+  label: string;
   copied: boolean;
   onCopy: (command: string) => void;
 }) {
   return (
     <div className="space-y-1">
+      <p className="text-xs text-muted-foreground">{label}</p>
       <div className="flex gap-2">
         <Input readOnly value={command} aria-label={command} className="font-mono text-xs" />
         <Button variant="outline" size="icon" className="shrink-0" onClick={() => onCopy(command)} title="Copy command">
           {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">{hint}</p>
     </div>
   );
 }
