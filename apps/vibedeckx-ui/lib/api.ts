@@ -424,6 +424,8 @@ export interface RemoteServer {
   worker_update_status?: WorkerUpdateStatus;
   /** The server's own built-in worker ("This machine"): no delete, no token management. */
   builtin?: boolean;
+  /** Hub's hostname, present only on the built-in worker (which runs on the hub). */
+  hostname?: string;
 }
 
 export interface ProjectRemote {

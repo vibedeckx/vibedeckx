@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import fp from "fastify-plugin";
+import os from "node:os";
 import type { RemoteServer, CrossRemoteAccess } from "../storage/types.js";
 import { proxyToRemoteAuto, proxyStatus } from "../utils/remote-proxy.js";
 import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
@@ -90,6 +91,9 @@ const routes: FastifyPluginAsync = async (fastify) => {
     return reply.send(servers.map((server) => ({
       ...sanitizeServer(server),
       builtin: isBuiltinServer(server.id),
+      // The built-in worker runs on the hub itself, so the hub's hostname is
+      // its real name — "This machine" alone is ambiguous next to other remotes.
+      ...(isBuiltinServer(server.id) ? { hostname: os.hostname() } : {}),
       latest_worker_version: latest,
       worker_update_status: workerUpdateStatus(server.worker_version, latest),
     })));

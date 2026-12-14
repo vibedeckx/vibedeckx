@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Dialog,
   DialogClose,
@@ -10,8 +10,9 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import {
-  Check, ChevronLeft, ChevronRight, FolderPlus, Info, Loader2, Plus, Server, Trash2, TriangleAlert, X,
-} from "lucide-react";
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import { FolderPlus, Info, Loader2, Plus, TriangleAlert, X } from "lucide-react";
 import { api, type RemoteServer, type Project } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { isMacPlatform } from "@/lib/tab-shortcuts";
@@ -23,113 +24,146 @@ interface CreateProjectDialogProps {
   onProjectCreated: (project: Project) => void;
 }
 
-interface PendingRemote {
+/** One place the project lives: a folder on a machine. */
+interface Location {
   serverId: string;
-  serverName: string;
-  remotePath: string;
+  path: string;
 }
 
-type AddRemoteStep = "closed" | "pick-server" | "pick-path";
-
+const LAST_MACHINE_KEY = "vibedeckx:create-project:last-machine";
 const noopSubscribe = () => () => {};
+
+function readLastMachine(): string | null {
+  try {
+    return localStorage.getItem(LAST_MACHINE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeLastMachine(serverId: string) {
+  try {
+    localStorage.setItem(LAST_MACHINE_KEY, serverId);
+  } catch {
+    // Storage unavailable (private mode etc.): the default just falls back.
+  }
+}
+
+/** Last-used machine if it is still online, else the first online one, else none. */
+function pickDefaultMachine(servers: RemoteServer[], exclude: Set<string>): string {
+  const online = servers.filter((s) => s.status === "online" && !exclude.has(s.id));
+  const last = readLastMachine();
+  return online.find((s) => s.id === last)?.id ?? online[0]?.id ?? "";
+}
+
+/**
+ * The built-in worker is named "This machine", which is ambiguous next to
+ * other remotes; show the hub's hostname instead when the server reports it.
+ */
+function machineLabel(server: RemoteServer): string {
+  return server.builtin && server.hostname ? server.hostname : server.name;
+}
+
+function folderName(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? "";
+}
 
 export function CreateProjectDialog({
   open,
   onOpenChange,
   onProjectCreated,
 }: CreateProjectDialogProps) {
-  // Project name
   const [name, setName] = useState("");
+  // Once the user types a name, picking another folder no longer overwrites it.
+  const [nameEdited, setNameEdited] = useState(false);
 
-  // Multi-remote state
-  const [pendingRemotes, setPendingRemotes] = useState<PendingRemote[]>([]);
-
-  // "Add Remote" flow state
-  const [addRemoteStep, setAddRemoteStep] = useState<AddRemoteStep>("closed");
-  const [existingServers, setExistingServers] = useState<RemoteServer[]>([]);
+  const [servers, setServers] = useState<RemoteServer[]>([]);
   const [serversLoading, setServersLoading] = useState(false);
-  const [selectedServer, setSelectedServer] = useState<RemoteServer | null>(null);
-  const [selectedRemotePath, setSelectedRemotePath] = useState("");
+
+  const [locations, setLocations] = useState<Location[]>([{ serverId: "", path: "" }]);
+  // Which location's folder browser is open (one at a time).
+  const [activeIndex, setActiveIndex] = useState(0);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const isMac = useSyncExternalStore(noopSubscribe, isMacPlatform, () => false);
 
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setServersLoading(true);
+    api.getRemoteServers()
+      .then((list) => {
+        if (cancelled) return;
+        // "This machine" (the hub's built-in worker) first: it is the usual pick.
+        const sorted = [...list].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin));
+        setServers(sorted);
+        setLocations((prev) =>
+          prev.length === 1 && !prev[0].serverId
+            ? [{ serverId: pickDefaultMachine(sorted, new Set()), path: "" }]
+            : prev,
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setServers([]);
+      })
+      .finally(() => {
+        if (!cancelled) setServersLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
   const resetForm = () => {
     setName("");
-    setPendingRemotes([]);
-    resetAddRemoteFlow();
+    setNameEdited(false);
+    setLocations([{ serverId: "", path: "" }]);
+    setActiveIndex(0);
     setError("");
   };
 
-  const resetAddRemoteFlow = () => {
-    setAddRemoteStep("closed");
-    setSelectedServer(null);
-    setSelectedRemotePath("");
-  };
-
   const handleOpenChange = (newOpen: boolean) => {
-    if (!newOpen) {
-      resetForm();
-    }
+    if (!newOpen) resetForm();
     onOpenChange(newOpen);
   };
 
-  // Fetch existing servers when opening the picker
-  const handleOpenAddRemote = async () => {
-    setAddRemoteStep("pick-server");
-    setServersLoading(true);
-    try {
-      const servers = await api.getRemoteServers();
-      // "This machine" (the hub's built-in worker) first: it is the usual pick.
-      setExistingServers([...servers].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin)));
-    } catch {
-      setExistingServers([]);
-    } finally {
-      setServersLoading(false);
-    }
+  const updateLocation = (index: number, patch: Partial<Location>) => {
+    setLocations((prev) => prev.map((l, i) => (i === index ? { ...l, ...patch } : l)));
+    setError("");
   };
 
-  const handleSelectExistingServer = (server: RemoteServer) => {
-    setSelectedServer(server);
-    setSelectedRemotePath("");
-    setAddRemoteStep("pick-path");
+  const handleMachineChange = (index: number, serverId: string) => {
+    updateLocation(index, { serverId, path: "" });
+    setActiveIndex(index);
   };
 
-  const handleRemotePathSelect = (remPath: string) => {
-    setSelectedRemotePath(remPath);
+  const handleFolderSelect = (index: number, path: string) => {
+    updateLocation(index, { path });
+    if (index === 0 && !nameEdited) setName(folderName(path));
   };
 
-  const handleConfirmAddRemote = () => {
-    if (!selectedServer || !selectedRemotePath) return;
-    // Don't add duplicates
-    const alreadyAdded = pendingRemotes.some(
-      r => r.serverId === selectedServer.id && r.remotePath === selectedRemotePath
-    );
-    if (alreadyAdded) {
-      resetAddRemoteFlow();
-      return;
-    }
-    setPendingRemotes(prev => [
-      ...prev,
-      {
-        serverId: selectedServer.id,
-        serverName: selectedServer.name,
-        remotePath: selectedRemotePath,
-      },
-    ]);
-    if (!name) {
-      const folderName = selectedRemotePath.split("/").pop() || "";
-      setName(folderName);
-    }
-    resetAddRemoteFlow();
+  const handleAddLocation = () => {
+    const used = new Set(locations.map((l) => l.serverId));
+    setLocations((prev) => [...prev, { serverId: pickDefaultMachine(servers, used), path: "" }]);
+    setActiveIndex(locations.length);
   };
 
-  const handleRemoveRemote = (index: number) => {
-    setPendingRemotes(prev => prev.filter((_, i) => i !== index));
+  const handleRemoveLocation = (index: number) => {
+    setLocations((prev) => prev.filter((_, i) => i !== index));
+    setActiveIndex(0);
   };
 
-  const hasRemotes = pendingRemotes.length > 0;
+  const serverName = (id: string) => {
+    const server = servers.find((s) => s.id === id);
+    return server ? machineLabel(server) : "machine";
+  };
+  const complete = locations.every((l) => l.serverId && l.path);
+  const canSubmit = !loading && name.trim().length > 0 && complete;
+  const multi = locations.length > 1;
+  const canAddLocation = !serversLoading && servers.some(
+    (s) => s.status === "online" && !locations.some((l) => l.serverId === s.id),
+  );
 
   const handleSubmit = async () => {
     if (loading) return;
@@ -137,35 +171,31 @@ export function CreateProjectDialog({
       setError("Project name is required");
       return;
     }
-
-    if (!hasRemotes) {
-      setError("Please add a remote server");
+    const missing = locations.find((l) => !l.serverId || !l.path);
+    if (missing) {
+      setError(missing.serverId ? `Choose a folder on ${serverName(missing.serverId)}` : "Choose a machine");
       return;
     }
 
     setLoading(true);
     setError("");
     try {
-      // Step 1: Create project in DB with its machine modes set upfront
-      const primary = pendingRemotes[0].serverId;
+      // Create the project with its machine modes set upfront, then attach
+      // every folder, and only then notify the parent (which auto-starts).
+      const primary = locations[0].serverId;
       const project = await api.createProject({
         name: name.trim(),
         agentMode: primary,
         executorMode: primary,
       });
-
-      // Step 2: Add all pending remotes to DB
-      for (const remote of pendingRemotes) {
+      for (const location of locations) {
         await api.addProjectRemote(project.id, {
-          remoteServerId: remote.serverId,
-          remotePath: remote.remotePath,
+          remoteServerId: location.serverId,
+          remotePath: location.path,
         });
       }
-
-      // Step 3: NOW notify parent — DB is fully configured
-      // This triggers setCurrentProject → re-render → auto-start
+      writeLastMachine(primary);
       onProjectCreated(project);
-
       resetForm();
       onOpenChange(false);
     } catch (e) {
@@ -175,13 +205,11 @@ export function CreateProjectDialog({
     }
   };
 
-  const canSubmit = !loading && name.trim().length > 0 && hasRemotes;
-
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="bg-card flex h-[600px] max-h-[calc(100vh-4rem)] w-[calc(100%-2rem)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:w-full sm:max-w-lg"
+        className="bg-card flex h-[640px] max-h-[calc(100vh-4rem)] w-[calc(100%-2rem)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:w-full sm:max-w-lg"
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && canSubmit) {
             e.preventDefault();
@@ -196,7 +224,7 @@ export function CreateProjectDialog({
           <div className="min-w-0">
             <DialogTitle className="text-[14.5px] font-semibold tracking-tight">Create New Project</DialogTitle>
             <DialogDescription className="mt-0.5 max-w-[44ch] text-[11.5px] leading-snug">
-              Point the project at a folder on one or more of your machines. Agents and executors run there.
+              Pick the folder your code lives in. Agents and executors run there.
             </DialogDescription>
           </div>
           <DialogClose className="ml-auto grid size-6 shrink-0 place-items-center rounded-md border border-transparent text-muted-foreground/70 transition-colors hover:border-border hover:bg-muted hover:text-foreground">
@@ -209,7 +237,7 @@ export function CreateProjectDialog({
           <div className="flex min-w-0 flex-col gap-4 px-4 py-3.5">
             {/* Project name */}
             <div className="flex flex-col gap-1.5">
-              <FieldLabel note={!name && !hasRemotes ? "Defaults to the folder name" : undefined}>
+              <FieldLabel note={!nameEdited ? "Defaults to the folder name" : undefined}>
                 Project name
               </FieldLabel>
               <div className="focus-within:border-ring focus-within:ring-ring/40 flex h-[34px] items-center overflow-hidden rounded-lg border bg-card px-3 transition-[color,box-shadow] focus-within:ring-[3px]">
@@ -217,152 +245,149 @@ export function CreateProjectDialog({
                   aria-label="Project name"
                   className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground/70"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setNameEdited(e.target.value.length > 0);
+                  }}
                   placeholder="my-project"
                 />
               </div>
             </div>
 
-            {/* Machines */}
+            {/* Project folder(s) */}
             <div className="flex min-w-0 flex-col gap-1.5">
-              <FieldLabel
-                note={
-                  hasRemotes
-                    ? `${pendingRemotes.length} added`
-                    : "At least one required"
-                }
-              >
-                Machines
+              <FieldLabel note={multi ? `${locations.length} machines` : undefined}>
+                {multi ? "Project folders" : "Project folder"}
               </FieldLabel>
 
-              {hasRemotes && (
-                <div className="grid gap-2">
-                  {pendingRemotes.map((remote, index) => (
+              {locations.map((location, index) => {
+                const active = index === activeIndex;
+                const usedElsewhere = new Set(
+                  locations.filter((_, i) => i !== index).map((l) => l.serverId),
+                );
+                return (
+                  <div key={index} className="flex min-w-0 flex-col gap-1.5">
                     <div
-                      key={`${remote.serverId}-${remote.remotePath}`}
-                      className="flex min-w-0 items-center gap-2.5 rounded-lg border bg-card px-2.5 py-2"
+                      className={cn(
+                        "flex h-[34px] min-w-0 items-stretch overflow-hidden rounded-lg border bg-card transition-[color,box-shadow]",
+                        active && multi && "border-ring ring-[3px] ring-ring/40",
+                      )}
                     >
-                      <span className="grid size-6 shrink-0 place-items-center rounded-md border bg-secondary text-muted-foreground">
-                        <Server className="size-3.5" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex min-w-0 items-center gap-2 text-[12.5px] font-medium">
-                          <span className="truncate">{remote.serverName}</span>
-                          {index === 0 && pendingRemotes.length > 1 && <Tag>Primary</Tag>}
-                        </span>
-                        <span className="mt-0.5 block truncate font-mono text-[10.5px] text-muted-foreground">
-                          {remote.remotePath}
-                        </span>
-                      </span>
+                      <Select
+                        value={location.serverId}
+                        onValueChange={(v) => handleMachineChange(index, v)}
+                        disabled={serversLoading}
+                      >
+                        <SelectTrigger
+                          aria-label="Machine"
+                          className="h-full! w-[150px] shrink-0 rounded-none border-0 border-r bg-secondary text-xs shadow-none focus-visible:ring-0"
+                        >
+                          {serversLoading ? (
+                            <span className="flex items-center gap-1.5 text-muted-foreground">
+                              <Loader2 className="size-3 animate-spin" />
+                              Loading…
+                            </span>
+                          ) : (
+                            <SelectValue placeholder="Machine" />
+                          )}
+                        </SelectTrigger>
+                        <SelectContent>
+                          {servers.map((server) => {
+                            const online = server.status === "online";
+                            return (
+                              <SelectItem
+                                key={server.id}
+                                value={server.id}
+                                disabled={!online || usedElsewhere.has(server.id)}
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span
+                                    className={cn(
+                                      "size-1.5 shrink-0 rounded-full",
+                                      online ? "bg-emerald-500" : "bg-muted-foreground/40",
+                                    )}
+                                  />
+                                  <span className="truncate">{machineLabel(server)}</span>
+                                  {server.builtin && server.hostname && (
+                                    <span className="font-mono text-[10px] text-muted-foreground">hub</span>
+                                  )}
+                                  {!online && (
+                                    <span className="font-mono text-[10px] text-muted-foreground">offline</span>
+                                  )}
+                                </span>
+                              </SelectItem>
+                            );
+                          })}
+                        </SelectContent>
+                      </Select>
                       <button
                         type="button"
-                        aria-label={`Remove ${remote.serverName}`}
-                        onClick={() => handleRemoveRemote(index)}
-                        className="grid size-6 shrink-0 place-items-center rounded-md border border-transparent text-muted-foreground/70 transition-colors hover:border-border hover:bg-muted hover:text-destructive"
+                        onClick={() => setActiveIndex(index)}
+                        className="flex min-w-0 flex-1 items-center px-3 text-left"
+                        aria-label={`Folder on ${serverName(location.serverId)}`}
                       >
-                        <Trash2 className="size-3.5" />
+                        <span
+                          className={cn(
+                            "truncate font-mono text-[11.5px]",
+                            location.path ? "text-foreground" : "text-muted-foreground/70",
+                          )}
+                        >
+                          {location.path || (location.serverId ? "Choose a folder below" : "Choose a machine first")}
+                        </span>
                       </button>
+                      {index === 0 && multi && (
+                        <span className="flex shrink-0 items-center pr-2">
+                          <Tag>Primary</Tag>
+                        </span>
+                      )}
+                      {index > 0 && (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${serverName(location.serverId)}`}
+                          onClick={() => handleRemoveLocation(index)}
+                          className="grid w-8 shrink-0 place-items-center text-muted-foreground/70 transition-colors hover:bg-muted hover:text-destructive"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      )}
                     </div>
-                  ))}
-                </div>
-              )}
 
-              {addRemoteStep === "closed" && (
-                <button
-                  type="button"
-                  onClick={handleOpenAddRemote}
-                  className="flex h-[34px] items-center justify-center gap-1.5 rounded-lg border border-dashed text-[12px] text-muted-foreground transition-colors hover:border-solid hover:bg-muted hover:text-foreground"
-                >
-                  <Plus className="size-3.5" />
-                  {hasRemotes ? "Add another machine" : "Add machine"}
-                </button>
-              )}
-
-              {addRemoteStep === "pick-server" && (
-                <div className="overflow-hidden rounded-lg border bg-card">
-                  <PanelHeader title="Choose a machine" onClose={resetAddRemoteFlow} />
-                  <div className="grid gap-1 p-1.5" role="list">
-                    {serversLoading ? (
-                      <p role="status" className="flex items-center gap-2 px-2 py-2 text-[11.5px] text-muted-foreground">
-                        <Loader2 className="size-3 animate-spin" />
-                        Loading machines…
-                      </p>
-                    ) : existingServers.length === 0 ? (
-                      <p className="px-2 py-2 text-[11.5px] text-muted-foreground">No machines yet.</p>
-                    ) : (
-                      existingServers.map((server) => {
-                        const online = server.status === "online";
-                        return (
-                          <button
-                            key={server.id}
-                            type="button"
-                            role="listitem"
-                            onClick={() => handleSelectExistingServer(server)}
-                            className="group flex min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted"
-                          >
-                            <span className="grid size-6 shrink-0 place-items-center rounded-md border bg-secondary text-muted-foreground">
-                              <Server className="size-3.5" />
-                            </span>
-                            <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{server.name}</span>
-                            <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-muted-foreground">
-                              <span
-                                className={cn(
-                                  "size-1.5 rounded-full",
-                                  online ? "bg-emerald-500" : "bg-muted-foreground/40",
-                                )}
-                              />
-                              {online ? "Connected" : "Offline"}
-                            </span>
-                            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50 group-hover:text-foreground" />
-                          </button>
-                        );
-                      })
+                    {active && location.serverId && (
+                      <RemoteDirectoryBrowser
+                        key={location.serverId}
+                        serverId={location.serverId}
+                        onSelect={(path) => handleFolderSelect(index, path)}
+                        selectedPath={location.path}
+                      />
                     )}
                   </div>
-                  <p className="flex items-start gap-1.5 border-t bg-secondary px-2.5 py-2 text-[11px] text-muted-foreground">
-                    <Info className="mt-px size-3 shrink-0 text-muted-foreground/70" />
-                    <span>
-                      Add new machines in Settings → Remote Servers, then connect them with a connect token.
-                    </span>
-                  </p>
-                </div>
-              )}
+                );
+              })}
 
-              {addRemoteStep === "pick-path" && selectedServer && (
-                <div className="overflow-hidden rounded-lg border bg-card">
-                  <PanelHeader
-                    title={
-                      <>
-                        Choose a folder on <span className="text-foreground">{selectedServer.name}</span>
-                      </>
-                    }
-                    onBack={() => setAddRemoteStep("pick-server")}
-                    onClose={resetAddRemoteFlow}
-                  />
-                  <div className="p-1.5">
-                    <RemoteDirectoryBrowser
-                      serverId={selectedServer.id}
-                      onSelect={handleRemotePathSelect}
-                      selectedPath={selectedRemotePath}
-                    />
-                  </div>
-                  <div className="flex min-w-0 items-center gap-2 border-t bg-secondary px-2.5 py-2">
-                    <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-muted-foreground">
-                      {selectedRemotePath || "Select a folder"}
-                    </span>
-                    <Button
-                      size="sm"
-                      className="h-7 gap-1 text-xs"
-                      onClick={handleConfirmAddRemote}
-                      disabled={!selectedRemotePath}
-                    >
-                      <Check className="size-3" />
-                      Add
-                    </Button>
-                  </div>
-                </div>
+              {!serversLoading && servers.length > 0 && !servers.some((s) => s.status === "online") && (
+                <Notice>No machine is connected. Connect one from Settings → Remote Servers.</Notice>
+              )}
+              {!serversLoading && servers.length === 0 && (
+                <Notice>No machines yet. Add one in Settings → Remote Servers, then connect it with a connect token.</Notice>
               )}
             </div>
+
+            {/* Shown whenever there are machines at all; disabled (with the
+                reason) rather than hidden once no other one can be added. */}
+            {!serversLoading && servers.some((s) => s.status === "online") && (
+              <button
+                type="button"
+                onClick={handleAddLocation}
+                disabled={!canAddLocation}
+                className="flex h-[34px] items-center justify-center gap-1.5 rounded-lg border border-dashed text-[12px] text-muted-foreground transition-colors enabled:hover:border-solid enabled:hover:bg-muted enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Plus className="size-3.5" />
+                Add a folder on another machine
+                {!canAddLocation && (
+                  <span className="font-mono text-[10.5px] text-muted-foreground/80">· no other connected machine</span>
+                )}
+              </button>
+            )}
 
             {error && (
               <div className="border-destructive/30 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[11.5px]">
@@ -377,9 +402,9 @@ export function CreateProjectDialog({
           <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[11px] text-muted-foreground">
             <Info className="size-3 shrink-0 text-muted-foreground/70" />
             <span className="truncate">
-              {pendingRemotes.length > 1
-                ? `${pendingRemotes[0].serverName} is primary`
-                : "More machines can be added later"}
+              {multi
+                ? "Agents use the primary by default"
+                : "Agents run in this folder"}
             </span>
           </span>
           <DialogClose asChild>
@@ -435,29 +460,11 @@ function Tag({ children }: { children: ReactNode }) {
   );
 }
 
-/** Title bar of the inline add-machine panels. */
-function PanelHeader({
-  title, onBack, onClose,
-}: {
-  title: ReactNode;
-  onBack?: () => void;
-  onClose: () => void;
-}) {
-  const iconButton =
-    "grid size-6 shrink-0 place-items-center rounded-md border border-transparent text-muted-foreground/70 transition-colors hover:border-border hover:bg-muted hover:text-foreground";
+function Notice({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-w-0 items-center gap-1.5 border-b bg-secondary px-1.5 py-1.5">
-      {onBack && (
-        <button type="button" aria-label="Back" onClick={onBack} className={iconButton}>
-          <ChevronLeft className="size-3.5" />
-        </button>
-      )}
-      <span className={cn("min-w-0 flex-1 truncate text-[11.5px] text-muted-foreground", !onBack && "pl-1")}>
-        {title}
-      </span>
-      <button type="button" aria-label="Cancel adding machine" onClick={onClose} className={iconButton}>
-        <X className="size-3.5" />
-      </button>
-    </div>
+    <p className="flex items-start gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11.5px] text-amber-700 dark:text-amber-300">
+      <TriangleAlert className="mt-px size-3.5 shrink-0" />
+      <span>{children}</span>
+    </p>
   );
 }
