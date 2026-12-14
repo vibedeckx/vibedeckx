@@ -196,32 +196,42 @@ export function RemoteDirectoryBrowser({
                 No directories found
               </div>
             ) : (
-              items.map((item) => (
-                <div
-                  key={item.path}
-                  className={`flex items-center gap-2 rounded-md py-0.5 pl-2 pr-0.5 cursor-pointer transition-colors ${
-                    selectedPath === item.path
-                      ? "bg-accent text-accent-foreground ring-1 ring-primary/40"
-                      : "hover:bg-muted"
-                  }`}
-                >
-                  <button
-                    className="flex items-center gap-2 flex-1 text-left"
-                    onClick={() => handleSelect(item)}
+              <div className="flex flex-col gap-0.5">
+                {items.map((item) => (
+                  <div
+                    key={item.path}
+                    className={`flex items-stretch rounded-md pr-0.5 transition-colors ${
+                      selectedPath === item.path
+                        // Inset ring: drawn inside the row so it never
+                        // overlaps the neighbouring row's hover background.
+                        ? "bg-accent text-accent-foreground ring-1 ring-inset ring-primary/40"
+                        : "hover:bg-muted"
+                    }`}
                   >
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate text-[12.5px]">{item.name}</span>
-                  </button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleNavigate(item.path)}
-                    title="Open folder"
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </Button>
-                </div>
-              ))
+                    {/* Fills the row's full height and width, so a click
+                        anywhere except the open arrow selects the folder. */}
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2 text-left"
+                      onClick={() => handleSelect(item)}
+                      onDoubleClick={() => handleNavigate(item.path)}
+                    >
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      <span className="truncate text-[12.5px]">{item.name}</span>
+                    </button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="self-center"
+                      aria-label={`Open ${item.name}`}
+                      onClick={() => handleNavigate(item.path)}
+                      title="Open folder"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </ScrollArea>
