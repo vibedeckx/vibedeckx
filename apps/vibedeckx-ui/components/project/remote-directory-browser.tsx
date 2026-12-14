@@ -225,7 +225,9 @@ export function RemoteDirectoryBrowser({
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="self-center"
+                      // The row already highlights on hover/selection; a
+                      // second rounded hover box on the arrow is just noise.
+                      className="self-center hover:bg-transparent dark:hover:bg-transparent"
                       aria-label={`Open ${item.name}`}
                       onClick={() => handleNavigate(item.path)}
                       title="Open folder"
