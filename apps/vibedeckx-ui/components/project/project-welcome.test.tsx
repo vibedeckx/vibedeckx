@@ -59,6 +59,21 @@ afterEach(() => {
 });
 
 describe("first project", () => {
+  it("names the connected machines and explains the next step once online", async () => {
+    list.mockResolvedValue([machine("laptop", "online"), machine("server", "online"), machine("old")]);
+    await render();
+    const items = Array.from(container.querySelectorAll("ol > li:first-child ul li"), (li) => li.textContent);
+    expect(items).toEqual(["laptop", "server"]);
+    expect(container.textContent).toContain("Pick a folder on your machine to start a project.");
+  });
+
+  it("hides the connected-state details while no machine is online", async () => {
+    list.mockResolvedValue([]);
+    await render();
+    expect(container.querySelector("ol > li:first-child ul")).toBeNull();
+    expect(container.textContent).not.toContain("Pick a folder");
+  });
+
   it("keeps the name form visible until both commands are ready, without a second token request", async () => {
     const laptop = machine("laptop", "unknown");
     list.mockResolvedValue([]);

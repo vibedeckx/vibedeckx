@@ -47,7 +47,8 @@ export function ProjectWelcome({ onCreateProject }: { onCreateProject: (serverId
     };
   }, [connecting, attempt]);
 
-  const online = servers?.some((s) => s.status === "online") ?? false;
+  const onlineServers = servers?.filter((s) => s.status === "online") ?? [];
+  const online = onlineServers.length > 0;
   const remotes = servers?.filter((s) => !s.builtin) ?? [];
 
   return (
@@ -79,6 +80,16 @@ export function ProjectWelcome({ onCreateProject }: { onCreateProject: (serverId
               <h2 className="text-sm leading-6 font-semibold" aria-live="polite">
                 {online ? "Machine connected" : "Connect a machine"}
               </h2>
+              {online && (
+                <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                  {onlineServers.map((server) => (
+                    <li key={server.id} className="flex min-w-0 items-center gap-2">
+                      <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
+                      <span className="wrap-anywhere">{server.name}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {!online && (servers.length === 0 ? (
                 <>
                   <p className="text-sm text-muted-foreground">Run one command on your computer or server.</p>
@@ -108,8 +119,11 @@ export function ProjectWelcome({ onCreateProject }: { onCreateProject: (serverId
           </li>
           <li className="flex items-start gap-3 p-5">
             <StepNumber step={2} connected={online} />
-            <div className="space-y-3">
+            <div className="min-w-0 flex-1 space-y-3">
               <h2 className={cn("text-sm leading-6 font-semibold", !online && "text-muted-foreground")}>Create your first project</h2>
+              {online && (
+                <p className="text-sm text-muted-foreground">Pick a folder on your machine to start a project.</p>
+              )}
               <Hint label={online ? null : "Connect a machine first"}>
                 <span className="inline-flex">
                   <Button variant={online ? "accent" : "outline"} disabled={!online} onClick={() => onCreateProject()}>
