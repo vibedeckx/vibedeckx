@@ -714,9 +714,9 @@ export function RemoteServersSettings() {
           {deleteTargetOnline ? (
             <div className="space-y-3">
               <StopCommand
-                command="vibedeckx connect uninstall"
+                command="vibedeckx connect disable"
                 label="If it's installed as a service:"
-                copied={copiedStopCommand === 'vibedeckx connect uninstall'}
+                copied={copiedStopCommand === 'vibedeckx connect disable'}
                 onCopy={copyStopCommand}
               />
               <StopCommand
@@ -747,7 +747,7 @@ export function RemoteServersSettings() {
           ) : (
             <p className="text-xs text-muted-foreground">
               If the worker is still installed on that machine, run{' '}
-              <code className="font-mono">vibedeckx connect uninstall</code> there.
+              <code className="font-mono">vibedeckx connect disable</code> there.
             </p>
           )}
           {deleteError && (

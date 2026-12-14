@@ -320,8 +320,10 @@ You can only delete a server that no project links and that is offline. Stop the
 
 | How it runs | Stop it with |
 |---|---|
-| Installed as a service | `vibedeckx connect uninstall` |
+| Installed as a service | `vibedeckx connect disable` |
 | In Docker | `docker rm -f vibedeckx-worker` |
 | In a terminal | Ctrl+C |
+
+`disable` keeps the worker installed but off, even after a reboot. To connect the machine to another server later, run `vibedeckx connect setup --force` with that server's token, then `vibedeckx connect enable`. If you won't use the machine again, run `vibedeckx connect uninstall` as well.
 
 The delete dialog waits for the worker to go offline. If you can't reach the machine, use **Revoke token** in the dialog. This disconnects the worker immediately, and you can then delete the server.

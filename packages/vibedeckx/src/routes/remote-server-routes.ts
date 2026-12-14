@@ -171,7 +171,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       // off with a token revoke, which drops the tunnel and lets this through.
       if (fastify.reverseConnectManager.isConnected(id)) {
         return reply.code(409).send({
-          error: `${server.name} is still connected. Stop the worker on that machine first (vibedeckx connect uninstall), or revoke its connect token to disconnect it.`,
+          error: `${server.name} is still connected. Stop the worker on that machine first (vibedeckx connect disable), or revoke its connect token to disconnect it.`,
           errorCode: "remote-server-online",
         });
       }
