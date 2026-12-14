@@ -192,7 +192,8 @@ describe("ConversationRevealController", () => {
     expect(overlay()).toBeNull();
     expect(scrolled.at(-1)).toBe(mark);
     expect(probe.stick!.state.escapedFromLock).toBe(true);
-    expect(container.querySelector("[data-entry-index='3']")?.hasAttribute("data-reveal-highlight")).toBe(true);
+    // Only the words are highlighted, never the whole message.
+    expect(container.querySelector("[data-entry-index='3']")?.hasAttribute("data-reveal-highlight")).toBe(false);
     expect(getRevealRequest()).toBeNull();
     expect(toast.error).not.toHaveBeenCalled();
   });

@@ -2008,7 +2008,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
                         data-message-idx={index}
                         data-entry-index={messageEntryIndices[index] ?? index}
                         {...(msg.type === "user" ? { "data-user-msg-idx": index } : {})}
-                        className="scroll-mt-2 rounded-md transition-colors duration-500 data-[reveal-highlight]:bg-amber-500/10"
+                        className="scroll-mt-2"
                       >
                         <RevealEntryScope entryIndex={messageEntryIndices[index] ?? index}>
                           {activeReveal?.fallback && activeReveal.entryIndex === (messageEntryIndices[index] ?? index) && (

@@ -124,8 +124,6 @@ export function RevealFallbackPanel({ message, query }: { message: AgentMessage;
 export const REVEAL_QUIET_MS = 300;
 /** Hard cap from the merge; content changes never extend it. */
 export const REVEAL_DEADLINE_MS = 3_000;
-/** How long a highlighted target stays highlighted. */
-export const REVEAL_HIGHLIGHT_MS = 2_000;
 /** Cards return to normal after this, or as soon as the user scrolls. */
 export const REVEAL_LINGER_MS = 30_000;
 /** A navigation that never lands on the session gives up. */
@@ -454,9 +452,8 @@ export function ConversationRevealController({
       });
       if (signal.aborted || runRef.current?.id !== id) return;
       scrollToHit();
-      const entry = contentRef.current?.querySelector<HTMLElement>(`[data-entry-index="${request.entryIndex}"]`);
-      entry?.setAttribute("data-reveal-highlight", "");
-      const highlightTimer = setTimeout(() => entry?.removeAttribute("data-reveal-highlight"), REVEAL_HIGHLIGHT_MS);
+      // Only the matched words are highlighted; the message itself gets no
+      // background (it sat flush against the icon column and read badly).
       completed = true;
       finish(id, "done");
       // Cards keep showing the hit until the user scrolls away or 30 s pass.
@@ -468,8 +465,6 @@ export function ConversationRevealController({
       scroller?.addEventListener("keydown", userScroll);
       lingerCleanupRef.current = () => {
         clearTimeout(lingerTimer);
-        clearTimeout(highlightTimer);
-        entry?.removeAttribute("data-reveal-highlight");
         highlights?.registry.delete(REVEAL_TEXT_HIGHLIGHT);
         scroller?.removeEventListener("wheel", userScroll);
         scroller?.removeEventListener("touchmove", userScroll);
