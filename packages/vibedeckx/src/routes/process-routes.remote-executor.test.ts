@@ -423,6 +423,65 @@ describe("remote executor start/stop over an unreliable tunnel", () => {
       await vi.waitFor(() => expect(remoteExecutorMap.has("remote-e1-op-proc")).toBe(true));
     });
 
+    it("keeps the start's branch on the registered process", async () => {
+      proxy.handler = async (_s, _m, _p, body) => ok({ processId: (body as ExecuteBody).processId });
+      await createRemoteExecutorStarts(app).start({ ...request("op-proc"), branch: "feat" });
+      expect(remoteExecutorMap.get("remote-e1-op-proc")).toMatchObject({ branch: "feat" });
+    });
+
+    it("drops a deleted project's queued start, so a reconnect does not send it", async () => {
+      connected = false;
+      proxy.handler = async () => ({ ok: false, status: 0, data: { error: "Remote server is not connected" }, errorCode: "network_error", notSent: true });
+      const starts = createRemoteExecutorStarts(app);
+      await starts.start(request("op-proc"));
+
+      starts.dropProject("project-1");
+      expect(starts.list("project-1")).toEqual([]);
+      connected = true;
+      proxy.handler = async (_s, _m, _p, body) => ok({ processId: (body as ExecuteBody).processId });
+      statusHandler!(serverId, "online");
+      starts.tick(Date.now() + DELIVERY_RETRY_INTERVAL_MS);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(executeCalls()).toHaveLength(1);
+      expect(remoteExecutorMap.size).toBe(0);
+    });
+
+    describe("an attempt still out when its project is deleted (tunnel closing)", () => {
+      it("is not re-sent when the failure comes back and the worker reconnects", async () => {
+        let release!: (result: ProxyResult) => void;
+        proxy.handler = () => new Promise((resolve) => { release = resolve; });
+        const starts = createRemoteExecutorStarts(app);
+        const out = starts.start(request("op-proc"));
+        await vi.waitFor(() => expect(executeCalls()).toHaveLength(1));
+
+        starts.dropProject("project-1");
+        release(lost);
+        expect(await out).toMatchObject({ kind: "rejected", result: { status: 404 } });
+        expect(starts.list("project-1")).toEqual([]);
+
+        proxy.handler = async (_s, _m, _p, body) => ok({ processId: (body as ExecuteBody).processId });
+        statusHandler!(serverId, "online");
+        starts.tick(Date.now() + DELIVERY_RETRY_INTERVAL_MS);
+        await new Promise((r) => setTimeout(r, 10));
+        expect(executeCalls()).toHaveLength(1);
+        expect(remoteExecutorMap.size).toBe(0);
+      });
+
+      it("does not register a process for the deleted project when the start succeeds", async () => {
+        let release!: (result: ProxyResult) => void;
+        proxy.handler = () => new Promise((resolve) => { release = resolve; });
+        const starts = createRemoteExecutorStarts(app);
+        const out = starts.start(request("op-proc"));
+        await vi.waitFor(() => expect(executeCalls()).toHaveLength(1));
+
+        starts.dropProject("project-1");
+        release(ok({ processId: "op-proc" }));
+        expect(await out).toMatchObject({ kind: "rejected" });
+        expect(remoteExecutorMap.size).toBe(0);
+        expect(monitor.watch).not.toHaveBeenCalled();
+      });
+    });
+
     it("gives up at the end of the delivery window; the next start is a fresh one", async () => {
       proxy.handler = async () => lost;
       const starts = createRemoteExecutorStarts(app);

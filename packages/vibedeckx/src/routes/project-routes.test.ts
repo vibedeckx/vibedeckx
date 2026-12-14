@@ -2,10 +2,11 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import Fastify, { type FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBus, type GlobalEvent } from "../event-bus.js";
 import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
+import type { RemoteExecutorInfo } from "../server-types.js";
 import projectRoutes from "./project-routes.js";
 
 // The hub never runs a project itself: a project lives on machines
@@ -130,5 +131,134 @@ describe("project routes refuse hub-local paths", () => {
       method: "GET", url: `/api/projects/cur/project-references?sessionId=${encodeURIComponent(foreign)}`,
     });
     expect(viaForeign.json().references.find((r: { id: string }) => r.id === "near")).toMatchObject({ access: "local" });
+  });
+});
+
+// Deleting drops only the hub's records, so it must refuse while anything of
+// the project runs, and leave nothing behind that would start it again.
+describe("project delete guard", () => {
+  let app: FastifyInstance;
+  let storage: Storage;
+  let dir: string;
+  let serverId: string;
+  let connected: boolean;
+  let remoteExecutorMap: Map<string, RemoteExecutorInfo>;
+  /** Answer of the worker's alive probe; may run side effects mid-probe. */
+  let onProbe: () => Promise<unknown>;
+  const starts = { dropProject: vi.fn() };
+  const scheduler = { unschedule: vi.fn(), isRunning: vi.fn(() => false) };
+
+  beforeEach(async () => {
+    dir = mkdtempSync(path.join(tmpdir(), "vdx-project-delete-"));
+    storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
+    connected = true;
+    remoteExecutorMap = new Map();
+    onProbe = async () => ({ sessions: [] });
+    starts.dropProject.mockReset();
+    scheduler.unschedule.mockReset();
+    scheduler.isRunning.mockReset().mockReturnValue(false);
+
+    await storage.projects.create({ id: "p1", name: "p1", path: null });
+    serverId = (await storage.remoteServers.create({ name: "box" })).id;
+    await storage.projectRemotes.add({ project_id: "p1", remote_server_id: serverId, remote_path: dir });
+
+    app = Fastify({ logger: false });
+    app.decorate("authEnabled", false);
+    app.decorate("storage", storage);
+    app.decorate("eventBus", new EventBus());
+    app.decorate("remoteExecutorMap", remoteExecutorMap);
+    app.decorate("remoteExecutorStarts", starts as never);
+    app.decorate("scheduler", scheduler as never);
+    app.decorate("reverseConnectManager", {
+      isConnected: () => connected,
+      sendHttpRequest: async () => ({ ok: true, status: 200, data: await onProbe() }),
+    } as never);
+    await app.register(projectRoutes);
+    await app.ready();
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await storage.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const del = () => app.inject({ method: "DELETE", url: "/api/projects/p1" });
+  const schedule = (id: string, name: string) => storage.scheduledTasks.create({
+    id, project_id: "p1", name, cron_expr: "0 3 * * *", timezone: "UTC",
+    run_type: "command", content: "true", cwd_mode: "branch", target: serverId,
+  });
+
+  it("refuses while a turn runs, naming it", async () => {
+    onProbe = async () => ({ sessions: [{ id: "s", branch: "dev", title: "Fix login", status: "running" }] });
+    const res = await del();
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ errorCode: "project-busy", sessions: [{ machine: "box", branch: "dev", title: "Fix login" }] });
+    expect(await storage.projects.getById("p1")).toBeTruthy();
+  });
+
+  it("sees an executor registered while the machines were being asked", async () => {
+    const registered = await storage.workspaceRegistry.registerReadyCheckout({
+      projectId: "p1", branch: "feat", targetId: serverId, worktreePath: `${dir}-feat`, expectedBranch: "feat",
+    });
+    await storage.executors.create({ id: "e1", project_id: "p1", workspace_id: registered.workspace.id, name: "dev server", command: "./dev.sh" });
+    onProbe = async () => {
+      remoteExecutorMap.set("remote-e1-1", { remoteServerId: serverId, remoteProcessId: "1", executorId: "e1", projectId: "p1" });
+      return { sessions: [] };
+    };
+    const res = await del();
+    expect(res.statusCode).toBe(409);
+    expect(res.json().executors).toEqual([{ machine: "box", kind: "executor", id: "e1", name: "dev server", branch: null }]);
+    expect(starts.dropProject).not.toHaveBeenCalled();
+  });
+
+  it("names each scheduled run, including one the scheduler is starting", async () => {
+    await schedule("s1", "nightly build");
+    await schedule("s2", "hourly sync");
+    remoteExecutorMap.set("remote-schedule-s1-1", { remoteServerId: serverId, remoteProcessId: "1", executorId: "schedule-s1", projectId: "p1" });
+    scheduler.isRunning.mockImplementation((id: string) => id === "s2");
+    const res = await del();
+    expect(res.statusCode).toBe(409);
+    expect(res.json().executors.map((e: { name: string }) => e.name)).toEqual(["nightly build", "hourly sync"]);
+  });
+
+  it("unschedules a schedule created while the machines were being asked", async () => {
+    await schedule("s1", "a");
+    onProbe = async () => {
+      await schedule("s2", "b");
+      return { sessions: [] };
+    };
+    expect((await del()).statusCode).toBe(200);
+    expect(scheduler.unschedule.mock.calls.map(([id]) => id).sort()).toEqual(["s1", "s2"]);
+  });
+
+  it("does not block on a scheduled run of an offline machine", async () => {
+    await schedule("s1", "nightly");
+    scheduler.isRunning.mockReturnValue(true);
+    connected = false;
+    expect((await del()).statusCode).toBe(200);
+  });
+
+  it("does not block on an executor record of an offline machine", async () => {
+    connected = false;
+    remoteExecutorMap.set("remote-e1-1", { remoteServerId: serverId, remoteProcessId: "1", executorId: "e1", projectId: "p1" });
+    expect((await del()).statusCode).toBe(200);
+  });
+
+  it("deletes when idle, dropping queued starts and every cron job", async () => {
+    await schedule("s1", "nightly");
+    const res = await del();
+    expect(res.statusCode).toBe(200);
+    expect(await storage.projects.getById("p1")).toBeFalsy();
+    expect(starts.dropProject).toHaveBeenCalledWith("p1");
+    expect(scheduler.unschedule).toHaveBeenCalledWith("s1");
+  });
+
+  it("summarizes what a delete removes", async () => {
+    await schedule("s1", "nightly");
+    await storage.tasks.create({ id: "t1", project_id: "p1", title: "t" });
+    const res = await app.inject({ method: "GET", url: "/api/projects/p1/delete-summary" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ sessions: 0, tasks: 1, schedules: 1 });
   });
 });

@@ -9,6 +9,7 @@ import { projectInitials } from "@/lib/project-initials";
 import { cn } from "@/lib/utils";
 import { ProjectActivityView } from "./project-activity-view";
 import { ProjectSettingsForm } from "./project-settings-form";
+import { DeleteProjectSection } from "./delete-project-section";
 
 /** Shared horizontal rhythm: hero, tab bar and content all align to one gutter. */
 const GUTTER = "mx-auto w-full max-w-[1200px] px-5 sm:px-7";
@@ -28,6 +29,8 @@ interface ProjectInfoViewProps {
     name?: string;
     remotePath?: string | null;
   }) => Promise<void> | Promise<unknown>;
+  /** Settings' danger zone; omitted, the section is not shown. */
+  onDeleteProject?: (id: string) => Promise<void>;
 }
 
 const TAB_TRIGGER = cn(
@@ -50,6 +53,7 @@ export function ProjectInfoView({
   onViewAllTasks,
   onOpenTaskInTasks,
   onProjectUpdated,
+  onDeleteProject,
 }: ProjectInfoViewProps) {
   const createThread = useCreateProjectChatThread(project.id);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -126,6 +130,7 @@ export function ProjectInfoView({
 
         <TabsContent value="settings" className={cn("mt-0 py-5 pb-15", GUTTER)}>
           <ProjectSettingsForm project={project} onSave={onProjectUpdated} />
+          {onDeleteProject && <DeleteProjectSection project={project} onDelete={onDeleteProject} />}
         </TabsContent>
       </div>
 

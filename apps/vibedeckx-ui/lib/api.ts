@@ -539,6 +539,38 @@ export class ProjectRemoteUnlinkError extends Error {
   }
 }
 
+/** 409 from DELETE /api/projects/:id — something in the project is still running. */
+export interface ProjectBusyBody {
+  errorCode: "project-busy";
+  error: string;
+  sessions: Array<{ machine: string; branch: string | null; title: string | null }>;
+  executors: Array<{
+    machine: string;
+    kind: "executor" | "schedule";
+    /** Executor id, or schedule id for a scheduled run. */
+    id: string;
+    name: string | null;
+    branch: string | null;
+  }>;
+}
+
+/** What deleting a project removes from the hub. */
+export interface ProjectDeleteSummary {
+  sessions: number;
+  tasks: number;
+  schedules: number;
+}
+
+export class ProjectDeleteBusyError extends Error {
+  readonly body: ProjectBusyBody;
+
+  constructor(body: ProjectBusyBody) {
+    super(body.error);
+    this.name = "ProjectDeleteBusyError";
+    this.body = body;
+  }
+}
+
 export interface RemoteBrowseItem {
   name: string;
   path: string;
@@ -2615,10 +2647,25 @@ export const api = {
     return data.project;
   },
 
+  async getProjectDeleteSummary(id: string): Promise<ProjectDeleteSummary> {
+    const res = await authFetch(`${getApiBase()}/api/projects/${id}/delete-summary`);
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error(body?.error ?? `Failed to load project summary (${res.status})`);
+    }
+    return res.json();
+  },
+
   async deleteProject(id: string): Promise<void> {
-    await authFetch(`${getApiBase()}/api/projects/${id}`, {
+    const res = await authFetch(`${getApiBase()}/api/projects/${id}`, {
       method: "DELETE",
     });
+    if (res.ok) return;
+    const body = await res.json().catch(() => null);
+    if (res.status === 409 && body?.errorCode === "project-busy") {
+      throw new ProjectDeleteBusyError(body as ProjectBusyBody);
+    }
+    throw new Error(body?.error ?? `Failed to delete project (${res.status})`);
   },
 
   async getProjectFiles(id: string): Promise<DirectoryEntry[]> {

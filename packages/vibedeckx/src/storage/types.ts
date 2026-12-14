@@ -1732,6 +1732,8 @@ export interface Storage {
     getAllWithLinkState: () => Promise<Array<RemoteSessionMapping & { linked: boolean }>>;
     /** Persisted remote mappings for exactly one project, capped in SQL. */
     listByProject: (projectId: string, limit: number, consumer?: WorkspaceBindingReadConsumer) => Promise<RemoteSessionMapping[]>;
+    /** Mappings whose own project_id is this project — the rows a project delete removes. */
+    countByProject: (projectId: string) => Promise<number>;
     getByLocal: (localSessionId: string) => Promise<RemoteSessionMapping | undefined>;
     /** Mapping only while its exact project-to-remote association still exists. */
     getAuthorizedByLocal: (localSessionId: string, projectId: string, consumer?: WorkspaceBindingReadConsumer) => Promise<RemoteSessionMapping | undefined>;

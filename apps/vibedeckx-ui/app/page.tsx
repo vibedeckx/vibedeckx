@@ -187,6 +187,25 @@ export default function Home() {
   } = useProjects(urlProject);
   const { beginJump, cancelPendingJump, findProject } = useProjectJump(projects, syncProjects);
 
+  // Leave a project that is gone (deleted here, or "Project not found") for
+  // another one's info page, or the empty state when none is left.
+  const leaveToProject = (fallback: (typeof projects)[number] | undefined) => {
+    cancelPendingJump();
+    if (fallback) {
+      selectProject(fallback);
+    } else {
+      dismissProjectRemoved();
+    }
+    window.history.replaceState(
+      null,
+      "",
+      fallback ? buildUrl({ projectId: fallback.id, tab: "project-info" }) : "/",
+    );
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    setActiveView("project-info");
+    setSelectedProjectChatThreadId(null);
+  };
+
   // A cross-project jump (quick switcher, notification click) stages the
   // workspace — branch + optional session — it is navigating to here, tagged
   // with the project it belongs to. The render-phase switch below applies it
@@ -1313,23 +1332,7 @@ Please proceed step by step and let me know if there are any issues or conflicts
                     Retry
                   </Button>
                 ) : routeProjectNotFound ? (
-                  <Button variant="outline" size="lg" onClick={() => {
-                    const fallback = projects[0];
-                    cancelPendingJump();
-                    if (fallback) {
-                      selectProject(fallback);
-                    } else {
-                      dismissProjectRemoved();
-                    }
-                    window.history.replaceState(
-                      null,
-                      "",
-                      fallback ? buildUrl({ projectId: fallback.id, tab: "project-info" }) : "/",
-                    );
-                    window.dispatchEvent(new PopStateEvent("popstate"));
-                    setActiveView("project-info");
-                    setSelectedProjectChatThreadId(null);
-                  }}>
+                  <Button variant="outline" size="lg" onClick={() => leaveToProject(projects[0])}>
                     Back to projects
                   </Button>
                 ) : (
@@ -1493,6 +1496,10 @@ Please proceed step by step and let me know if there are any issues or conflicts
                 onViewAllTasks={() => setActiveView("tasks")}
                 onOpenTaskInTasks={openTaskInTasks}
                 onProjectUpdated={updateProject}
+                onDeleteProject={async (id) => {
+                  await deleteProject(id);
+                  leaveToProject(projects.find((p) => p.id !== id));
+                }}
               />
             </div>
           )}

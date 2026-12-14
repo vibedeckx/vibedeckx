@@ -9,12 +9,17 @@ import { requireAuth } from "../server.js";
 import { resolveUserId } from "../utils/resolve-user-id.js";
 import { withResolvedMachineModes } from "../utils/project-machine.js";
 import { listProjectReferences } from "../project-references.js";
+import { collectExecutorBlockers, findRunningSessions, projectBusyBody } from "../project-delete-guard.js";
+import { proxyToRemoteAuto } from "../utils/remote-proxy.js";
 import "../server-types.js";
 
 // A `Project` carries no secrets to strip: the per-project `remote_api_key` it
 // used to expose (as a `has_remote_api_key` boolean) belonged to the removed
 // direct-URL transport and is no longer read or written. Re-introduce a
 // sanitizer here if a future field ever needs withholding from the wire.
+
+/** How long a delete waits on each machine to say whether a turn is running. */
+const DELETE_PROBE_TIMEOUT_MS = 5_000;
 
 const routes: FastifyPluginAsync = async (fastify) => {
   // 获取所有项目
@@ -228,6 +233,29 @@ const routes: FastifyPluginAsync = async (fastify) => {
     return reply.code(200).send({ project: await withResolvedMachineModes(fastify.storage, updated) });
   });
 
+  // What a delete would remove, for the confirmation dialog.
+  fastify.get<{ Params: { id: string } }>("/api/projects/:id/delete-summary", async (req, reply) => {
+    const authResult = requireAuth(req, reply);
+    if (authResult === null) return;
+    const userId = resolveUserId(authResult);
+    const project = await fastify.storage.projects.getById(req.params.id, userId);
+    if (!project) {
+      return reply.code(404).send({ error: "Project not found" });
+    }
+    // Sessions run on machines; the hub holds one mapping row per session it
+    // knows (hubs no longer run sessions themselves).
+    const [sessions, tasks, schedules] = await Promise.all([
+      fastify.storage.remoteSessionMappings.countByProject(project.id),
+      fastify.storage.tasks.getByProjectId(project.id, { includeArchived: true }),
+      fastify.storage.scheduledTasks.getByProjectId(project.id),
+    ]);
+    return reply.code(200).send({
+      sessions,
+      tasks: tasks.length,
+      schedules: schedules.length,
+    });
+  });
+
   // 删除项目
   fastify.delete<{ Params: { id: string } }>("/api/projects/:id", async (req, reply) => {
     const authResult = requireAuth(req, reply);
@@ -238,7 +266,57 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(404).send({ error: "Project not found" });
     }
 
+    // Refuse while anything runs: deleting drops only the hub's records, so a
+    // running turn or executor would carry on with nothing here pointing at it.
+    const remotes = await fastify.storage.projectRemotes.getByProject(project.id);
+    const rcm = fastify.hasDecorator("reverseConnectManager") ? fastify.reverseConnectManager : undefined;
+    const starts = fastify.hasDecorator("remoteExecutorStarts") ? fastify.remoteExecutorStarts : undefined;
+    const scheduler = fastify.hasDecorator("scheduler") ? fastify.scheduler : undefined;
+    const isOnline = (id: string) => rcm ? rcm.isConnected(id) : true;
+
+    const sessions = await findRunningSessions(remotes, async (remote) => {
+      const result = await proxyToRemoteAuto(
+        remote.remote_server_id,
+        "GET",
+        `/api/path/agent-sessions/alive?path=${encodeURIComponent(remote.remote_path)}`,
+        undefined,
+        { reverseConnectManager: rcm, timeoutMs: DELETE_PROBE_TIMEOUT_MS },
+      );
+      if (!result.ok) return null;
+      const alive = (result.data as { sessions?: unknown } | undefined)?.sessions;
+      return Array.isArray(alive) ? alive : null;
+    });
+    // Read after the probe, so a schedule created meanwhile is unscheduled too.
+    const schedules = await fastify.storage.scheduledTasks.getByProjectId(project.id);
+
+    const executorBlockers = collectExecutorBlockers(project.id, {
+      remoteExecutorMap: fastify.hasDecorator("remoteExecutorMap") ? fastify.remoteExecutorMap : new Map(),
+      isOnline,
+      runningSchedules: scheduler
+        ? schedules.filter((t) => scheduler.isRunning(t.id)).map((t) => ({ id: t.id, target: t.target }))
+        : [],
+    });
+    if (sessions.length > 0 || executorBlockers.length > 0) {
+      const machineName = new Map(remotes.map((r) => [r.remote_server_id, r.server_name]));
+      const scheduleName = new Map(schedules.map((t) => [t.id, t.name]));
+      const executors = await Promise.all(executorBlockers.map(async (b) => ({
+        machine: machineName.get(b.remoteServerId) ?? b.remoteServerId,
+        kind: b.kind,
+        id: b.id,
+        name: b.kind === "schedule"
+          ? scheduleName.get(b.id) ?? null
+          : (await fastify.storage.executors.getById(b.id))?.name ?? null,
+        branch: b.branch,
+      })));
+      return reply.code(409).send(projectBusyBody(sessions, executors));
+    }
+
     await fastify.storage.projects.delete(req.params.id, userId);
+    // The rows went with the FK cascade; the in-memory cron jobs and queued
+    // executor starts did not. Dropping the starts also voids an attempt still
+    // out, so a reconnect cannot run it for a project that is gone.
+    for (const schedule of schedules) scheduler?.unschedule(schedule.id);
+    starts?.dropProject(project.id);
     fastify.eventBus.emit({ type: "project:changed", projectId: req.params.id, change: "deleted", ownerId: userId });
     return reply.code(200).send({ success: true });
   });

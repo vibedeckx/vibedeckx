@@ -1603,6 +1603,14 @@ export const createAgentSessionRepos = (
       return rows.map((row) => ({ ...mapRemoteSessionMapping(row), linked: row.linked_server_id != null }));
     },
 
+    countByProject: async (projectId) => {
+      const row = await kdb.selectFrom("remote_session_mappings")
+        .select(kdb.fn.countAll<number>().as("count"))
+        .where("project_id", "=", projectId)
+        .executeTakeFirstOrThrow();
+      return Number(row.count);
+    },
+
     listByProject: async (projectId, limit, consumer) => {
       const rows = await projectedRemoteMappingBase(kdb)
         .where(sql<boolean>`case when mapping.workspace_checkout_id is null then mapping.project_id else workspace.project_id end = ${projectId}`)

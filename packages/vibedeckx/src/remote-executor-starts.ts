@@ -133,6 +133,8 @@ interface PendingStart extends RemoteStartRequest {
   /** A retrying event went out, so the outcome is announced too. */
   announced: boolean;
   mayHaveRun: boolean;
+  /** Its project was deleted while this attempt was out: the answer is discarded. */
+  cancelled: boolean;
 }
 
 const isTransportFailure = (result: ProxyResult): boolean =>
@@ -189,6 +191,7 @@ export function createRemoteExecutorStarts(fastify: FastifyInstance) {
       remoteProcessId,
       executorId: start.executorId,
       projectId: start.projectId,
+      branch: start.branch ?? null,
     };
     fastify.remoteExecutorMap.set(localProcessId, remoteInfo);
     // Detect completion independently of any frontend log-proxy connection,
@@ -265,6 +268,7 @@ export function createRemoteExecutorStarts(fastify: FastifyInstance) {
         { ...entry.body, processId: entry.processId, effectFingerprint: entry.effectFingerprint },
         { reverseConnectManager: fastify.reverseConnectManager },
       );
+      if (entry.cancelled) return discardCancelled(key, entry);
       if (result.ok) {
         pending.delete(key);
         const remoteProcessId = (result.data as { processId: string }).processId;
@@ -276,7 +280,9 @@ export function createRemoteExecutorStarts(fastify: FastifyInstance) {
         entry.error = (result.data as { error?: string } | null)?.error ?? "Remote server unreachable";
         // The request may have reached the worker. Without dedupe a retry could
         // run it twice, so such workers get no retry: the start is forgotten.
-        if (!(await supportsIdempotentExecute(entry.remoteServerId))) {
+        const idempotent = await supportsIdempotentExecute(entry.remoteServerId);
+        if (entry.cancelled) return discardCancelled(key, entry);
+        if (!idempotent) {
           pending.delete(key);
           return { kind: "unknown", error: entry.error, reason: entry.reason, retrying: false };
         }
@@ -298,6 +304,18 @@ export function createRemoteExecutorStarts(fastify: FastifyInstance) {
     } finally {
       entry.inFlight = false;
     }
+  };
+
+  /**
+   * The answer to an attempt whose project was deleted meanwhile: neither
+   * queued for another try nor registered against a project that is gone.
+   */
+  const discardCancelled = (key: string, entry: PendingStart): RemoteStartOutcome => {
+    if (pending.get(key) === entry) pending.delete(key);
+    return {
+      kind: "rejected",
+      result: { ok: false, status: 404, data: { error: "Project was deleted" } },
+    };
   };
 
   const start = async (request: RemoteStartRequest): Promise<RemoteStartOutcome> => {
@@ -330,6 +348,7 @@ export function createRemoteExecutorStarts(fastify: FastifyInstance) {
         error: null,
         announced: false,
         mayHaveRun: false,
+        cancelled: false,
       };
       pending.set(key, entry);
     }
@@ -412,6 +431,22 @@ export function createRemoteExecutorStarts(fastify: FastifyInstance) {
     return false;
   };
 
+  /**
+   * The project's delete committed: drop what is left of its starts for good.
+   * An attempt still out is marked, so its answer — success or failure — is
+   * discarded instead of registering a process or queueing a retry.
+   */
+  const dropProject = (projectId: string): void => {
+    for (const [key, entry] of pending) {
+      if (entry.projectId !== projectId) continue;
+      if (entry.inFlight) entry.cancelled = true;
+      else pending.delete(key);
+    }
+    for (const [key, delivery] of gaveUp) {
+      if (delivery.projectId === projectId) gaveUp.delete(key);
+    }
+  };
+
   fastify.reverseConnectManager.setStatusChangeHandler((_remoteServerId, status) => {
     if (status !== "online") return;
     // Like RemoteExecutorMonitor: ask the manager which targets are routable
@@ -422,7 +457,7 @@ export function createRemoteExecutorStarts(fastify: FastifyInstance) {
     }
   });
 
-  return { start, tick, list, isRetrying };
+  return { start, tick, list, isRetrying, dropProject };
 }
 
 export type RemoteExecutorStarts = ReturnType<typeof createRemoteExecutorStarts>;
