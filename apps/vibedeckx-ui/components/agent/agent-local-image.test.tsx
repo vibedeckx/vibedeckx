@@ -75,6 +75,24 @@ describe("AgentMarkdown agent-machine images", () => {
     expect(container!.querySelector('[aria-label="Download image"]')).not.toBeNull();
   });
 
+  it("reads a Codex sandbox: image from the agent's machine instead of blocking it", async () => {
+    getFileBlob.mockResolvedValue({ blob: new Blob(["png"], { type: "image/png" }), serverId: null });
+
+    await render("样本：\n\n![底图样本](sandbox:/tmp/zk-canvas-evidence-QDPyy9hu/REGION-053-DCS.png)\n");
+    await act(async () => {});
+
+    expect(container!.textContent).not.toContain("Image blocked");
+    expect(getFileBlob).toHaveBeenCalledWith(
+      "p1",
+      "/tmp/zk-canvas-evidence-QDPyy9hu/REGION-053-DCS.png",
+      null,
+      "remote-srv-p1-s1",
+    );
+    const imgs = [...container!.querySelectorAll("img")];
+    expect(imgs.map((i) => i.getAttribute("src"))).toEqual(["blob:agent-image"]);
+    expect(imgs[0].getAttribute("alt")).toBe("底图样本");
+  });
+
   it("shows the path and the reason when the file cannot be read", async () => {
     getFileBlob.mockRejectedValue(new Error("File not found"));
 

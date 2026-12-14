@@ -4,6 +4,7 @@ import { memo } from "react";
 import type React from "react";
 import { Streamdown, defaultRehypePlugins } from "streamdown";
 import { rehypeFileRefs } from "@/lib/file-ref/rehype-file-refs";
+import { rehypeSandboxUrls } from "@/lib/file-ref/rehype-sandbox-urls";
 import { FileRefLink } from "./file-ref-link";
 import { MarkdownImage, MarkdownStreamingContext } from "./agent-local-image";
 
@@ -21,9 +22,16 @@ import { MarkdownImage, MarkdownStreamingContext } from "./agent-local-image";
 // varies with the index and no remount `key` is needed. The previous
 // key=index.version remount collapsed every message to placeholder height for
 // a frame when the index arrived late — the field-captured content jump.
-const { harden, ...beforeHarden } = defaultRehypePlugins as Record<string, unknown>;
+//
+// rehypeSandboxUrls must run BEFORE `sanitize`, which drops any img src that
+// is not http(s) — a Codex `sandbox:/tmp/x.png` would otherwise be gone
+// before MarkdownImage could read it from the agent's machine.
+const { raw, sanitize, harden, ...rest } = defaultRehypePlugins as Record<string, unknown>;
 const REHYPE_PLUGINS = [
-  ...Object.values(beforeHarden),
+  ...(raw ? [raw] : []),
+  rehypeSandboxUrls,
+  ...(sanitize ? [sanitize] : []),
+  ...Object.values(rest),
   rehypeFileRefs,
   ...(harden ? [harden] : []),
 ] as unknown as React.ComponentProps<typeof Streamdown>["rehypePlugins"];
