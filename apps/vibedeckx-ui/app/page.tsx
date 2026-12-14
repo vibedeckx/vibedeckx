@@ -1615,6 +1615,11 @@ Please proceed step by step and let me know if there are any issues or conflicts
             addProject(project);
             setActiveView("project-info");
           }}
+          onOpenRemoteServers={() => {
+            cancelPendingJump();
+            setSelectedProjectChatThreadId(null);
+            setActiveView("remote-servers");
+          }}
         />
         {currentProject && (
           <DeleteWorktreeDialog

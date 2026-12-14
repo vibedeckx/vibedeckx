@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { FolderPlus, Info, Loader2, Plus, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, FolderPlus, Info, Loader2, Plus, TriangleAlert, X } from "lucide-react";
 import { api, type RemoteServer, type Project } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { isMacPlatform } from "@/lib/tab-shortcuts";
@@ -22,6 +22,8 @@ interface CreateProjectDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onProjectCreated: (project: Project) => void;
+  /** Navigate to the Remote Servers page; shown as a button when no machine can be used. */
+  onOpenRemoteServers?: () => void;
 }
 
 /** One place the project lives: a folder on a machine. */
@@ -72,6 +74,7 @@ export function CreateProjectDialog({
   open,
   onOpenChange,
   onProjectCreated,
+  onOpenRemoteServers,
 }: CreateProjectDialogProps) {
   const [name, setName] = useState("");
   // Once the user types a name, picking another folder no longer overwrites it.
@@ -164,6 +167,22 @@ export function CreateProjectDialog({
   const canAddLocation = !serversLoading && servers.some(
     (s) => s.status === "online" && !locations.some((l) => l.serverId === s.id),
   );
+
+  const remoteServersAction = (label: string) =>
+    onOpenRemoteServers && (
+      <Button
+        size="sm"
+        variant="outline"
+        className="h-7 shrink-0 gap-1 border-amber-500/40 bg-card px-2.5 text-xs"
+        onClick={() => {
+          handleOpenChange(false);
+          onOpenRemoteServers();
+        }}
+      >
+        {label}
+        <ArrowRight className="size-3" />
+      </Button>
+    );
 
   const handleSubmit = async () => {
     if (loading) return;
@@ -365,10 +384,10 @@ export function CreateProjectDialog({
               })}
 
               {!serversLoading && servers.length > 0 && !servers.some((s) => s.status === "online") && (
-                <Notice>No machine is connected. Connect one from Settings → Remote Servers.</Notice>
+                <Notice action={remoteServersAction("Connect")}>No machine is connected.</Notice>
               )}
               {!serversLoading && servers.length === 0 && (
-                <Notice>No machines yet. Add one in Settings → Remote Servers, then connect it with a connect token.</Notice>
+                <Notice action={remoteServersAction("Add machine")}>No machines yet.</Notice>
               )}
             </div>
 
@@ -460,11 +479,12 @@ function Tag({ children }: { children: ReactNode }) {
   );
 }
 
-function Notice({ children }: { children: ReactNode }) {
+function Notice({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
-    <p className="flex items-start gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11.5px] text-amber-700 dark:text-amber-300">
-      <TriangleAlert className="mt-px size-3.5 shrink-0" />
-      <span>{children}</span>
-    </p>
+    <div className="flex h-[38px] items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 pr-1 pl-2.5 text-[11.5px] text-amber-700 dark:text-amber-300">
+      <TriangleAlert className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {action}
+    </div>
   );
 }
