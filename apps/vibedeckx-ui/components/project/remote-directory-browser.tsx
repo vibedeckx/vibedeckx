@@ -3,7 +3,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Folder, FolderPlus, ChevronRight, ChevronUp, Loader2 } from "lucide-react";
+import { Folder, FolderPlus, ChevronRight, CornerLeftUp, Loader2 } from "lucide-react";
+import { Hint } from "@/components/ui/hint";
 import { api, type RemoteBrowseItem } from "@/lib/api";
 
 interface RemoteDirectoryBrowserProps {
@@ -123,24 +124,29 @@ export function RemoteDirectoryBrowser({
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
       <div className="flex items-center gap-1 border-b bg-secondary px-1 py-1">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={handleGoUp}
-          disabled={currentPath === "/" || loading}
-        >
-          <ChevronUp className="h-4 w-4" />
-        </Button>
+        <Hint label="Parent folder" side="right">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="Parent folder"
+            onClick={handleGoUp}
+            disabled={currentPath === "/" || loading}
+          >
+            <CornerLeftUp className="h-4 w-4" />
+          </Button>
+        </Hint>
         <span className="flex-1 truncate font-mono text-[11px] text-muted-foreground">{currentPath}</span>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={startCreate}
-          disabled={loading || creating}
-          title="New folder"
-        >
-          <FolderPlus className="h-4 w-4" />
-        </Button>
+        <Hint label="New folder">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="New folder"
+            onClick={startCreate}
+            disabled={loading || creating}
+          >
+            <FolderPlus className="h-4 w-4" />
+          </Button>
+        </Hint>
       </div>
 
       {loading ? (
