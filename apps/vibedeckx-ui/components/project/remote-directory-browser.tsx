@@ -121,8 +121,8 @@ export function RemoteDirectoryBrowser({
   }
 
   return (
-    <div className="border rounded-md">
-      <div className="flex items-center gap-2 p-2 border-b bg-muted/50">
+    <div className="overflow-hidden rounded-lg border bg-card">
+      <div className="flex items-center gap-1 border-b bg-secondary px-1 py-1">
         <Button
           variant="ghost"
           size="sm"
@@ -131,7 +131,7 @@ export function RemoteDirectoryBrowser({
         >
           <ChevronUp className="h-4 w-4" />
         </Button>
-        <span className="text-sm font-mono truncate flex-1">{currentPath}</span>
+        <span className="flex-1 truncate font-mono text-[11px] text-muted-foreground">{currentPath}</span>
         <Button
           variant="ghost"
           size="sm"
@@ -193,16 +193,18 @@ export function RemoteDirectoryBrowser({
               items.map((item) => (
                 <div
                   key={item.path}
-                  className={`flex items-center gap-2 p-2 rounded-md cursor-pointer hover:bg-muted ${
-                    selectedPath === item.path ? "bg-muted" : ""
+                  className={`flex items-center gap-2 rounded-md py-0.5 pl-2 pr-0.5 cursor-pointer transition-colors ${
+                    selectedPath === item.path
+                      ? "bg-accent text-accent-foreground ring-1 ring-primary/40"
+                      : "hover:bg-muted"
                   }`}
                 >
                   <button
                     className="flex items-center gap-2 flex-1 text-left"
                     onClick={() => handleSelect(item)}
                   >
-                    <Folder className="h-4 w-4 text-muted-foreground" />
-                    <span className="text-sm truncate">{item.name}</span>
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate text-[12.5px]">{item.name}</span>
                   </button>
                   <Button
                     variant="ghost"
