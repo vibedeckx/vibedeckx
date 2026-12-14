@@ -152,4 +152,28 @@ describe("connect token dialog with slow responses", () => {
     expect(commandInput()?.value).toBe("connect --token token-a");
     expect(installInput()?.value).toBe("connect install --token token-a");
   });
+
+  it("keeps rotation and revocation in Settings and refreshes after each change", async () => {
+    getRemoteServers.mockResolvedValue([makeServer("a", "alpha")]);
+    getRemoteServerConnectToken.mockResolvedValue({ token: "a", connectCommand: "run a", installCommand: "install a" });
+    vi.mocked(api.rotateRemoteServerConnectToken).mockResolvedValue({
+      token: "b", connectCommand: "run b", installCommand: "install b",
+    });
+    vi.mocked(api.revokeRemoteServerConnectToken).mockResolvedValue({ success: true });
+    const action = (text: string) => Array.from(document.querySelectorAll("button")).find((b) => b.textContent === text);
+
+    await act(async () => { root.render(<RemoteServersSettings />); });
+    await click(tokenButtons()[0]);
+    await click(action("Rotate Token"));
+    expect(api.rotateRemoteServerConnectToken).not.toHaveBeenCalled();
+    await click(action("Confirm rotate"));
+    expect(api.rotateRemoteServerConnectToken).toHaveBeenCalledExactlyOnceWith("a");
+    expect(commandInput()?.value).toBe("run b");
+    expect(installInput()?.value).toBe("install b");
+    expect(getRemoteServers).toHaveBeenCalledTimes(2);
+    await click(action("Revoke Token"));
+    expect(api.revokeRemoteServerConnectToken).toHaveBeenCalledExactlyOnceWith("a");
+    expect(commandInput()).toBeNull();
+    expect(getRemoteServers).toHaveBeenCalledTimes(3);
+  });
 });

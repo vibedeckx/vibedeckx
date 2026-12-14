@@ -18,10 +18,11 @@ import { useProjectChatContextNavigation } from '@/hooks/use-project-chat-contex
 import { SchedulesView } from '@/components/schedule';
 import { useBranchActivity } from '@/hooks/use-branch-activity';
 import { Button } from '@/components/ui/button';
-import { AlertTriangle, PanelLeftClose, PanelLeftOpen, Plus, Search } from 'lucide-react';
+import { AlertTriangle, PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
 import { useAppConfig } from '@/hooks/use-app-config';
 import { DiscordButton } from '@/components/layout/discord-button';
 import { DocsButton } from '@/components/layout/docs-button';
+import { ProjectWelcome } from '@/components/project/project-welcome';
 import { CreateProjectDialog } from '@/components/project/create-project-dialog';
 import { SettingsView } from '@/components/settings/settings-view';
 import { RemoteServersSettings } from '@/components/settings/remote-servers-settings';
@@ -142,7 +143,8 @@ export default function Home() {
     }
   }, []);
 
-  const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [createDialog, setCreateDialog] = useState<{ serverId?: string } | null>(null);
+  const openCreateDialog = useCallback((serverId?: string) => setCreateDialog({ serverId }), []);
   const [createWorktreeDialogOpen, setCreateWorktreeDialogOpen] = useState(false);
   const [deleteWorktreeDialogOpen, setDeleteWorktreeDialogOpen] = useState(false);
   const [worktreeToDelete, setWorktreeToDelete] = useState<Worktree | null>(null);
@@ -1279,7 +1281,7 @@ Please proceed step by step and let me know if there are any issues or conflicts
               cancelPendingJump();
               selectProject(project);
             }}
-            onCreateProjectOpen={() => setCreateDialogOpen(true)}
+            onCreateProjectOpen={() => openCreateDialog()}
             schedules={schedules}
             selectedScheduleId={selectedScheduleId}
             onScheduleSelect={(id) => {
@@ -1302,48 +1304,32 @@ Please proceed step by step and let me know if there are any issues or conflicts
             }}
           />
 
-          {/* Welcome state — shown for project-dependent views when no project exists */}
-          <div className={
-            needsProject && (activeView === 'workspace' || activeView === 'tasks' || activeView === 'project-info' || activeView === 'project-chat')
-              ? 'flex-1 overflow-hidden'
-              : 'hidden'
-          }>
-            <div className="h-full flex items-center justify-center bg-background">
-              <div className="text-center space-y-6">
-                <div className="mx-auto w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center">
-                  {routeProjectLoadFailed || routeProjectNotFound
-                    ? <AlertTriangle className="h-8 w-8 text-destructive" />
-                    : <Plus className="h-8 w-8 text-primary" />}
+          {needsProject && (activeView === 'workspace' || activeView === 'tasks' || activeView === 'project-info' || activeView === 'project-chat') && (
+            <div className="flex min-w-0 flex-1 overflow-y-auto bg-background px-5">
+              {routeProjectLoadFailed || routeProjectNotFound ? (
+                <div className="m-auto space-y-6 text-center">
+                  <div className="mx-auto flex size-16 items-center justify-center rounded-2xl bg-primary/10">
+                    <AlertTriangle className="size-8 text-destructive" />
+                  </div>
+                  <h1 className="text-3xl font-bold tracking-tight text-foreground">
+                    {routeProjectLoadFailed ? "Couldn't load projects" : "Project not found"}
+                  </h1>
+                  <p className="mx-auto max-w-sm leading-relaxed text-muted-foreground" role="alert">
+                    {routeProjectLoadFailed
+                      ? "The project list failed to load, likely a network hiccup. Retry to reload this page."
+                      : "This project does not exist or you do not have access to it."}
+                  </p>
+                  {routeProjectLoadFailed ? (
+                    <Button variant="outline" size="lg" onClick={() => window.location.reload()}>Retry</Button>
+                  ) : (
+                    <Button variant="outline" size="lg" onClick={() => leaveToProject(projects[0])}>Back to projects</Button>
+                  )}
                 </div>
-                <h1 className="text-3xl font-bold tracking-tight text-foreground">
-                  {routeProjectLoadFailed
-                    ? "Couldn't load projects"
-                    : routeProjectNotFound ? "Project not found" : "Welcome to VibeDeckX"}
-                </h1>
-                <p className="text-muted-foreground max-w-sm mx-auto leading-relaxed" role={routeProjectLoadFailed || routeProjectNotFound ? "alert" : undefined}>
-                  {routeProjectLoadFailed
-                    ? "The project list failed to load, likely a network hiccup. Retry to reload this page."
-                    : routeProjectNotFound
-                    ? "This project does not exist or you do not have access to it."
-                    : "Create your first project to get started with AI-powered development."}
-                </p>
-                {routeProjectLoadFailed ? (
-                  <Button variant="outline" size="lg" onClick={() => window.location.reload()}>
-                    Retry
-                  </Button>
-                ) : routeProjectNotFound ? (
-                  <Button variant="outline" size="lg" onClick={() => leaveToProject(projects[0])}>
-                    Back to projects
-                  </Button>
-                ) : (
-                  <Button variant="accent" size="lg" onClick={() => setCreateDialogOpen(true)} className="shadow-md">
-                    <Plus className="h-5 w-5 mr-2" />
-                    Create Project
-                  </Button>
-                )}
-              </div>
+              ) : !routeProjectPending && (
+                <ProjectWelcome onCreateProject={openCreateDialog} />
+              )}
             </div>
-          </div>
+          )}
 
           {/* Workspace View — kept mounted, hidden via CSS to preserve WebSocket */}
           <div className={(activeView !== 'workspace' || needsProject) ? 'hidden' : 'flex-1 overflow-hidden flex'}>
@@ -1616,8 +1602,9 @@ Please proceed step by step and let me know if there are any issues or conflicts
           onOpenInTasks={openTaskInTasks}
         />
         <CreateProjectDialog
-          open={createDialogOpen}
-          onOpenChange={setCreateDialogOpen}
+          open={createDialog !== null}
+          preferredServerId={createDialog?.serverId}
+          onOpenChange={(open) => { if (!open) setCreateDialog(null); }}
           onProjectCreated={(project) => {
             addProject(project);
             setActiveView("project-info");

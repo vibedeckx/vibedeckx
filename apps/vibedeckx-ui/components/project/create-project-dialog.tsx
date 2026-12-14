@@ -21,6 +21,7 @@ import { RemoteDirectoryBrowser } from "./remote-directory-browser";
 
 interface CreateProjectDialogProps {
   open: boolean;
+  preferredServerId?: string;
   onOpenChange: (open: boolean) => void;
   onProjectCreated: (project: Project) => void;
   /** Navigate to the Remote Servers page; shown as a button when no machine can be used. */
@@ -52,9 +53,10 @@ function writeLastMachine(serverId: string) {
   }
 }
 
-/** Last-used machine if it is still online, else the first online one, else none. */
-function pickDefaultMachine(servers: RemoteServer[], exclude: Set<string>): string {
+/** Prefer a just-connected machine, then the last used, then the first online one. */
+function pickDefaultMachine(servers: RemoteServer[], exclude: Set<string>, preferredServerId?: string): string {
   const online = servers.filter((s) => s.status === "online" && !exclude.has(s.id));
+  if (preferredServerId && online.some((s) => s.id === preferredServerId)) return preferredServerId;
   const last = readLastMachine();
   return online.find((s) => s.id === last)?.id ?? online[0]?.id ?? "";
 }
@@ -79,6 +81,7 @@ function folderName(path: string): string {
 
 export function CreateProjectDialog({
   open,
+  preferredServerId,
   onOpenChange,
   onProjectCreated,
   onOpenRemoteServers,
@@ -111,7 +114,7 @@ export function CreateProjectDialog({
         setServers(sorted);
         setLocations((prev) =>
           prev.length === 1 && !prev[0].serverId
-            ? [{ serverId: pickDefaultMachine(sorted, new Set()), path: "" }]
+            ? [{ serverId: pickDefaultMachine(sorted, new Set(), preferredServerId), path: "" }]
             : prev,
         );
       })
@@ -124,7 +127,7 @@ export function CreateProjectDialog({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, preferredServerId]);
 
   const resetForm = () => {
     setName("");
