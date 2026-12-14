@@ -11,14 +11,17 @@ interface RemoteDirectoryBrowserProps {
   serverId: string;
   onSelect: (path: string) => void;
   selectedPath?: string;
+  /** Directory to open first (default "/"), e.g. the selected folder's parent when re-expanding. */
+  initialPath?: string;
 }
 
 export function RemoteDirectoryBrowser({
   serverId,
   onSelect,
   selectedPath,
+  initialPath = "/",
 }: RemoteDirectoryBrowserProps) {
-  const [currentPath, setCurrentPath] = useState("/");
+  const [currentPath, setCurrentPath] = useState(initialPath);
   const [items, setItems] = useState<RemoteBrowseItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");

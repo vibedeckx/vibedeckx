@@ -12,9 +12,10 @@ import { Button } from "@/components/ui/button";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { ArrowRight, FolderPlus, Info, Loader2, Plus, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, ChevronRight, FolderPlus, Info, Loader2, Plus, TriangleAlert, X } from "lucide-react";
 import { api, type RemoteServer, type Project } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { Hint } from "@/components/ui/hint";
 import { isMacPlatform } from "@/lib/tab-shortcuts";
 import { RemoteDirectoryBrowser } from "./remote-directory-browser";
 
@@ -66,6 +67,12 @@ function machineLabel(server: RemoteServer): string {
   return server.builtin && server.hostname ? server.hostname : server.name;
 }
 
+/** Parent directory of a selected folder, so a re-expanded browser opens where it was. */
+function parentDir(path: string): string {
+  if (!path) return "/";
+  return path.split("/").slice(0, -1).join("/") || "/";
+}
+
 function folderName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? "";
 }
@@ -84,8 +91,9 @@ export function CreateProjectDialog({
   const [serversLoading, setServersLoading] = useState(false);
 
   const [locations, setLocations] = useState<Location[]>([{ serverId: "", path: "" }]);
-  // Which location's folder browser is open (one at a time).
-  const [activeIndex, setActiveIndex] = useState(0);
+  // Which location's folder browser is open: at most one, null = all collapsed.
+  // Starts expanded on the first row so the common one-machine case needs no click.
+  const [activeIndex, setActiveIndex] = useState<number | null>(0);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -282,6 +290,7 @@ export function CreateProjectDialog({
 
               {locations.map((location, index) => {
                 const active = index === activeIndex;
+                const toggle = () => setActiveIndex(active ? null : index);
                 const usedElsewhere = new Set(
                   locations.filter((_, i) => i !== index).map((l) => l.serverId),
                 );
@@ -342,10 +351,12 @@ export function CreateProjectDialog({
                       </Select>
                       <button
                         type="button"
-                        onClick={() => setActiveIndex(index)}
-                        className="flex min-w-0 flex-1 items-center px-3 text-left"
+                        onClick={toggle}
+                        aria-expanded={active}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 px-3 text-left"
                         aria-label={`Folder on ${serverName(location.serverId)}`}
                       >
+                        {location.path && <Check className="size-3 shrink-0 text-emerald-600" />}
                         <span
                           className={cn(
                             "truncate font-mono text-[11.5px]",
@@ -354,27 +365,41 @@ export function CreateProjectDialog({
                         >
                           {location.path ||
                             (location.serverId
-                              ? "Choose a folder below"
+                              ? active
+                                ? "Choose a folder below"
+                                : "Choose a folder"
                               : !serversLoading && !anyOnline
                                 ? "No machine available"
                                 : "Choose a machine first")}
                         </span>
+                        {index === 0 && multi && (
+                          <span className="ml-auto flex shrink-0 items-center pl-2">
+                            <Tag>Primary</Tag>
+                          </span>
+                        )}
                       </button>
-                      {index === 0 && multi && (
-                        <span className="flex shrink-0 items-center pr-2">
-                          <Tag>Primary</Tag>
-                        </span>
-                      )}
                       {index > 0 && (
-                        <button
-                          type="button"
-                          aria-label={`Remove ${serverName(location.serverId)}`}
-                          onClick={() => handleRemoveLocation(index)}
-                          className="grid w-8 shrink-0 place-items-center text-muted-foreground/70 transition-colors hover:bg-muted hover:text-destructive"
-                        >
-                          <X className="size-3.5" />
-                        </button>
+                        <Hint label="Remove this machine" side="left">
+                          <button
+                            type="button"
+                            aria-label={`Remove ${serverName(location.serverId)}`}
+                            onClick={() => handleRemoveLocation(index)}
+                            className="grid w-8 shrink-0 place-items-center text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive"
+                          >
+                            <X className="size-3.5" />
+                          </button>
+                        </Hint>
                       )}
+                      {/* Always the rightmost column so the arrows line up across rows. */}
+                      <button
+                        type="button"
+                        onClick={toggle}
+                        aria-label={active ? "Collapse folder browser" : "Expand folder browser"}
+                        aria-expanded={active}
+                        className="grid w-8 shrink-0 place-items-center text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
+                      >
+                        {active ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                      </button>
                     </div>
 
                     {active && location.serverId && (
@@ -383,6 +408,7 @@ export function CreateProjectDialog({
                         serverId={location.serverId}
                         onSelect={(path) => handleFolderSelect(index, path)}
                         selectedPath={location.path}
+                        initialPath={parentDir(location.path)}
                       />
                     )}
                   </div>
