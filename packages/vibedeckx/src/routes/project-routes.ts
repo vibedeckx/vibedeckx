@@ -100,8 +100,18 @@ const routes: FastifyPluginAsync = async (fastify) => {
         .sort((a, b) => a.name.localeCompare(b.name));
 
       return reply.code(200).send({ path: browsePath, items });
-    } catch {
-      return reply.code(400).send({ error: "Failed to read directory" });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "EACCES" || code === "EPERM") {
+        return reply.code(403).send({ error: `Permission denied: ${browsePath}`, code });
+      }
+      if (code === "ENOENT") {
+        return reply.code(404).send({ error: `Directory not found: ${browsePath}`, code });
+      }
+      if (code === "ENOTDIR") {
+        return reply.code(400).send({ error: `Not a directory: ${browsePath}`, code });
+      }
+      return reply.code(400).send({ error: "Failed to read directory", code });
     }
   });
 
@@ -132,7 +142,10 @@ const routes: FastifyPluginAsync = async (fastify) => {
       if (code === "EEXIST") {
         return reply.code(409).send({ error: "A folder with that name already exists" });
       }
-      return reply.code(400).send({ error: "Failed to create directory" });
+      if (code === "EACCES" || code === "EPERM") {
+        return reply.code(403).send({ error: `Permission denied: ${parentPath}`, code });
+      }
+      return reply.code(400).send({ error: "Failed to create directory", code });
     }
   });
 

@@ -296,7 +296,19 @@ const routes: FastifyPluginAsync = async (fastify) => {
         if (result.ok) {
           return reply.send(result.data);
         }
-        return reply.code(502).send({ error: "Failed to browse remote directory", details: result.data });
+        // The worker answered (e.g. 403 permission denied, 404 not found):
+        // forward its status and message. Rewrapping a client error as 502
+        // also lets an edge proxy (Cloudflare) swap the JSON for its own HTML
+        // error page. Only a request that never got an answer is a 502.
+        if (result.status >= 400 && result.status < 500) {
+          return reply.code(result.status).send(result.data);
+        }
+        return reply.code(502).send({
+          error: result.status > 0
+            ? "Failed to browse remote directory"
+            : "The machine is not reachable right now",
+          details: result.data,
+        });
       } catch (err) {
         return reply.code(502).send({ error: "Failed to browse remote directory" });
       }

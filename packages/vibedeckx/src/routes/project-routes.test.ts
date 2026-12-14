@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -260,5 +260,47 @@ describe("project delete guard", () => {
     const res = await app.inject({ method: "GET", url: "/api/projects/p1/delete-summary" });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ sessions: 0, tasks: 1, schedules: 1 });
+  });
+});
+
+// The directory browser shows the worker's message verbatim, so a listing
+// failure must say why instead of a bare "Failed to read directory".
+describe("worker directory listing errors", () => {
+  let app: FastifyInstance;
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(path.join(tmpdir(), "vdx-browse-"));
+    app = Fastify({ logger: false });
+    app.decorate("authEnabled", false);
+    await app.register(projectRoutes);
+    await app.ready();
+  });
+
+  afterEach(async () => {
+    await app.close();
+    chmodSync(dir, 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const browse = (p: string) => app.inject({ method: "GET", url: `/api/browse?path=${encodeURIComponent(p)}` });
+
+  it("reports a missing directory as 404", async () => {
+    const res = await browse(path.join(dir, "nope"));
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error).toContain("Directory not found");
+  });
+
+  it.skipIf(process.getuid?.() === 0)("reports an unreadable directory as 403 permission denied", async () => {
+    const locked = path.join(dir, "locked");
+    mkdirSync(locked);
+    chmodSync(locked, 0o000);
+    try {
+      const res = await browse(locked);
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toMatchObject({ error: `Permission denied: ${locked}`, code: "EACCES" });
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 });

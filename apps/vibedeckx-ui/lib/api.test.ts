@@ -7,6 +7,7 @@ import {
   hasUsableStreamToken,
   isStreamAuthError,
   parseProjectChatOperationMessage,
+  responseErrorMessage,
   setAuthToken,
   setTokenGetter,
   startAgentSession,
@@ -809,5 +810,19 @@ describe("stream token under clock skew and stalled mints", () => {
     resolveOld(oldToken);
     await vi.advanceTimersByTimeAsync(0);
     expect(getAuthToken()).toBe(newToken);
+  });
+});
+
+describe("responseErrorMessage", () => {
+  it("uses the JSON error field when there is one", async () => {
+    const res = new Response(JSON.stringify({ error: "Permission denied: /root" }), { status: 403 });
+    expect(await responseErrorMessage(res, "Failed to browse directory")).toBe("Permission denied: /root");
+  });
+
+  it("does not leak a JSON parse error when an edge proxy returns an HTML page", async () => {
+    const res = new Response("<!DOCTYPE html><title>Bad gateway</title>", { status: 502 });
+    const msg = await responseErrorMessage(res, "Failed to browse directory");
+    expect(msg).toBe("Failed to browse directory: the machine did not respond (HTTP 502)");
+    expect(msg).not.toContain("Unexpected token");
   });
 });

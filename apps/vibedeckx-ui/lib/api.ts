@@ -358,6 +358,26 @@ export async function authFetch(
 // Builds a WebSocket URL with the auth token in the query string (WS can't send
 // Authorization headers). Pass an explicit `token` (from `await getFreshToken()`)
 // to guarantee freshness; omit it to fall back to the warm cache.
+/**
+ * Pulls a human-readable message out of a failed response. The body is not
+ * guaranteed to be our JSON: an edge proxy (e.g. Cloudflare on a 502/504)
+ * can replace it with an HTML error page, and `res.json()` would then throw
+ * "Unexpected token '<'" at the user.
+ */
+export async function responseErrorMessage(res: Response, fallback: string): Promise<string> {
+  const text = await res.text().catch(() => "");
+  try {
+    const data = JSON.parse(text) as { error?: unknown };
+    if (typeof data?.error === "string" && data.error) return data.error;
+  } catch {
+    // Not JSON — fall through to a status-based message.
+  }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return `${fallback}: the machine did not respond (HTTP ${res.status})`;
+  }
+  return `${fallback} (HTTP ${res.status})`;
+}
+
 export function getWebSocketUrl(path: string, token?: string | null): string {
   const authToken = token !== undefined ? token : _authToken;
   const withToken = (base: string): string => {
@@ -3041,8 +3061,7 @@ export const api = {
       body: JSON.stringify({ path }),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || "Failed to browse directory");
+      throw new Error(await responseErrorMessage(res, "Failed to browse directory"));
     }
     return res.json();
   },
@@ -3058,8 +3077,7 @@ export const api = {
       body: JSON.stringify({ parentPath, name }),
     });
     if (!res.ok) {
-      const error = await res.json().catch(() => ({}));
-      throw new Error(error.error || "Failed to create directory");
+      throw new Error(await responseErrorMessage(res, "Failed to create directory"));
     }
     return res.json();
   },
