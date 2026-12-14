@@ -54,6 +54,10 @@ const COVERED_BY = {
   // route and the hub proxying to the right worker (with ?refresh=1).
   "http:GET /api/agent-providers/:param/models": { file: "packages/vibedeckx/src/routes/agent-session-model-routes.test.ts", marker: '"/api/agent-providers/fx/models"' },
   "http:POST /api/path/agent-sessions/:param/branch": { file: "packages/vibedeckx/src/routes/agent-session-branch-routes.test.ts", marker: "/branch" },
+  // Worker-side transcript scan; the hub tool treats an old worker's 404 as
+  // "machine unsearchable", so the route test pins both the worker route and
+  // the hub dispatch.
+  "http:POST /api/path/session-content-search": { file: "packages/vibedeckx/src/routes/search-routes.test.ts", marker: "/api/path/session-content-search" },
   "http:POST /api/path/cross-remote/exec": { file: "packages/vibedeckx/src/routes/cross-remote-target-routes.test.ts", marker: "/api/path/cross-remote/exec" },
   "http:POST /api/path/cross-remote/read-file": { file: "packages/vibedeckx/src/routes/cross-remote-target-routes.test.ts", marker: "/api/path/cross-remote/read-file" },
   "http:POST /api/path/cross-remote/list-dir": { file: "packages/vibedeckx/src/routes/cross-remote-target-routes.test.ts", marker: "/api/path/cross-remote/list-dir" },
@@ -411,11 +415,14 @@ await api("POST", `/api/projects/${project.id}/remotes`, {
 // search on the worker. In production this comes from the project-sync flow;
 // here we drive the worker's own API directly as fixture setup. Linking the
 // remote above lists the worker's worktrees, which itself registers a project
-// for this path, so a 409 means the row we need is already there.
+// for this path, so a 409 means the row we need is already there. Workers
+// ≥0.3.63 refuse path projects on POST /api/projects (400 "Local projects are
+// disabled") — they register the path row themselves via ensurePathProjectId.
 const workerRow = await request("POST", "/api/projects", { name: "xver-worker-row", path: repoDir }, `http://127.0.0.1:${WORKER_PORT}`);
+const pathProjectsRefused = workerRow.status === 400 && /Local projects are disabled/.test(workerRow.json?.error ?? "");
 assertOrFail(
-  workerRow.status < 300 || workerRow.status === 409,
-  `worker-side project row creation failed: ${workerRow.status}`,
+  workerRow.status < 300 || workerRow.status === 409 || pathProjectsRefused,
+  `worker-side project row creation failed: ${workerRow.status}${workerRow.json?.error ? ` (${workerRow.json.error})` : ""}`,
 );
 console.log("[xver] fixtures ready (git repo + project + binding)");
 
