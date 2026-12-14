@@ -311,3 +311,17 @@ The dialog's second command runs the worker until you close the terminal. It als
 ```bash
 npx vibedeckx@latest connect --connect-to https://vibedeckx.dev --token <token>
 ```
+
+## Remove a machine
+
+Deleting a server in **Settings → Remote Servers** also deletes its token, so the worker can never reconnect. To use the machine again, add it as a new server and connect it with the new token.
+
+You can only delete a server that no project links and that is offline. Stop the worker on its machine first:
+
+| How it runs | Stop it with |
+|---|---|
+| Installed as a service | `vibedeckx connect uninstall` |
+| In Docker | `docker rm -f vibedeckx-worker` |
+| In a terminal | Ctrl+C |
+
+The delete dialog waits for the worker to go offline. If you can't reach the machine, use **Revoke token** in the dialog. This disconnects the worker immediately, and you can then delete the server.

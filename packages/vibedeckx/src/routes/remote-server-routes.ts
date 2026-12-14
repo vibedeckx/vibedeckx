@@ -142,6 +142,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // (on purpose: unlinking is the guarded operation, see project-remote-
   // routes). A bare delete would trip the foreign key and answer 500, so
   // refuse first with the projects that still link the server.
+  // A connected worker is refused too: deleting must not orphan a live one.
   fastify.delete<{ Params: { id: string } }>(
     "/api/remote-servers/:id",
     async (request, reply) => {
@@ -162,6 +163,16 @@ const routes: FastifyPluginAsync = async (fastify) => {
           error: `${server.name} is still attached to ${projects.length} project${projects.length === 1 ? "" : "s"}: ${projects.map((project) => project.name).join(", ")}. Unlink it from each project first.`,
           errorCode: "remote-server-in-use",
           projects,
+        });
+      }
+
+      // A live worker would keep running, retrying a dead token forever. Make
+      // the user stop it on its machine first; one they can't reach can be cut
+      // off with a token revoke, which drops the tunnel and lets this through.
+      if (fastify.reverseConnectManager.isConnected(id)) {
+        return reply.code(409).send({
+          error: `${server.name} is still connected. Stop the worker on that machine first (vibedeckx connect uninstall), or revoke its connect token to disconnect it.`,
+          errorCode: "remote-server-online",
         });
       }
 

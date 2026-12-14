@@ -68,13 +68,18 @@ describe("inbound server lifecycle (create → id → connect token)", () => {
   let app: FastifyInstance;
   let storage: Storage;
   let dir: string;
+  const connected = new Set<string>();
 
   beforeEach(async () => {
     dir = mkdtempSync(path.join(tmpdir(), "vdx-rsr-"));
+    connected.clear();
     storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
     app = Fastify();
     app.decorate("storage", storage);
-    app.decorate("reverseConnectManager", { isConnected: () => false } as never);
+    app.decorate("reverseConnectManager", {
+      isConnected: (id: string) => connected.has(id),
+      unregisterConnection: (id: string) => { connected.delete(id); },
+    } as never);
     await app.register(remoteServerRoutes);
     await app.ready();
   });
@@ -197,6 +202,34 @@ describe("inbound server lifecycle (create → id → connect token)", () => {
     const deleted = await app.inject({ method: "DELETE", url: `/api/remote-servers/${id}` });
     expect(deleted.statusCode).toBe(200);
     expect(await storage.remoteServers.getById(id)).toBeUndefined();
+  });
+
+  it("refuses to delete a connected server until its worker goes offline", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/remote-servers", payload: { name: "worker-8" } });
+    const id = created.json().id as string;
+    connected.add(id);
+
+    const refused = await app.inject({ method: "DELETE", url: `/api/remote-servers/${id}` });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().errorCode).toBe("remote-server-online");
+    expect(await storage.remoteServers.getById(id)).toBeTruthy();
+
+    connected.delete(id);
+    const deleted = await app.inject({ method: "DELETE", url: `/api/remote-servers/${id}` });
+    expect(deleted.statusCode).toBe(200);
+    expect(await storage.remoteServers.getById(id)).toBeUndefined();
+  });
+
+  it("lets a token revoke disconnect a worker so the server can then be deleted", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/remote-servers", payload: { name: "worker-9" } });
+    const id = created.json().id as string;
+    await app.inject({ method: "POST", url: `/api/remote-servers/${id}/connect-token` });
+    connected.add(id);
+
+    await app.inject({ method: "DELETE", url: `/api/remote-servers/${id}/connect-token` });
+    expect(connected.has(id)).toBe(false);
+    const deleted = await app.inject({ method: "DELETE", url: `/api/remote-servers/${id}` });
+    expect(deleted.statusCode).toBe(200);
   });
 
   it("reports reverse-connect status on /test", async () => {

@@ -67,6 +67,8 @@ export function RemoteServersSettings() {
   const [deleteTarget, setDeleteTarget] = useState<RemoteServer | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const [revokingForDelete, setRevokingForDelete] = useState(false);
+  const [copiedStopCommand, setCopiedStopCommand] = useState<string | null>(null);
 
   // Test connection status per server
   const [testStatuses, setTestStatuses] = useState<Record<string, TestStatus>>({});
@@ -166,6 +168,42 @@ export function RemoteServersSettings() {
   };
 
   // --- Delete ---
+
+  // The list is the source of truth for the target's live status; the dialog's
+  // snapshot would never see the worker go offline.
+  const deleteTargetLive = deleteTarget
+    ? servers.find((server) => server.id === deleteTarget.id) ?? deleteTarget
+    : null;
+  const deleteTargetOnline = deleteTargetLive?.status === 'online';
+
+  // A connected worker blocks the delete until it goes offline. Status events
+  // only fan out to projects linking the server — and a deletable server links
+  // none — so poll while the dialog waits.
+  useEffect(() => {
+    if (!deleteTarget || !deleteTargetOnline) return;
+    const interval = setInterval(loadServers, 3000);
+    return () => clearInterval(interval);
+  }, [deleteTarget, deleteTargetOnline, loadServers]);
+
+  const handleRevokeForDelete = async () => {
+    if (!deleteTarget) return;
+    setRevokingForDelete(true);
+    setDeleteError('');
+    try {
+      await api.revokeRemoteServerConnectToken(deleteTarget.id);
+      await loadServers();
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : 'Failed to revoke token');
+    } finally {
+      setRevokingForDelete(false);
+    }
+  };
+
+  const copyStopCommand = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedStopCommand(text);
+    setTimeout(() => setCopiedStopCommand((current) => (current === text ? null : current)), 2000);
+  };
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
@@ -654,16 +692,65 @@ export function RemoteServersSettings() {
           if (!open) setDeleteTarget(null);
         }}
       >
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Delete Server</DialogTitle>
-            <DialogDescription>
-              Are you sure you want to delete{' '}
-              <span className="font-semibold">{deleteTarget?.name}</span>? A
-              server that projects still link cannot be deleted: unlink it in
-              each project&apos;s settings first.
-            </DialogDescription>
+            {deleteTargetOnline ? (
+              <DialogDescription>
+                <span className="font-semibold">{deleteTargetLive?.name}</span> is
+                still connected. Stop the worker on that machine first: once the
+                server is deleted, its token no longer works and the worker can
+                never reconnect. This dialog updates when it goes offline.
+              </DialogDescription>
+            ) : (
+              <DialogDescription>
+                Delete <span className="font-semibold">{deleteTargetLive?.name}</span>?
+                Its connect token stops working, so the worker can&apos;t reconnect;
+                to use the machine again, add it as a new server. A server that
+                projects still link cannot be deleted: unlink it in each
+                project&apos;s settings first.
+              </DialogDescription>
+            )}
           </DialogHeader>
+          {deleteTargetOnline ? (
+            <div className="space-y-3">
+              <StopCommand
+                command="vibedeckx connect uninstall"
+                hint="Installed as a service (recommended): stops it and keeps it from starting at boot."
+                copied={copiedStopCommand === 'vibedeckx connect uninstall'}
+                onCopy={copyStopCommand}
+              />
+              <StopCommand
+                command="vibedeckx connect stop"
+                hint="Running as a background daemon."
+                copied={copiedStopCommand === 'vibedeckx connect stop'}
+                onCopy={copyStopCommand}
+              />
+              <p className="text-xs text-muted-foreground">
+                Running in a terminal? Press Ctrl+C there.
+              </p>
+              <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
+                <p className="text-xs text-muted-foreground">
+                  Can&apos;t reach the machine? Revoking its token disconnects it now.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0 text-destructive hover:text-destructive"
+                  onClick={handleRevokeForDelete}
+                  disabled={revokingForDelete}
+                >
+                  {revokingForDelete && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
+                  Revoke token
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              If the worker is still installed on that machine, run{' '}
+              <code className="font-mono">vibedeckx connect uninstall</code> there.
+            </p>
+          )}
           {deleteError && (
             <p className="text-sm text-red-500">{deleteError}</p>
           )}
@@ -674,7 +761,7 @@ export function RemoteServersSettings() {
             <Button
               variant="destructive"
               onClick={handleDelete}
-              disabled={deleting}
+              disabled={deleting || deleteTargetOnline}
             >
               {deleting && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
               Delete
@@ -705,6 +792,30 @@ function CommandBox({
       <div className="flex gap-2">
         <Input readOnly value={value} aria-label={label} className="font-mono text-xs" />
         <Button variant="outline" size="icon" className="shrink-0" onClick={onCopy} title="Copy command">
+          {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">{hint}</p>
+    </div>
+  );
+}
+
+function StopCommand({
+  command,
+  hint,
+  copied,
+  onCopy,
+}: {
+  command: string;
+  hint: string;
+  copied: boolean;
+  onCopy: (command: string) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex gap-2">
+        <Input readOnly value={command} aria-label={command} className="font-mono text-xs" />
+        <Button variant="outline" size="icon" className="shrink-0" onClick={() => onCopy(command)} title="Copy command">
           {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
         </Button>
       </div>
