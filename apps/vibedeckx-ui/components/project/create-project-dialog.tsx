@@ -164,6 +164,7 @@ export function CreateProjectDialog({
   const complete = locations.every((l) => l.serverId && l.path);
   const canSubmit = !loading && name.trim().length > 0 && complete;
   const multi = locations.length > 1;
+  const anyOnline = servers.some((s) => s.status === "online");
   const canAddLocation = !serversLoading && servers.some(
     (s) => s.status === "online" && !locations.some((l) => l.serverId === s.id),
   );
@@ -295,7 +296,7 @@ export function CreateProjectDialog({
                       <Select
                         value={location.serverId}
                         onValueChange={(v) => handleMachineChange(index, v)}
-                        disabled={serversLoading}
+                        disabled={serversLoading || !anyOnline}
                       >
                         <SelectTrigger
                           aria-label="Machine"
@@ -351,7 +352,12 @@ export function CreateProjectDialog({
                             location.path ? "text-foreground" : "text-muted-foreground/70",
                           )}
                         >
-                          {location.path || (location.serverId ? "Choose a folder below" : "Choose a machine first")}
+                          {location.path ||
+                            (location.serverId
+                              ? "Choose a folder below"
+                              : !serversLoading && !anyOnline
+                                ? "No machine available"
+                                : "Choose a machine first")}
                         </span>
                       </button>
                       {index === 0 && multi && (
