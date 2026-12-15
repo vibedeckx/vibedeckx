@@ -335,8 +335,15 @@ export function CreateProjectDialog({
                                 key={server.id}
                                 value={server.id}
                                 disabled={!online || usedElsewhere.has(server.id)}
+                                // Offline rows can never be selected, so the check-mark
+                                // column is free: let "offline" sit flush where the check
+                                // would be instead of reserving that space.
+                                className={cn(
+                                  "*:[span]:last:min-w-0 *:[span]:last:flex-1",
+                                  !online && "pr-2",
+                                )}
                               >
-                                <span className="flex min-w-0 items-center gap-2">
+                                <span className="flex w-full min-w-0 items-center gap-2">
                                   <span
                                     className={cn(
                                       "size-1.5 shrink-0 rounded-full",
@@ -348,7 +355,7 @@ export function CreateProjectDialog({
                                     <span className="font-mono text-[10px] text-muted-foreground">hub</span>
                                   )}
                                   {!online && (
-                                    <span className="font-mono text-[10px] text-muted-foreground">offline</span>
+                                    <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">offline</span>
                                   )}
                                 </span>
                               </SelectItem>
