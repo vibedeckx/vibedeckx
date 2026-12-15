@@ -376,15 +376,20 @@ jobs:
       # not `npm view`: `npm view` reads the full document, which the registry
       # CDN caches separately, so it can show the new version while the
       # document `npm install` reads is still stale (v0.3.60 failed this way).
+      # The tarball is cached and propagated separately from that document, so
+      # the version can be listed while its .tgz still 404s (v0.3.64 failed
+      # this way); fetch the tarball itself before declaring it installable.
       - name: Wait for vibedeckx@${{ github.ref_name }} on npm
         run: |
-          has_version() {
-            curl -fsS -H 'Accept: application/vnd.npm.install-v1+json' \
+          is_installable() {
+            local tarball
+            tarball=$(curl -fsS -H 'Accept: application/vnd.npm.install-v1+json' \
               "https://registry.npmjs.org/$1" \
-              | jq -e --arg v "$VERSION" '.versions[$v]' >/dev/null 2>&1
+              | jq -er --arg v "$VERSION" '.versions[$v].dist.tarball' 2>/dev/null) || return 1
+            curl -fsS -o /dev/null "$tarball" 2>/dev/null
           }
-          for i in $(seq 1 30); do
-            if has_version vibedeckx && has_version @vibedeckx/linux-x64; then
+          for i in $(seq 1 60); do
+            if is_installable vibedeckx && is_installable @vibedeckx/linux-x64; then
               exit 0
             fi
             sleep 10
