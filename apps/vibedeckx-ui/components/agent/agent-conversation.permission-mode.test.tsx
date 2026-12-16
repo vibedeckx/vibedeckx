@@ -11,8 +11,7 @@
 // the user never asked for.
 //
 // Mock scaffolding mirrors agent-conversation.pending-model.test.tsx; see the
-// notes there. PermissionModeToggle is stubbed to a node echoing the mode plus
-// two buttons so the test can read/drive the local state directly.
+// notes there. Exercise the real toggle, including its interaction metadata.
 
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -25,25 +24,10 @@ const switchMode = vi.fn(async () => {});
 
 const hookState: {
   session: { id: string; permissionMode?: "plan" | "edit"; agentType?: string } | null;
+  pendingPermissionMode?: "plan" | "edit";
   status: string;
   messages: unknown[];
 } = { session: null, status: "idle", messages: [] };
-
-vi.mock("@/components/ui/permission-mode-toggle", () => ({
-  PermissionModeToggle: ({
-    mode,
-    onModeChange,
-  }: {
-    mode: "plan" | "edit";
-    onModeChange: (m: "plan" | "edit") => void;
-  }) => (
-    <div>
-      <span data-testid="mode-value">{mode}</span>
-      <button data-testid="pick-plan" onClick={() => onModeChange("plan")}>plan</button>
-      <button data-testid="pick-edit" onClick={() => onModeChange("edit")}>edit</button>
-    </div>
-  ),
-}));
 
 vi.mock("./model-picker", () => ({ ModelPicker: () => null }));
 // Select task is a Radix submenu that needs the real menu around it; it plays
@@ -66,6 +50,7 @@ vi.mock("@/hooks/use-agent-session", () => ({
   sameAgentWorkspace: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
   useAgentSession: () => ({
     session: hookState.session,
+    pendingPermissionMode: hookState.pendingPermissionMode,
     messages: hookState.messages,
     status: hookState.status,
     isConnected: true,
@@ -177,10 +162,6 @@ vi.mock("./turn-end-divider", () => ({ TurnEndDivider: () => null }));
 
 import { AgentConversation } from "./agent-conversation";
 
-function q(container: HTMLElement, testid: string): HTMLElement | null {
-  return container.querySelector(`[data-testid="${testid}"]`);
-}
-
 describe("AgentConversation permissionMode", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -197,6 +178,7 @@ describe("AgentConversation permissionMode", () => {
     startConversation.mockResolvedValue(null);
     switchMode.mockClear();
     hookState.session = null;
+    hookState.pendingPermissionMode = undefined;
     hookState.status = "idle";
     hookState.messages = [];
     container = document.createElement("div");
@@ -223,7 +205,21 @@ describe("AgentConversation permissionMode", () => {
     });
   };
 
-  const mode = () => q(container, "mode-value")!.textContent;
+  const button = (label: string) => Array.from(container.querySelectorAll("button"))
+    .find((b) => b.textContent === label)!;
+  const mode = () => ["Plan", "Edit"].find((name) => button(name).ariaPressed === "true")?.toLowerCase();
+
+  it("ignores the selected button and reports the origin and timing of a different choice", async () => {
+    hookState.session = { id: "existing", permissionMode: "edit" };
+    await render();
+    await act(async () => { button("Edit").click(); });
+    expect(switchMode).not.toHaveBeenCalled();
+    await act(async () => { button("Plan").click(); });
+    expect(switchMode).toHaveBeenCalledWith("plan", expect.objectContaining({
+      source: "script", isTrusted: false, sequence: expect.any(Number),
+      eventTimeMs: expect.any(Number), pageStartedAtMs: expect.any(Number),
+    }));
+  });
 
   it("follows the displayed session's mode", async () => {
     hookState.session = { id: "reviewer", permissionMode: "plan" };
@@ -256,12 +252,15 @@ describe("AgentConversation permissionMode", () => {
     hookState.session = { id: "a", permissionMode: "plan" };
     await render();
     await act(async () => {
-      q(container, "pick-edit")!.click();
+      button("Edit").click();
     });
-    // The click optimistically flips local state (and asks the server via switchMode).
+    expect(switchMode).toHaveBeenCalledWith("edit", expect.any(Object));
+    hookState.pendingPermissionMode = "edit";
+    await render();
     expect(mode()).toBe("edit");
 
     hookState.session = { id: "b", permissionMode: "plan" };
+    hookState.pendingPermissionMode = undefined;
     await render();
     expect(mode()).toBe("plan");
   });
@@ -270,9 +269,10 @@ describe("AgentConversation permissionMode", () => {
     await render();
     expect(mode()).toBe("edit");
     await act(async () => {
-      q(container, "pick-plan")!.click();
+      button("Plan").click();
     });
     expect(mode()).toBe("plan");
+    expect(switchMode).not.toHaveBeenCalled();
 
     await act(async () => {
       await ref.current!.submitMessage("plan this");

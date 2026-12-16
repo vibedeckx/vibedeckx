@@ -529,6 +529,9 @@ function describeImageToolOutput(output: string): string | null {
 
 export class AgentSessionManager {
   private sessions: Map<string, RunningSession> = new Map();
+  // A message submitted during a mode change may reach the new process
+  // before its delayed history replay. Deliver the two in one provider turn.
+  private readonly switchReplay = new WeakMap<ChildProcess, string>();
   /**
    * How long a freshly spawned process gets before the woken session's context
    * is written to its stdin. The wake awaits this write (see
@@ -1519,7 +1522,7 @@ export class AgentSessionManager {
     await this.spawnAgent(session, absoluteWorktreePath);
     console.log(`[AgentSession] createNewSession: id=${sessionId}, projectId=${projectId}, branch=${branchKey}`);
     logSessionLifecycle({
-      event: "created", sessionId, projectId, branch,
+      event: "created", sessionId, projectId, branch, permissionMode,
       purpose: session.lifecycle!.purpose, operationId: opts.operationId, recovered: stored !== undefined,
     });
 
@@ -3195,7 +3198,14 @@ export class AgentSessionManager {
     // Send to agent stdin via provider
     try {
       const provider = getProvider(session.agentType);
-      const formatted = provider.formatUserInput(content, session.id);
+      const replay = this.switchReplay.get(session.process);
+      let input = content;
+      if (replay) {
+        const parts: ContentPart[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
+        input = [{ type: "text", text: replay }, ...parts];
+        this.switchReplay.delete(session.process);
+      }
+      const formatted = provider.formatUserInput(input, session.id);
       if (formatted.length === 0) {
         console.warn(
           `[AgentSession] sendUserMessage: provider buffered the input for ${session.agentType} session ${sessionId} — no stdin payload yet`,
@@ -4166,14 +4176,16 @@ export class AgentSessionManager {
       return false;
     }
     try {
-      // Do not mutate mode/process state unless the exact checkout can respawn.
-      // Still first inside the claim, so nothing has changed if it throws.
-      const absoluteWorktreePath = await this.resolveSessionWorktreePath(session, projectPath);
-      // Respawning replays the conversation to the new process, so the
-      // transcript has to be in memory first. A no-op for the common case (a
-      // running session is already hot); a load for a dormant one.
-      await this.hydrateForSpawn(session);
-      return await this.switchModeInner(session, sessionId, absoluteWorktreePath, newMode, initialMessage);
+      // Check the mode *inside* the queue. A preceding request may still be
+      // replacing the process. Accepting a plan also delivers an instruction,
+      // even when the session is already in edit mode.
+      return await this.runSerialForResult(session, async () => {
+        if (this.sessions.get(sessionId) !== session) return false;
+        if (initialMessage === undefined && session.permissionMode === newMode) return true;
+        const absoluteWorktreePath = await this.resolveSessionWorktreePath(session, projectPath);
+        await this.hydrateForSpawn(session);
+        return this.switchModeInner(session, sessionId, absoluteWorktreePath, newMode, initialMessage);
+      });
     } finally {
       release();
       // After the release, so the check sees this operation's own claim gone:
@@ -4190,6 +4202,12 @@ export class AgentSessionManager {
     newMode: "plan" | "edit",
     initialMessage?: string,
   ): Promise<boolean> {
+    // A rejected switch must leave the old mode intact. Otherwise a retry
+    // would look like a duplicate even though no new process ever started.
+    await this.ensureResidentCapacity(
+      { projectId: session.projectId, branch: session.branch },
+      { excludeSessionId: session.id },
+    );
     console.log(`[AgentSession] Switching session ${sessionId} from ${session.permissionMode} to ${newMode}`);
 
     // 1. Kill existing process. Discard turn-completion state with it —
@@ -4210,10 +4228,10 @@ export class AgentSessionManager {
     this.touchSession(session);
 
     // 3. Set new permission mode + persist
-    session.permissionMode = newMode;
     if (!session.skipDb) {
       await this.storage.agentSessions.updatePermissionMode(session.id, newMode);
     }
+    session.permissionMode = newMode;
 
     // Provider per-session state belongs to the killed process. Without this
     // reset, getInitializationMessages sees initialized=true so the fresh
@@ -4231,11 +4249,7 @@ export class AgentSessionManager {
     this.broadcastPatch(sessionId, ConversationPatch.updateStatus("running"));
     this.eventBus?.emit({ type: "session:status", projectId: session.projectId, branch: session.branch, sessionId: session.id, status: "running" });
 
-    // 5. Respawn Claude Code with new mode flags
-    await this.ensureResidentCapacity(
-      { projectId: session.projectId, branch: session.branch },
-      { excludeSessionId: session.id },
-    );
+    // 5. Respawn the agent with the new mode flags
     await this.spawnAgent(session, absoluteWorktreePath);
 
     // 6. Send initial message or conversation summary
@@ -4249,13 +4263,16 @@ export class AgentSessionManager {
     } else {
       // Build full conversation context from existing entries
       const context = this.buildFullConversationContext(session.store.entries);
-      if (context) {
+      const recipient = this.getSession(sessionId)?.process;
+      if (context && recipient) {
+        this.switchReplay.set(recipient, context);
         setTimeout(() => {
-          // Send context without adding to visible messages
-          const provider = getProvider(session.agentType);
-          const formatted = provider.formatUserInput(context, session.id);
+          // A second switch can finish before this timer fires. Even formatting
+          // the old context can overwrite the new Codex process's buffered turn.
+          if (session.process !== recipient || !this.switchReplay.delete(recipient)) return;
           try {
-            session.process?.stdin?.write(formatted);
+            const formatted = provider.formatUserInput(context, session.id);
+            recipient.stdin?.write(formatted);
           } catch (error) {
             console.error(`[AgentSession] Failed to send conversation context:`, error);
           }

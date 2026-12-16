@@ -321,3 +321,119 @@ describe("useAgentSession model", () => {
     expect(latest!.session?.model).toBeNull();
   });
 });
+
+describe("useAgentSession permission mode", () => {
+  const click = (sequence: number) => ({
+    source: "mouse" as const, isTrusted: true, sequence, pageStartedAtMs: 1000, eventTimeMs: 1000 + sequence,
+  });
+
+  async function openSession() {
+    await render();
+    createSession.mockResolvedValue({
+      session: { id: "s1", projectId: "p1", branch: "main", status: "running", permissionMode: "edit" },
+      messages: [],
+    });
+    await act(async () => { await latest!.ensureSession("edit"); });
+    fetchMock.mockClear();
+  }
+
+  function holdSwitch() {
+    let settle!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
+    return (ok: boolean) => settle({ ok } as Response);
+  }
+
+  it("serializes a change back to Edit, retaining each activation's original metadata", async () => {
+    await openSession();
+    const release = holdSwitch();
+    let done: Promise<boolean> | undefined;
+    await act(async () => {
+      latest!.switchMode("edit", click(1));
+      latest!.switchMode("plan", click(2));
+      latest!.switchMode("plan", click(3));
+      done = latest!.switchMode("edit", click(4));
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(latest!.pendingPermissionMode).toBe("edit");
+    await act(async () => { release(true); expect(await done).toBe(true); });
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init!.body as string))).toEqual([
+      { mode: "plan", interaction: click(2) },
+      { mode: "edit", interaction: click(4) },
+    ]);
+    expect(latest!.pendingPermissionMode).toBeUndefined();
+    expect(latest!.session?.permissionMode).toBe("edit");
+  });
+
+  it("coalesces Plan → Edit → Plan and doesn't deliver text under the old permissions", async () => {
+    await openSession();
+    const release = holdSwitch();
+    let sent!: Promise<boolean>;
+    await act(async () => {
+      latest!.switchMode("plan", click(1));
+      latest!.switchMode("edit", click(2));
+      latest!.switchMode("plan", click(3));
+      sent = latest!.sendMessage("hello");
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(latest!.pendingPermissionMode).toBe("plan");
+    expect(latest!.session?.permissionMode).toBe("edit");
+    await act(async () => { release(true); expect(await sent).toBe(true); });
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url, location.href).pathname)).toEqual([
+      "/api/agent-sessions/s1/switch-mode", "/api/agent-sessions/s1/message",
+    ]);
+    expect(latest!.session?.permissionMode).toBe("plan");
+  });
+
+  it("still confirms the last selection when the first response is lost", async () => {
+    await openSession();
+    const release = holdSwitch();
+    await act(async () => {
+      latest!.switchMode("plan", click(1));
+      const done = latest!.switchMode("edit", click(2));
+      release(false);
+      expect(await done).toBe(true);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[1][1]!.body as string)).toEqual({ mode: "edit", interaction: click(2) });
+    expect(latest!.session?.permissionMode).toBe("edit");
+    expect(latest!.error).toBeNull();
+  });
+
+  it("falls back to the last confirmation on failure, keeps a queued message unsent and permits retry", async () => {
+    await openSession();
+    const release = holdSwitch();
+    fetchMock.mockResolvedValueOnce({ ok: false } as Response);
+    await act(async () => {
+      latest!.switchMode("plan", click(1));
+      latest!.switchMode("edit", click(2));
+      const sent = latest!.sendMessage("stay in draft");
+      release(true);
+      expect(await sent).toBe(false);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(latest!.pendingPermissionMode).toBeUndefined();
+    expect(latest!.session?.permissionMode).toBe("plan");
+    expect(latest!.error).toMatch(/switch mode/);
+    await act(async () => { await latest!.switchMode("edit", click(3)); });
+    expect(latest!.session?.permissionMode).toBe("edit");
+  });
+
+  it("does not let a late response for another workspace set this session's mode", async () => {
+    await openSession();
+    const release = holdSwitch();
+    let done: Promise<boolean> | undefined;
+    await act(async () => { done = latest!.switchMode("plan", click(1)); });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        session: { id: "s2", projectId: "p1", branch: "other", status: "running", permissionMode: "edit" },
+        messages: [],
+      }),
+    } as Response);
+    await render("other");
+    expect(latest!.session?.id).toBe("s2");
+    expect(latest!.pendingPermissionMode).toBeUndefined();
+    await act(async () => { release(true); await done; });
+    expect(latest!.session?.permissionMode).toBe("edit");
+  });
+});

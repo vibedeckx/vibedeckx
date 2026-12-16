@@ -24,6 +24,7 @@ import {
 } from "@/lib/placeholder-workspaces";
 import { useGlobalEventStream } from "@/hooks/global-event-stream";
 import { peekReveal } from "@/lib/session-reveal";
+import type { ModeInteraction } from "@/components/ui/permission-mode-toggle";
 
 // ============ Content Part Types (for image attachments) ============
 
@@ -490,11 +491,14 @@ async function stopSessionApi(sessionId: string): Promise<void> {
   }
 }
 
-async function switchModeApi(sessionId: string, mode: "plan" | "edit"): Promise<void> {
+type ModeChoice = { mode: "plan" | "edit"; interaction: ModeInteraction };
+type PendingMode = ModeChoice & { done: Promise<boolean> };
+
+async function switchModeApi(sessionId: string, { mode, interaction }: ModeChoice): Promise<void> {
   const response = await authFetch(`${getApiBase()}/api/agent-sessions/${sessionId}/switch-mode`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode }),
+    body: JSON.stringify({ mode, interaction }),
   });
 
   if (!response.ok) {
@@ -895,6 +899,10 @@ export function useAgentSession(projectId: string | null, branch: string | null,
   const explicitSessionId = options?.sessionId ?? null;
   const suspended = options?.suspended ?? false;
   const [session, setSession] = useState<AgentSession | null>(null);
+  // The ref arbitrates synchronous clicks. Render a snapshot so the toggle can
+  // show the latest choice without writing unconfirmed metadata to the cache.
+  const modeSwitches = useRef(new Map<string, PendingMode>());
+  const [pendingModes, setPendingModes] = useState<ReadonlyMap<string, PendingMode>>(new Map());
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [status, setStatus] = useState<AgentSessionStatus>("stopped");
   const [isConnected, setIsConnected] = useState(false);
@@ -1871,6 +1879,10 @@ export function useAgentSession(projectId: string | null, branch: string | null,
         return !!origin && !!current && sameAgentWorkspace(origin, current);
       };
       try {
+        // Don't dispatch a message under the old permissions while a switch
+        // is waiting on auth or another request. A failed switch keeps the draft.
+        const switching = modeSwitches.current.get(targetSessionId);
+        if (switching && !(await switching.done)) return false;
         // Send via REST API (more reliable than WebSocket for important actions)
         const trimmed = typeof content === "string" ? content.trim() : content;
         await sendMessageToSession(targetSessionId, trimmed, grantedRemoteIds);
@@ -2154,29 +2166,59 @@ export function useAgentSession(projectId: string | null, branch: string | null,
     }
   }, [session?.id, projectId, branch, explicitSessionId]);
 
-  // Switch permission mode (preserves conversation history)
-  const switchMode = useCallback(async (mode: "plan" | "edit") => {
-    if (!session?.id) return;
+  const confirmMode = useCallback((id: string, mode: "plan" | "edit") => {
+    setSession((prev) => {
+      if (prev?.id !== id) return prev;
+      const updated = { ...prev, permissionMode: mode };
+      if (projectId) updateCachedSessionMetadata(projectId, branch, explicitSessionId, updated);
+      return updated;
+    });
+  }, [projectId, branch, explicitSessionId]);
 
-    setError(null);
+  // One request at a time per session. Replace any unsent choice, even when
+  // it is a return to the original mode while the first request is in flight.
+  const switchMode = useCallback((mode: "plan" | "edit", interaction: ModeInteraction) => {
+    if (!session) return;
+    const id = session.id;
+    const switches = modeSwitches.current;
+    const pending = switches.get(id);
+    if (mode === (pending?.mode ?? session.permissionMode ?? "edit")) return pending?.done;
 
-    try {
-      await switchModeApi(session.id, mode);
-      // Update session locally and cache - history is preserved, new messages come via WebSocket
-      setSession((prev) => {
-        if (!prev) return prev;
-        const updated = { ...prev, permissionMode: mode };
-        if (projectId) {
-          updateCachedSessionMetadata(projectId, branch, explicitSessionId, updated);
+    const applyChoices = async (choice: ModeChoice): Promise<boolean> => {
+      setError(null);
+      try {
+        for (;;) {
+          try {
+            await switchModeApi(id, choice);
+            confirmMode(id, choice.mode);
+            const latest = switches.get(id)!;
+            if (latest.mode === choice.mode) return true;
+            choice = latest;
+          } catch (error) {
+            // A lost response doesn't tell us whether the worker committed.
+            // Explicitly request a newer selection even if it matches the old mode.
+            const latest = switches.get(id)!;
+            if (latest.interaction !== choice.interaction) {
+              choice = latest;
+              continue;
+            }
+            if (sessionRef.current?.id === id) {
+              setError(error instanceof Error ? error.message : "Failed to switch mode");
+            }
+            return false;
+          }
         }
-        return updated;
-      });
-    } catch (e) {
-      const errorMsg = e instanceof Error ? e.message : "Failed to switch mode";
-      setError(errorMsg);
-      console.error("[AgentSession] Failed to switch mode:", e);
-    }
-  }, [session?.id, projectId, branch, explicitSessionId]);
+      } finally {
+        switches.delete(id);
+        setPendingModes(new Map(switches));
+      }
+    };
+
+    const done = pending?.done ?? applyChoices({ mode, interaction });
+    switches.set(id, { mode, interaction, done });
+    setPendingModes(new Map(switches));
+    return done;
+  }, [session, confirmMode]);
 
   // Accept plan and restart in edit mode
   const acceptPlan = useCallback(async (planContent: string) => {
@@ -2186,21 +2228,14 @@ export function useAgentSession(projectId: string | null, branch: string | null,
 
     try {
       await acceptPlanApi(session.id, planContent);
-      // Update session locally and cache - mode switches to edit
-      setSession((prev) => {
-        if (!prev) return prev;
-        const updated = { ...prev, permissionMode: "edit" as const };
-        if (projectId) {
-          updateCachedSessionMetadata(projectId, branch, explicitSessionId, updated);
-        }
-        return updated;
-      });
+      confirmMode(session.id, "edit");
     } catch (e) {
       const errorMsg = e instanceof Error ? e.message : "Failed to accept plan";
-      setError(errorMsg);
+      if (sessionRef.current?.id === session.id) setError(errorMsg);
       console.error("[AgentSession] Failed to accept plan:", e);
+      throw e;
     }
-  }, [session?.id, projectId, branch, explicitSessionId]);
+  }, [session?.id, confirmMode]);
 
   // Reset to an empty conversation placeholder. It does NOT stop the prior
   // resident process and does NOT create a new session in the database — that
@@ -3233,6 +3268,7 @@ export function useAgentSession(projectId: string | null, branch: string | null,
     prepareConversation,
     activateConversation,
     cancelPreparedConversation,
+    pendingPermissionMode: session ? pendingModes.get(session.id)?.mode : undefined,
     switchMode,
     acceptPlan,
     residentLimitPrompt,

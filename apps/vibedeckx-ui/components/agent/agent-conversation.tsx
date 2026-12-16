@@ -79,7 +79,7 @@ import { useSessionRemoteGrants } from "@/hooks/use-session-remote-grants";
 import { useAppConfig } from "@/hooks/use-app-config";
 import { cn } from "@/lib/utils";
 import { DEFAULT_AGENT_TYPE, getAgentMetadata } from "@/lib/agent-metadata";
-import { PermissionModeToggle } from "@/components/ui/permission-mode-toggle";
+import { PermissionModeToggle, type ModeInteraction } from "@/components/ui/permission-mode-toggle";
 import { ReservedWidthLabel } from "@/components/ui/reserved-width-label";
 import { AgentTypeIcon } from "./agent-type-icon";
 import { useInputHistory } from "@/hooks/use-input-history";
@@ -354,7 +354,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
   const sendBackQuoteStore = useSendBackQuotes(projectId, branch);
   const { quotes: sendBackQuotes, update: updateSendBackQuotes } = sendBackQuoteStore;
   const [nextPasteId, setNextPasteId] = useState(1);
-  const [permissionMode, setPermissionMode] = useState<"plan" | "edit">("edit");
+  const [draftMode, setDraftMode] = useState<"plan" | "edit">("edit");
   const [translateEnabled, setTranslateEnabled] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -454,6 +454,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     setModel,
     startNewConversation,
     ensureSession,
+    pendingPermissionMode,
     switchMode,
     acceptPlan,
     residentLimitPrompt,
@@ -612,26 +613,14 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     getAgentProviders().then(setProviders).catch(() => {});
   }, []);
 
-  // Single source of truth for the local permissionMode:
-  // - With a session, follow that session's mode. Keyed on session id too, so
-  //   swapping directly from plan-session A to plan-session B (warm preview,
-  //   no null in between) still re-syncs instead of keeping a stale value.
-  // - Without a session (New Conversation / empty-workspace placeholder), fall
-  //   back to "edit". AgentConversation has no `key` and never remounts, so
-  //   without this the mode of whatever was on screen last — e.g. a reviewer
-  //   session, which is always plan — leaked into the next session created
-  //   via ensureSession(permissionMode).
-  const syncedSessionId = session?.id ?? null;
-  const syncedSessionMode = session?.permissionMode ?? null;
+  // Draft choices belong to the placeholder. Existing sessions show their
+  // latest selection, falling back to the last confirmed mode on failure.
+  const permissionMode = session
+    ? pendingPermissionMode ?? session.permissionMode ?? "edit"
+    : draftMode;
   useEffect(() => {
-    if (syncedSessionId === null) {
-      setPermissionMode("edit");
-      return;
-    }
-    if (syncedSessionMode) {
-      setPermissionMode(syncedSessionMode);
-    }
-  }, [syncedSessionId, syncedSessionMode]);
+    setDraftMode("edit");
+  }, [session?.id, projectId, branch, sessionTarget]);
 
   // Sync local agentType from session (e.g. after workspace switch restores cached session)
   useEffect(() => {
@@ -643,7 +632,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
   // A hand pick belongs to the one conversation it was made for.
   useEffect(() => {
     setAgentPickedByHand(false);
-  }, [syncedSessionId, projectId, branch]);
+  }, [session?.id, projectId, branch]);
 
   // Without a session (New Conversation / empty workspace), start from the
   // user's default instead of whatever session was on screen last — this
@@ -760,12 +749,9 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     if (isConnected) setHasConnectedOnce(true);
   }, [isConnected]);
 
-  const handlePermissionModeChange = async (newMode: "plan" | "edit") => {
-    setPermissionMode(newMode);
-    if (session) {
-      await switchMode(newMode);
-    }
-    // If no session yet, the mode will be used when startSession is called
+  const handlePermissionModeChange = (newMode: "plan" | "edit", interaction: ModeInteraction) => {
+    if (session) void switchMode(newMode, interaction);
+    else setDraftMode(newMode);
   };
 
   // Model change on a session that already exists. The chip renders
@@ -781,7 +767,6 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
 
   const handleAcceptPlan = async (planContent: string) => {
     await acceptPlan(planContent);
-    setPermissionMode("edit");
     onStatusChange?.();  // Agent will now implement the plan → signal "working"
   };
 

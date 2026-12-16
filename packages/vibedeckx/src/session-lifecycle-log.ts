@@ -36,6 +36,7 @@ export type SessionLifecycleEvent =
     sessionId: string;
     projectId: string;
     branch: string | null;
+    permissionMode?: "edit" | "plan";
     purpose: SessionPurpose;
     operationId?: string;
     /** True when an explicit id re-entered the manager via a stored row (exact-id recovery). */

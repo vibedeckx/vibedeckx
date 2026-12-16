@@ -1,6 +1,8 @@
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { getAuth } from "@clerk/fastify";
 import fp from "fastify-plugin";
+import { z } from "zod";
+import { getLogger } from "../logger.js";
 import { resolveProjectAgentMachine } from "../utils/project-machine.js";
 import { DEFAULT_AGENT_TYPE, invalidAgentTypeMessage, isAgentType, resolveAgentType } from "../agent-types.js";
 import type { AgentMessage, AgentType, ContentPart } from "../agent-types.js";
@@ -60,6 +62,16 @@ const ATTACHMENT_CAPABILITY = "http:POST /api/agent-sessions/:param/attachment";
 // Base64 prefix decoded to sniff a forwarded attachment for its title excerpt
 // (title-excerpt-cache.ts reads at most 8 KB); a multiple of 4 decodes cleanly.
 const TITLE_SNIFF_BASE64_CHARS = 12 * 1024;
+
+// Client-reported diagnostics only. Strip unknown fields before logging or
+// forwarding. Older clients omit them and older workers accept just the mode.
+const modeInteraction = z.object({
+  source: z.enum(["mouse", "touch", "pen", "keyboard-or-assistive", "script", "unknown"]),
+  isTrusted: z.boolean(),
+  eventTimeMs: z.number().int().nonnegative(),
+  pageStartedAtMs: z.number().int().nonnegative(),
+  sequence: z.number().int().positive(),
+});
 
 function messageTextLength(content: string | ContentPart[]): number {
   if (typeof content === "string") return content.length;
@@ -2393,7 +2405,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // Switch Agent Session permission mode
   fastify.post<{
     Params: { sessionId: string };
-    Body: { mode: "plan" | "edit" };
+    Body: { mode: "plan" | "edit"; interaction?: unknown };
   }>(
     "/api/agent-sessions/:sessionId/switch-mode",
     async (req, reply) => {
@@ -2401,6 +2413,10 @@ const routes: FastifyPluginAsync = async (fastify) => {
       if (!mode || (mode !== "plan" && mode !== "edit")) {
         return reply.code(400).send({ error: "Mode must be 'plan' or 'edit'" });
       }
+      const interaction = modeInteraction.safeParse(req.body.interaction).data;
+      const logRequest = () => getLogger().info({
+        sessionId: req.params.sessionId, mode, interaction: interaction ?? null,
+      }, "[AgentSession] switch-mode requested");
 
       if (req.params.sessionId.startsWith("remote-")) {
         const userId = requireAuth(req, reply);
@@ -2411,11 +2427,12 @@ const routes: FastifyPluginAsync = async (fastify) => {
         }
         const checkout = await ensureRemoteCheckoutCanExecute(req.params.sessionId, remoteInfo);
         if (!checkout.ok) return reply.code(409).send({ errorCode: "workspace_checkout_unavailable", error: checkout.error });
+        logRequest();
         const result = await proxyAuto(
           remoteInfo.remoteServerId,
           "POST",
           `/api/agent-sessions/${remoteInfo.remoteSessionId}/switch-mode`,
-          { mode }
+          interaction ? { mode, interaction } : { mode }
         );
         return reply.code(proxyStatus(result)).send(result.data);
       }
@@ -2434,6 +2451,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
         return reply.code(404).send({ error: "Project not found or has no local path" });
       }
 
+      logRequest();
       const switched = await fastify.agentSessionManager.switchMode(req.params.sessionId, projectPath, mode);
       if (!switched) {
         return reply.code(500).send({ error: "Failed to switch mode" });

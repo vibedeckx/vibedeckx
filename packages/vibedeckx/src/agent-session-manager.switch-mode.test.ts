@@ -95,6 +95,111 @@ async function betweenTurnsCodexSession(manager: AgentSessionManager, writes: st
 }
 
 describe("switchMode resets codex provider state", () => {
+  it("keeps the current process and transcript untouched when reselecting Edit", async () => {
+    const { storage } = makeHarness("edit");
+    const manager = new AgentSessionManager(storage);
+    const { internals, session } = await betweenTurnsCodexSession(manager, []);
+    const before = session.process;
+    internals.spawnAgent = vi.fn();
+
+    expect(await manager.switchMode(SESSION_ID, "/tmp/p", "edit")).toBe(true);
+    expect(session.process).toBe(before);
+    expect(internals.spawnAgent).not.toHaveBeenCalled();
+    expect(storage.agentSessions.updatePermissionMode).not.toHaveBeenCalled();
+    expect(storage.agentSessions.updateStatus).not.toHaveBeenCalled();
+  });
+
+  it("retains the original mode and allows retry when capacity is exhausted", async () => {
+    const { storage, row } = makeHarness("edit");
+    const manager = new AgentSessionManager(storage);
+    const { internals, session } = await betweenTurnsCodexSession(manager, []);
+    const before = session.process;
+    vi.spyOn(manager as unknown as { ensureResidentCapacity(): Promise<void> }, "ensureResidentCapacity")
+      .mockRejectedValueOnce(new Error("at capacity"));
+    internals.spawnAgent = vi.fn(async () => {});
+    await expect(manager.switchMode(SESSION_ID, "/tmp/p", "plan")).rejects.toThrow("at capacity");
+    expect(session.process).toBe(before);
+    expect(row.permission_mode).toBe("edit");
+    expect(await manager.switchMode(SESSION_ID, "/tmp/p", "plan")).toBe(true);
+    expect(internals.spawnAgent).toHaveBeenCalledTimes(1);
+    expect(row.permission_mode).toBe("plan");
+  });
+
+  it("serializes overlapping switches, skips duplicates and only replays to the final process", async () => {
+    const { storage, row } = makeHarness("edit");
+    const manager = new AgentSessionManager(storage);
+    const { internals, session } = await betweenTurnsCodexSession(manager, []);
+    const writes: string[] = [];
+    const modes: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    internals.spawnAgent = async () => {
+      modes.push(session.permissionMode);
+      if (modes.length === 1) await gate;
+      session.process = fakeProcess(writes);
+    };
+    const first = manager.switchMode(SESSION_ID, "/tmp/p", "plan");
+    await vi.waitFor(() => expect(modes).toEqual(["plan"]));
+    const duplicate = manager.switchMode(SESSION_ID, "/tmp/p", "plan");
+    const last = manager.switchMode(SESSION_ID, "/tmp/p", "edit");
+    const format = vi.spyOn(getProvider("codex"), "formatUserInput");
+    vi.useFakeTimers();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(modes).toEqual(["plan"]);
+      release();
+      expect(await Promise.all([first, duplicate, last])).toEqual([true, true, true]);
+      expect(modes).toEqual(["plan", "edit"]);
+      expect(row.permission_mode).toBe("edit");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(format).toHaveBeenCalledTimes(1);
+      expect(writes).toHaveLength(1);
+    } finally {
+      release();
+      format.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("still restarts and delivers the instruction for an accepted plan in Edit", async () => {
+    const { storage } = makeHarness("edit");
+    const manager = new AgentSessionManager(storage);
+    const { internals, session } = await betweenTurnsCodexSession(manager, []);
+    internals.spawnAgent = vi.fn(async () => { session.process = fakeProcess([]); });
+    const send = vi.spyOn(manager, "sendUserMessage").mockResolvedValue(true);
+    vi.useFakeTimers();
+    try {
+      expect(await manager.acceptPlanAndRestart(SESSION_ID, "/tmp/p", "go ahead")).toBe(true);
+      expect(internals.spawnAgent).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(send).toHaveBeenCalledWith(SESSION_ID, "go ahead");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a message sent immediately after a switch together with its context", async () => {
+    const { storage } = makeHarness("edit");
+    const manager = new AgentSessionManager(storage);
+    const { internals, session } = await betweenTurnsCodexSession(manager, []);
+    internals.spawnAgent = async () => { session.process = fakeProcess([]); };
+    const format = vi.spyOn(getProvider("codex"), "formatUserInput");
+    vi.useFakeTimers();
+    try {
+      await manager.switchMode(SESSION_ID, "/tmp/p", "plan");
+      expect(await manager.sendUserMessage(SESSION_ID, "next")).toBe(true);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(format).toHaveBeenCalledTimes(1);
+      expect(format).toHaveBeenCalledWith([
+        { type: "text", text: expect.stringContaining("<user_message>go</user_message>") },
+        { type: "text", text: "next" },
+      ], SESSION_ID);
+    } finally {
+      format.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("re-runs the initialize/thread-start handshake on the fresh process instead of reusing the dead one's threadId", async () => {
     const { storage } = makeHarness("plan");
     const manager = new AgentSessionManager(storage, { completionGraceMs: 40 });
