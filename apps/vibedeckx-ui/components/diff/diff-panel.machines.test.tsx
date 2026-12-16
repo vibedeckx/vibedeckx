@@ -79,14 +79,9 @@ const click = (testId: string) =>
     container.querySelector(`[data-testid="${testId}"]`)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
 
-const mergeButton = () =>
-  Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Merge"))!;
-
-function render(onMergeRequest = vi.fn()) {
+function render() {
   act(() => {
-    root.render(
-      <DiffPanel projectId="p1" selectedBranch="dev" agentMachineId="srv-a" onMergeRequest={onMergeRequest} />,
-    );
+    root.render(<DiffPanel projectId="p1" selectedBranch="dev" />);
   });
 }
 
@@ -107,18 +102,5 @@ describe("DiffPanel across machines", () => {
     // The other machine is never asked for the first machine's commit.
     expect(diffCalls.at(-1)).toEqual([null, "srv-b"]);
     expect(diffCalls.some(([commit, machine]) => commit === "abc123" && machine === "srv-b")).toBe(false);
-  });
-
-  it("only offers Merge for the machine the agent runs on", () => {
-    const onMerge = vi.fn();
-    render(onMerge);
-    expect(mergeButton().disabled).toBe(false);
-
-    click("machine-srv-b");
-    expect(mergeButton().disabled).toBe(true);
-    expect(mergeButton().title).toContain("another machine");
-
-    click("machine-srv-a");
-    expect(mergeButton().disabled).toBe(false);
   });
 });

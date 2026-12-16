@@ -1121,19 +1121,6 @@ export default function Home() {
     });
   }, [beginJump, currentProject?.id, findProject, handleSidebarBranchChange, selectProject]);
 
-  const handleMergeRequest = useCallback(() => {
-    const prompt = `Please perform the following git operations for this worktree:
-
-1. Commit all current uncommitted changes with an appropriate commit message
-2. Fetch the latest changes from the remote main branch
-3. Rebase the current branch onto main (resolve any conflicts if needed)
-4. Merge the current branch into main
-
-Please proceed step by step and let me know if there are any issues or conflicts that need manual resolution.`;
-
-    agentRef.current?.submitMessage(prompt);
-  }, []);
-
   const handleAgentModeChange = useCallback(async (mode: string) => {
     if (!currentProject) return;
     try {
@@ -1382,7 +1369,6 @@ Please proceed step by step and let me know if there are any issues or conflicts
                           mergeDefaultTarget)
                         : null
                     }
-                    onMergeRequest={handleMergeRequest}
                     project={currentProject}
                     onExecutorModeChange={handleExecutorModeChange}
                     agentSlot={

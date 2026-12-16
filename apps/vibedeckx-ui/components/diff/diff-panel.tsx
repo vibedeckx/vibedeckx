@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { RefreshCw, GitBranch, GitMerge, ChevronsUpDown, Cloud } from 'lucide-react';
+import { RefreshCw, GitBranch, ChevronsUpDown, Cloud } from 'lucide-react';
 import { FileDiff } from './file-diff';
 import { CommitSelector } from './commit-selector';
 import { ExecutionModeToggle, type ExecutionModeTarget } from '@/components/ui/execution-mode-toggle';
@@ -14,14 +14,11 @@ import { useCommits } from '@/hooks/use-commits';
 interface DiffPanelProps {
   projectId: string | null;
   selectedBranch?: string | null;
-  onMergeRequest?: () => void;
-  /** The machine the agent (which performs Merge) runs on. */
-  agentMachineId?: string | null;
   mergeTarget?: string | null;
   compareRequestNonce?: number;
 }
 
-export function DiffPanel({ projectId, selectedBranch, onMergeRequest, agentMachineId, mergeTarget, compareRequestNonce }: DiffPanelProps) {
+export function DiffPanel({ projectId, selectedBranch, mergeTarget, compareRequestNonce }: DiffPanelProps) {
   const [selectedCommit, setSinceCommit] = useState<string | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [seenCompareNonce, setSeenCompareNonce] = useState(compareRequestNonce);
@@ -73,10 +70,6 @@ export function DiffPanel({ projectId, selectedBranch, onMergeRequest, agentMach
     setSinceCommit(null);
   }
 
-  // Merge is carried out by the agent, on the agent's machine. Offering it for
-  // another machine's changes would merge something other than what is shown.
-  const mergeOnOtherMachine =
-    !!agentMachineId && !!shownMachine && diffTargets.length > 1 && shownMachine !== agentMachineId;
   const [allExpanded, setAllExpanded] = useState(true);
   const [expandKey, setExpandKey] = useState(0);
 
@@ -167,16 +160,6 @@ export function DiffPanel({ projectId, selectedBranch, onMergeRequest, agentMach
             loading={commitsLoading}
             disabled={loading}
           />
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={onMergeRequest}
-            disabled={loading || fileCount === 0 || mergeOnOtherMachine}
-            title={mergeOnOtherMachine ? "The agent runs on another machine. Switch the Diff to that machine to merge." : undefined}
-          >
-            <GitMerge className="h-4 w-4 mr-1" />
-            Merge
-          </Button>
           <Button size="sm" variant="outline" onClick={refresh} disabled={loading}>
             <RefreshCw className={`h-4 w-4 mr-1 ${loading ? 'animate-spin' : ''}`} />
             Refresh

@@ -26,7 +26,6 @@ export interface FileOpenRequest {
 interface RightPanelProps {
   projectId: string | null;
   selectedBranch?: string | null;
-  onMergeRequest?: () => void;
   project?: Project | null;
   onExecutorModeChange?: (mode: string) => void;
   agentSlot?: ReactNode;
@@ -103,7 +102,6 @@ function usePersistedTab(projectId: string | null, branch: string | null | undef
 export function RightPanel({
   projectId,
   selectedBranch,
-  onMergeRequest,
   project,
   onExecutorModeChange,
   agentSlot,
@@ -343,8 +341,6 @@ export function RightPanel({
           <DiffPanel
             projectId={projectId}
             selectedBranch={selectedBranch}
-            onMergeRequest={onMergeRequest}
-            agentMachineId={project?.agent_mode ?? null}
             mergeTarget={mergeTarget}
             compareRequestNonce={diffCompareNonce}
           />
