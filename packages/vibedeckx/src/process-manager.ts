@@ -43,7 +43,8 @@ export interface ProcessLogBufferStats {
 
 export type InputMessage =
   | { type: "input"; data: string }
-  | { type: "resize"; cols: number; rows: number };
+  /** `claim`: the user acted in this page (see pty-size-registry.ts). */
+  | { type: "resize"; cols: number; rows: number; claim?: boolean };
 
 export interface TerminalInfo {
   id: string;

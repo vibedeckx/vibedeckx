@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { Circle, Square, Info, Copy, ListFilter, Maximize2, Minimize2 } from "lucide-react";
 import { toast } from "sonner";
-import type { LogMessage } from "@/lib/api";
+import type { LogMessage, PtySize } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { isXtermPassthrough } from "@/lib/tab-shortcuts";
 import { applyFilters, collectLogicalLines, type TerminalFilter } from "@/lib/terminal-filter";
@@ -37,6 +37,63 @@ function stripAnsi(input: string): string {
   return input.replace(ANSI_REGEX, "");
 }
 
+// Below this a measured size is a layout transient (a panel mid-collapse, a
+// container that has not laid out yet), not a terminal anyone works in —
+// pushing it would re-wrap the shell for every page attached to the PTY.
+const MIN_PTY_COLS = 20;
+const MIN_PTY_ROWS = 4;
+
+// Whether a page renders at the shared size rather than its own: another
+// page drives, or the driver left (the size stays until someone acts — only
+// an action is a claim; even a reconnected driver re-claims by being used).
+function followsShared(shared: PtySize | null | undefined): shared is PtySize {
+  return !!shared && shared.owner !== "you";
+}
+
+// Keys that are not the user working in this terminal: bare modifiers and
+// the shortcuts that switch windows or tabs (⌘Tab, ⌘`, app tab shortcuts).
+const FOCUS_REPORTS = new Set(["\x1b[I", "\x1b[O"]);
+
+// Fallback only — see userInputSignal. What xterm sends on its own while
+// parsing output that queries it: cursor position (CSI n;n R), device
+// attributes (CSI ? / > … c), status (CSI n), window reports (CSI … t), mode
+// reports (CSI [?] … $ y), OSC colour replies and DCS replies. Matched only
+// during a parse, so the user typing (letters, ^C, Enter, arrows) gets through.
+const TERMINAL_REPLY =
+  /^(?:\x1b\[[?>=]?[\d;]*[Rcnt]|\x1b\[\??[\d;]*\$y|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
+
+// xterm marks every onData it fires for the user (keys, paste, IME, mouse
+// reports) by firing its core onUserInput just before; the replies it
+// generates itself (query answers, focus reports) carry no mark. Not public
+// API, but stable in the shipped bundle (FitAddon relies on _core as well).
+// Returns null when unavailable, and the caller falls back to TERMINAL_REPLY.
+function userInputSignal(terminal: Terminal): { take: () => boolean } | null {
+  const core = (terminal as unknown as {
+    _core?: { coreService?: { onUserInput?: (cb: () => void) => unknown } };
+  })._core;
+  const onUserInput = core?.coreService?.onUserInput;
+  if (typeof onUserInput !== "function") return null;
+  let pending = false;
+  onUserInput.call(core!.coreService, () => {
+    pending = true;
+  });
+  return {
+    take: () => {
+      const was = pending;
+      pending = false;
+      return was;
+    },
+  };
+}
+
+// Whether this page answers the program's terminal queries. Without a hub
+// answer (a lone page, or before the hub has said) it does.
+function answersQueries(shared: PtySize | null | undefined): boolean {
+  return !shared || shared.answers === true;
+}
+
+const NON_CLAIMING_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "OS"]);
+
 export interface TerminalFocusHandle {
   /** Give the xterm instance keyboard focus. No-op for read-only output. */
   focus: () => void;
@@ -47,7 +104,19 @@ interface ExecutorOutputProps {
   isPty: boolean;
   className?: string;
   onInput?: (data: string) => void;
-  onResize?: (cols: number, rows: number) => void;
+  /**
+   * Push this page's size to the PTY: `claim` when taking the size over, plain
+   * while this page already drives it — see `ptySize`.
+   */
+  onResize?: (cols: number, rows: number, claim: boolean) => void;
+  /**
+   * The PTY's shared size from the hub. Several pages can show one PTY but it
+   * has one size: the page the user last acted in (typed, pasted, clicked
+   * into the terminal) drives it, the others render at that size.
+   * undefined = the hub has not answered yet: render locally, send nothing.
+   * null = nobody has sized it: this page drives while it is on screen.
+   */
+  ptySize?: PtySize | null;
   muteInput?: boolean;
   // Lets the host move keyboard focus into the terminal (e.g. when the
   // Terminal tab is opened). Imperative rather than a prop flag because
@@ -70,6 +139,7 @@ export function ExecutorOutput({
   className,
   onInput,
   onResize,
+  ptySize,
   muteInput,
   focusHandle,
   processId,
@@ -93,6 +163,13 @@ export function ExecutorOutput({
   // parse-completion callback — which xterm fires strictly after all onData
   // events for the chunk — so the mute covers exactly the replayed bytes.
   const historyParseMuteRef = useRef(0);
+  // Every attached xterm parses the same live bytes, so each would answer the
+  // program's queries (cursor position, DA, colours) and the shell would get
+  // one reply per page — the extras land in readline as typed text
+  // ("^[[1;1R", "Recho"). The hub names one page to answer; on the others,
+  // reply-shaped onData is dropped while a live write is parsing. Only
+  // reply-shaped: the user can type while output streams (^C above all).
+  const replyMuteRef = useRef(0);
   // PTY bytes held back until the first successful fit(). The panel mounts
   // hidden (display:none) behind other tabs, where the 0×0 guards below skip
   // fit and xterm sits at its default 80×24 — but the WS connects and replays
@@ -149,6 +226,23 @@ export function ExecutorOutput({
   useEffect(() => {
     processIdRef.current = processId;
   }, [processId]);
+  const onResizeRef = useRef(onResize);
+  useEffect(() => {
+    onResizeRef.current = onResize;
+  }, [onResize]);
+  // Synced before any other effect reads it (effects run in order), so the
+  // log writer below resizes to a just-broadcast size before parsing output.
+  const ptySizeRef = useRef(ptySize);
+  useEffect(() => {
+    ptySizeRef.current = ptySize;
+  }, [ptySize]);
+  // Whether the last sync rendered at the shared size (see followsShared).
+  const followingRef = useRef(false);
+  // Size this page pushed whose echo from the hub has not arrived yet, so
+  // layout churn in between does not send it again.
+  const sentSizeRef = useRef<{ cols: number; rows: number } | null>(null);
+  // Another page drives the PTY: this one renders at that size and sends none.
+  const following = isPty && !!ptySize && ptySize.owner !== "you";
   const muteInputRef = useRef(muteInput);
   if (muteInputRef.current !== muteInput) {
     console.log(`[ExecutorOutput] muteInput changed: ${muteInputRef.current} → ${muteInput}`);
@@ -262,11 +356,17 @@ export function ExecutorOutput({
         onAllParsed?.();
       }
       if (live) {
+        const mute = !answersQueries(ptySizeRef.current);
+        if (mute) replyMuteRef.current++;
+        const done = () => {
+          if (mute) replyMuteRef.current = Math.max(0, replyMuteRef.current - 1);
+          onAllParsed?.();
+        };
         try {
-          terminal.write(live, () => onAllParsed?.());
+          terminal.write(live, done);
         } catch (err) {
           console.error("[ExecutorOutput] terminal write failed", err);
-          onAllParsed?.();
+          done();
         }
       }
     },
@@ -301,28 +401,167 @@ export function ExecutorOutput({
   // internally — so history is never parsed at the default 80 cols.
   const fitRetryRafRef = useRef<number | null>(null);
 
-  const tryFitAndFlush = useCallback((): boolean => {
+  //
+  // The one place geometry is applied. A hidden container (display:none
+  // somewhere above, i.e. another tab is showing) is never measured: there
+  // getComputedStyle reports the literal "100%" for h-full/w-full, which
+  // FitAddon parses as 100px and turns into a 10×6 PTY for every page.
+  // Following → render at the driver's size and send nothing. Driving (or
+  // `claim`, the user just acted here) → fit the container and push it.
+  // Following a size larger than this window: shrink the whole xterm
+  // (transform, so its cell geometry — and the PTY — are untouched) until it
+  // fits, so the latest line is always in view with no scrollbars. Smaller
+  // sizes render at 1:1 with blank space right/below; never enlarged. The
+  // .xterm box is pinned to the screen's natural size first, otherwise its
+  // scrollbar stays at the container's width and lands mid-terminal once
+  // scaled.
+  const applyFollowScale = useCallback(() => {
     const el = containerRef.current;
-    const fitAddon = fitAddonRef.current;
-    if (!el || !fitAddon || el.clientWidth === 0 || el.clientHeight === 0) return false;
-    const dims = fitAddon.proposeDimensions();
-    if (
-      !dims ||
-      !Number.isFinite(dims.cols) ||
-      !Number.isFinite(dims.rows) ||
-      dims.cols <= 0 ||
-      dims.rows <= 0
-    ) {
-      return false;
+    const xterm = terminalRef.current?.element;
+    const screen = xterm?.querySelector<HTMLElement>(".xterm-screen");
+    if (!el || !xterm || !screen) return;
+    const width = screen.offsetWidth;
+    const height = screen.offsetHeight;
+    if (width === 0 || height === 0) return;
+    const scale = Math.min(1, el.clientWidth / width, el.clientHeight / height);
+    xterm.style.setProperty("width", `${width}px`);
+    xterm.style.setProperty("height", `${height}px`);
+    xterm.style.setProperty("transform-origin", "top left");
+    xterm.style.setProperty("transform", scale < 1 ? `scale(${scale})` : "");
+  }, []);
+
+  const clearFollowScale = useCallback(() => {
+    const xterm = terminalRef.current?.element;
+    if (!xterm) return;
+    for (const prop of ["width", "height", "transform", "transform-origin"]) {
+      xterm.style.removeProperty(prop);
     }
+  }, []);
+
+  // Render at the shared size without measuring anything.
+  const resizeToShared = useCallback((shared: PtySize): boolean => {
+    const terminal = terminalRef.current;
+    if (!terminal) return false;
     try {
-      fitAddon.fit();
+      if (terminal.cols !== shared.cols || terminal.rows !== shared.rows) {
+        terminal.resize(shared.cols, shared.rows);
+      }
+      return true;
     } catch {
       return false;
     }
-    markFittedAndFlush();
-    return true;
-  }, [markFittedAndFlush]);
+  }, []);
+
+  const syncGeometry = useCallback(
+    (opts?: { claim?: boolean }): boolean => {
+      const el = containerRef.current;
+      const fitAddon = fitAddonRef.current;
+      const terminal = terminalRef.current;
+      if (!el || !fitAddon || !terminal) return false;
+      const shared = isPty ? ptySizeRef.current : undefined;
+      if (el.clientWidth === 0 || el.clientHeight === 0) {
+        // Hidden: nothing to measure, but a size another page set is still
+        // the PTY's size — keep parsing output at it, or cursor-positioned
+        // output lands in the wrong column and stays there once shown.
+        if (fittedRef.current && shared && shared.owner !== "you") resizeToShared(shared);
+        return false;
+      }
+      const dims = fitAddon.proposeDimensions();
+      if (
+        !dims ||
+        !Number.isFinite(dims.cols) ||
+        !Number.isFinite(dims.rows) ||
+        dims.cols <= 0 ||
+        dims.rows <= 0
+      ) {
+        return false;
+      }
+      if (!opts?.claim && followsShared(shared)) {
+        if (!resizeToShared(shared)) return false;
+        followingRef.current = true;
+        // Also re-applied by the screen observer in the init effect: the
+        // renderer sizes .xterm-screen for the new grid only later.
+        applyFollowScale();
+        return true;
+      }
+      followingRef.current = false;
+      clearFollowScale();
+      try {
+        fitAddon.fit();
+      } catch {
+        return false;
+      }
+      // Until the hub says who drives, sending could take the terminal from
+      // the page that does.
+      if (!isPty || shared === undefined) return true;
+      const { cols, rows } = terminal;
+      const send = onResizeRef.current;
+      const alreadyMine = shared?.owner === "you" && shared.cols === cols && shared.rows === rows;
+      const sent = sentSizeRef.current;
+      const awaitingEcho = sent !== null && sent.cols === cols && sent.rows === rows;
+      if (
+        send &&
+        !alreadyMine &&
+        !awaitingEcho &&
+        cols >= MIN_PTY_COLS &&
+        rows >= MIN_PTY_ROWS &&
+        // A background browser tab is not where the user is working.
+        document.visibilityState !== "hidden"
+      ) {
+        sentSizeRef.current = { cols, rows };
+        logResize(cols, rows);
+        // Only a user action is a claim. A measurement is a plain resize: the
+        // hub takes it from the driver, or as the first size of an unsized
+        // terminal — so two pages measuring at once cannot both take it.
+        send(cols, rows, opts?.claim === true);
+      }
+      return true;
+    },
+    [isPty, logResize, applyFollowScale, clearFollowScale, resizeToShared]
+  );
+
+  const tryFitAndFlush = useCallback((): boolean => {
+    if (syncGeometry()) {
+      markFittedAndFlush();
+      return true;
+    }
+    // Never shown yet, but another page has sized the PTY: that is the right
+    // geometry, so parse from now on instead of holding everything until the
+    // first open — later size changes would otherwise be lost and
+    // cursor-positioned output parsed at the final width.
+    const el = containerRef.current;
+    const shared = isPty ? ptySizeRef.current : undefined;
+    if (
+      el &&
+      (el.clientWidth === 0 || el.clientHeight === 0) &&
+      followsShared(shared) &&
+      resizeToShared(shared)
+    ) {
+      followingRef.current = true;
+      markFittedAndFlush();
+      return true;
+    }
+    return false;
+  }, [isPty, syncGeometry, markFittedAndFlush, resizeToShared]);
+
+  // The user acted in this page while another one drives: take over, so the
+  // shell is laid out for the window being typed in.
+  const claimIfFollowing = useCallback(() => {
+    const shared = ptySizeRef.current;
+    if (!shared || shared.owner === "you" || !fittedRef.current) return;
+    // Every keystroke lands here until the hub's echo makes this page the
+    // driver; the pending-echo check in syncGeometry sends the claim once.
+    syncGeometry({ claim: true });
+  }, [syncGeometry]);
+
+  const handleKeyDownCapture = useCallback(
+    (e: ReactKeyboardEvent) => {
+      const ev = e.nativeEvent;
+      if (NON_CLAIMING_KEYS.has(ev.key) || ev.metaKey || isXtermPassthrough(ev)) return;
+      claimIfFollowing();
+    },
+    [claimIfFollowing]
+  );
 
   // Container visible but glyphs not yet measurable: retry once per frame
   // until measurement lands, else the buffered replay would strand forever
@@ -387,6 +626,7 @@ export function ExecutorOutput({
   }, []);
 
   const handleXtermPointerDown = useCallback(() => {
+    claimIfFollowing();
     pointerDownRef.current = true;
     setXtermSelection(null);
     // The drag may end outside the terminal; window sees it regardless.
@@ -398,7 +638,7 @@ export function ExecutorOutput({
       },
       { once: true }
     );
-  }, [placeXtermSelection]);
+  }, [placeXtermSelection, claimIfFollowing]);
 
   const copyXtermSelection = async () => {
     const text = terminalRef.current?.getSelection() ?? "";
@@ -465,6 +705,17 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
 
     terminal.open(containerRef.current);
 
+    // The renderer resizes .xterm-screen asynchronously after a resize (and on
+    // font changes); while following, re-fit the shrink to its real size.
+    const screenEl = terminal.element?.querySelector(".xterm-screen");
+    const screenObserver =
+      screenEl && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            if (followingRef.current && fittedRef.current) applyFollowScale();
+          })
+        : null;
+    if (screenEl) screenObserver?.observe(screenEl);
+
     // Delay fit to ensure container is ready. Cleared on cleanup so an effect
     // restart can't fit a disposed terminal and flush through the replacement
     // before it has fitted.
@@ -475,14 +726,7 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
         // corrupting the prompt wrap. The ResizeObserver re-fits once visible.
         const el = containerRef.current;
         if (!el || el.clientWidth === 0 || el.clientHeight === 0) return;
-        if (tryFitAndFlush()) {
-          if (isPty) {
-            logResize(terminal.cols, terminal.rows);
-            onResize?.(terminal.cols, terminal.rows);
-          }
-        } else {
-          scheduleFitRetry();
-        }
+        if (!tryFitAndFlush()) scheduleFitRetry();
       } catch {
         // Ignore fit errors
       }
@@ -494,10 +738,18 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
 
     // Handle user input (only in PTY mode)
     if (isPty && onInput) {
+      const userInput = userInputSignal(terminal);
       terminal.onData((data) => {
+        const fromUser = userInput?.take();
+        // Only one attached page may answer the program's queries; on the
+        // others, whatever xterm generated by itself is dropped.
+        const generated = userInput
+          ? !fromUser
+          : (replyMuteRef.current > 0 && TERMINAL_REPLY.test(data)) || FOCUS_REPORTS.has(data);
         if (
           !muteInputRef.current &&
           historyParseMuteRef.current === 0 &&
+          !(generated && !answersQueries(ptySizeRef.current)) &&
           !filterActiveRef.current
         ) {
           onInput(data);
@@ -510,13 +762,9 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
     terminal.onSelectionChange(placeXtermSelection);
     terminal.onScroll(placeXtermSelection);
 
-    // Handle resize (only in PTY mode)
-    if (isPty && onResize) {
-      terminal.onResize(({ cols, rows }) => {
-        logResize(cols, rows);
-        onResize(cols, rows);
-      });
-    }
+    // PTY resizes are sent by syncGeometry, not from terminal.onResize: a
+    // following page resizes its xterm to the driver's size and must not echo
+    // that back as a claim.
 
     return () => {
       clearTimeout(initialFitTimer);
@@ -524,6 +772,7 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
         cancelAnimationFrame(fitRetryRafRef.current);
         fitRetryRafRef.current = null;
       }
+      screenObserver?.disconnect();
       terminal.dispose();
       terminalRef.current = null;
       fitAddonRef.current = null;
@@ -531,11 +780,12 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
       // Disposing drops queued write callbacks — a stuck counter would mute
       // the next terminal instance forever.
       historyParseMuteRef.current = 0;
+      replyMuteRef.current = 0;
       fittedRef.current = false;
       pendingHistRef.current = "";
       pendingLiveRef.current = "";
     };
-  }, [isPty, onInput, onResize, tryFitAndFlush, scheduleFitRetry, logResize, placeXtermSelection]);
+  }, [isPty, onInput, tryFitAndFlush, scheduleFitRetry, placeXtermSelection, applyFollowScale]);
 
   // Write new logs to terminal
   useEffect(() => {
@@ -575,6 +825,12 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
       }
     }
     lastLogIndexRef.current = logs.length;
+    // Output from a PTY another page sized must be parsed at that size, even
+    // while hidden; the broadcast may land in the same render as this output.
+    const shared = ptySizeRef.current;
+    if (isPty && fittedRef.current && shared && shared.owner !== "you" && pendingHistorical + pendingLive) {
+      resizeToShared(shared);
+    }
     // Before the first fit, PTY bytes are buffered instead of written (see
     // fittedRef above). Non-PTY output is plain-ish stdout/stderr whose soft
     // wraps reflow fine on resize, and can be arbitrarily large — write it
@@ -590,7 +846,7 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
     if (pendingHistorical || pendingLive) {
       writeToTerminal(pendingHistorical, pendingLive);
     }
-  }, [logs, isPty, writeToTerminal]);
+  }, [logs, isPty, writeToTerminal, resizeToShared]);
 
   // Apply live terminal settings changes (font, scrollback) without remounting
   useEffect(() => {
@@ -599,12 +855,29 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
     terminal.options.fontSize = terminalSettings.fontSize;
     terminal.options.fontFamily = terminalSettings.fontFamily;
     terminal.options.scrollback = terminalSettings.scrollback;
-    try {
-      fitAddonRef.current?.fit();
-    } catch {
-      // Ignore fit errors
-    }
-  }, [terminalSettings.fontSize, terminalSettings.fontFamily, terminalSettings.scrollback]);
+    // Through syncGeometry, not fit(): this runs on mount and whenever the
+    // settings load, including for terminals hidden behind another tab.
+    if (fittedRef.current) syncGeometry();
+  }, [terminalSettings.fontSize, terminalSettings.fontFamily, terminalSettings.scrollback, syncGeometry]);
+
+  // The shared size or its driver changed, or the hub answered for the first
+  // time: follow it, or drive if nobody has sized the terminal yet.
+  useEffect(() => {
+    sentSizeRef.current = null;
+    if (fittedRef.current) syncGeometry();
+    else tryFitAndFlush();
+  }, [ptySize, syncGeometry, tryFitAndFlush]);
+
+  // A background browser tab sends nothing; once it is in front again, a
+  // terminal nobody has sized yet is sized from here.
+  useEffect(() => {
+    if (!isPty) return;
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && fittedRef.current) syncGeometry();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [isPty, syncGeometry]);
 
   // Hand the enlarged terminal keyboard focus so the user can type right away;
   // the fit itself is driven by the ResizeObserver reacting to the new size.
@@ -694,7 +967,7 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
         const el = containerRef.current;
         if (!el || el.clientWidth === 0 || el.clientHeight === 0) return;
         if (fittedRef.current) {
-          fitAddonRef.current?.fit();
+          syncGeometry();
         } else if (!tryFitAndFlush()) {
           scheduleFitRetry();
         }
@@ -708,7 +981,7 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
     return () => {
       resizeObserver.disconnect();
     };
-  }, [tryFitAndFlush, scheduleFitRetry]);
+  }, [tryFitAndFlush, scheduleFitRetry, syncGeometry]);
 
   const statusLabel =
     status === "closed" && exitCode !== null
@@ -800,11 +1073,35 @@ convertEol: true, // Convert \n to \r\n for proper line handling on macOS
         >
           {/* opacity (not visibility/display) keeps the container measurable for
               fit() and xterm's renderer active while concealed pre-reveal. */}
+          {/* Typing, pasting or clicking here takes the shared size over.
+              While following, a larger size is shrunk to fit (applyFollowScale). */}
           <div
             ref={containerRef}
             onPointerDown={handleXtermPointerDown}
-            className={cn("h-full w-full", !revealed && "opacity-0")}
+            onKeyDownCapture={handleKeyDownCapture}
+            onPasteCapture={claimIfFollowing}
+            className={cn("h-full w-full", following && "overflow-hidden", !revealed && "opacity-0")}
           />
+          {following && ptySize && revealed && !filterResult && (
+            <div
+              data-testid="pty-size-follow-badge"
+              className="absolute bottom-2 right-3 z-10 flex items-center gap-2 rounded border border-zinc-700/60 bg-zinc-900/80 px-2 py-1 text-[11px] text-zinc-400 backdrop-blur-sm"
+            >
+              <span>
+                {ptySize.cols}×{ptySize.rows} · sized by another window
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  claimIfFollowing();
+                  terminalRef.current?.focus();
+                }}
+                className="text-zinc-200 underline-offset-2 hover:underline"
+              >
+                Use this window
+              </button>
+            </div>
+          )}
           {xtermSelection && !filterResult && (
             <SelectionCopyButton anchor={xtermSelection} onCopy={copyXtermSelection} />
           )}

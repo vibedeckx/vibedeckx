@@ -29,7 +29,7 @@ function TerminalInstance({
   onExit: (id: string) => void;
   active: boolean;
 }) {
-  const { logs, sendInput, sendResize, exitCode, replayingHistory } = useExecutorLogs(terminalId);
+  const { logs, sendInput, sendResize, exitCode, replayingHistory, ptySize } = useExecutorLogs(terminalId);
 
   // Each mounted terminal owns its focus handle; hidden shells never take focus.
   const focusHandleRef = useRef<TerminalFocusHandle | null>(null);
@@ -51,6 +51,7 @@ function TerminalInstance({
       className="h-full rounded-none border-0"
       onInput={sendInput}
       onResize={sendResize}
+      ptySize={ptySize}
       muteInput={replayingHistory}
       focusHandle={focusHandleRef}
     />

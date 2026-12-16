@@ -108,7 +108,7 @@ export function ExecutorItem({
     opacity: isDragging ? 1 : undefined,
   };
 
-  const { logs, status, exitCode, isPty, replayingHistory, sendInput, sendResize } = useExecutorProcessLogs(localProcessId, executorMode);
+  const { logs, status, exitCode, isPty, replayingHistory, sendInput, sendResize, ptySize } = useExecutorProcessLogs(localProcessId, executorMode);
 
   // Sync local process ID with executor's current process.
   // Only update when a NEW process starts — don't clear to null when the process
@@ -344,6 +344,7 @@ export function ExecutorItem({
                 isPty={isPty}
                 onInput={sendInput}
                 onResize={sendResize}
+                ptySize={ptySize}
                 muteInput={replayingHistory}
                 processId={localProcessId}
                 executorId={executor.id}

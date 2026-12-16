@@ -3,6 +3,7 @@ import WebSocket from "ws";
 import type { FastifyInstance } from "fastify";
 import type { LogMessage, InputMessage } from "../process-manager.js";
 import { VirtualWsAdapter } from "../virtual-ws-adapter.js";
+import type { PtySizeView } from "../pty-size-registry.js";
 
 // Re-export so callers can import from this module if preferred.
 export type { LogMessage, InputMessage };
@@ -13,6 +14,12 @@ export type StreamMessage =
   | LogMessage
   | { type: "init"; isPty: boolean }
   | { type: "history_end" }
+  /**
+   * Shared PTY geometry (see pty-size-registry.ts). Hub→browser only: the hub
+   * is the one place that sees every page attached to a process, so it is
+   * authoritative and drops any such frame a worker might send.
+   */
+  | ({ type: "pty_size" } & PtySizeView)
   /**
    * `retryable` marks a failure that is about the transport, not the process:
    * the process may well still be alive and streaming on its worker, we just
@@ -182,6 +189,9 @@ export function attachRemoteProcessStream(
         // stream content. The browser-facing socket has its own heartbeat, so
         // this one stops here rather than reaching terminal clients.
         if ("keepalive" in parsed) return;
+        // The hub owns shared PTY geometry; a worker's own view of it (one
+        // client: this hub) would only mislead the browser.
+        if (parsed.type === "pty_size") return;
         send(parsed);
 
         if (parsed.type === "finished" || parsed.type === "error") terminalSignalSent = true;

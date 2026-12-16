@@ -776,18 +776,43 @@ export type LogMessage =
   // `retryable` means the transport failed, not the process — the server could
   // not reach the worker. Re-subscribing later may well succeed.
   | { type: "error"; message: string; retryable?: boolean }
-  | { type: "history_end" };
+  | { type: "history_end" }
+  // Shared PTY geometry: the size every page renders this terminal at, and
+  // whether this page drives it. Kept out of `logs` by both log hooks.
+  | ({ type: "pty_size" } & PtySize);
+
+/**
+ * One PTY has one size. The page the user last acted in drives it ("you");
+ * every other page follows it ("other"). `owner: null` = the driver left; the
+ * size stays and pages keep following it until someone acts.
+ *
+ * Hooks expose `PtySize | null | undefined`: undefined = the hub has not
+ * answered yet (never resize then — another page may be driving), null = the
+ * hub answered and nobody has sized this terminal.
+ */
+export interface PtySize {
+  cols: number;
+  rows: number;
+  owner: "you" | "other" | null;
+  /**
+   * This page answers the program's terminal queries. Exactly one attached
+   * page does: the driver, or the earliest page while nobody drives.
+   */
+  answers: boolean;
+}
 
 export type InputMessage =
   | { type: "input"; data: string }
-  | { type: "resize"; cols: number; rows: number };
+  // `claim`: the user acted in this page — take the size over. Without it
+  // the hub honours the resize only from the page that already drives.
+  | { type: "resize"; cols: number; rows: number; claim?: boolean };
 
 // 多路复用 executor 日志通道
 export type MuxClientMessage =
   | { type: "subscribe"; processId: string }
   | { type: "unsubscribe"; processId: string }
   | { type: "input"; processId: string; data: string }
-  | { type: "resize"; processId: string; cols: number; rows: number };
+  | { type: "resize"; processId: string; cols: number; rows: number; claim?: boolean };
 
 export type MuxServerMessage = { processId: string } & LogMessage;
 

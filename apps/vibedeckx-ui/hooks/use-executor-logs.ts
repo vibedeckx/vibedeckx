@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { getWebSocketUrl, getFreshToken, hasUsableStreamToken, type LogMessage, type InputMessage } from "@/lib/api";
+import { getWebSocketUrl, getFreshToken, hasUsableStreamToken, type LogMessage, type InputMessage, type PtySize } from "@/lib/api";
 
 export type ConnectionStatus = "connecting" | "connected" | "closed" | "error";
 
@@ -17,7 +17,12 @@ export interface UseExecutorLogsResult {
   replayingHistory: boolean;
   clearLogs: () => void;
   sendInput: (data: string) => void;
-  sendResize: (cols: number, rows: number) => void;
+  sendResize: (cols: number, rows: number, claim: boolean) => void;
+  /**
+   * Shared PTY size from the hub. undefined until the hub has answered on the
+   * current connection; null = answered, nobody has sized the terminal.
+   */
+  ptySize: PtySize | null | undefined;
 }
 
 export function useExecutorLogs(processId: string | null, resetKey?: string): UseExecutorLogsResult {
@@ -26,8 +31,8 @@ export function useExecutorLogs(processId: string | null, resetKey?: string): Us
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [isPty, setIsPty] = useState<boolean>(false);
   const [replayingHistory, setReplayingHistory] = useState<boolean>(true);
+  const [ptySize, setPtySize] = useState<PtySize | null | undefined>(undefined);
   const wsRef = useRef<WebSocket | null>(null);
-  const pendingResizeRef = useRef<{ cols: number; rows: number } | null>(null);
   const reconnectAttemptRef = useRef(0);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const finishedRef = useRef(false);
@@ -45,14 +50,13 @@ export function useExecutorLogs(processId: string | null, resetKey?: string): Us
     }
   }, []);
 
-  const sendResize = useCallback((cols: number, rows: number) => {
+  // Not queued while disconnected: a size measured before the hub has said
+  // who drives could take the terminal from the page that does. The
+  // terminal re-syncs (and resends if it drives) once `ptySize` is known.
+  const sendResize = useCallback((cols: number, rows: number, claim: boolean) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      const message: InputMessage = { type: "resize", cols, rows };
+      const message: InputMessage = { type: "resize", cols, rows, claim };
       wsRef.current.send(JSON.stringify(message));
-    } else {
-      // Queue resize for when WebSocket connects — FitAddon often
-      // calculates dimensions before the connection is established
-      pendingResizeRef.current = { cols, rows };
     }
   }, []);
 
@@ -66,6 +70,7 @@ export function useExecutorLogs(processId: string | null, resetKey?: string): Us
     setLogs([]);
     setExitCode(null);
     setIsPty(false);
+    setPtySize(undefined);
     finishedRef.current = false;
     reconnectAttemptRef.current = 0;
 
@@ -122,14 +127,8 @@ export function useExecutorLogs(processId: string | null, resetKey?: string): Us
 
         // Clear stale logs before historical replay to prevent duplicates
         setLogs([]);
-
-        // Send any resize that was queued before the connection opened
-        if (pendingResizeRef.current) {
-          const { cols, rows } = pendingResizeRef.current;
-          const message: InputMessage = { type: "resize", cols, rows };
-          ws.send(JSON.stringify(message));
-          pendingResizeRef.current = null;
-        }
+        // Who drives is unknown again until this connection's frames arrive.
+        setPtySize(undefined);
       };
 
       ws.onmessage = (event) => {
@@ -137,7 +136,12 @@ export function useExecutorLogs(processId: string | null, resetKey?: string): Us
         try {
           const msg: LogMessage = JSON.parse(event.data);
 
-          if (msg.type === "init") {
+          if (msg.type === "pty_size") {
+            setPtySize({ cols: msg.cols, rows: msg.rows, owner: msg.owner, answers: msg.answers });
+          } else if (msg.type === "init") {
+            // The hub sends a known size before init, so none by now means
+            // nobody has sized this terminal.
+            setPtySize((prev) => (prev === undefined ? null : prev));
             setIsPty(msg.isPty);
             setReplayingHistory(true);
             console.log(`[useExecutorLogs] init received, setReplayingHistory(true)`);
@@ -247,5 +251,5 @@ export function useExecutorLogs(processId: string | null, resetKey?: string): Us
     };
   }, [processId, resetKey]);
 
-  return { logs, status, exitCode, isPty, replayingHistory, clearLogs, sendInput, sendResize };
+  return { logs, status, exitCode, isPty, replayingHistory, clearLogs, sendInput, sendResize, ptySize };
 }

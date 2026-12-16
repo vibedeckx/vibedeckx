@@ -15,6 +15,7 @@ import { proxyToRemoteAuto } from "../utils/remote-proxy.js";
 import { coverageAdmitsReplay } from "../remote-patch-cache.js";
 import { attachWsHeartbeat } from "../utils/ws-heartbeat.js";
 import { ProjectChatNotFoundError } from "../project-chat-manager.js";
+import { PtySizeRegistry } from "../pty-size-registry.js";
 import "../server-types.js";
 
 export function resolveRemoteReplayCursor(
@@ -50,6 +51,10 @@ export function restoreRunningRemoteStreams(
 }
 
 const routes: FastifyPluginAsync = async (fastify) => {
+  // One PTY size per process, driven by the page the user last acted in and
+  // followed by every other page (both executor log endpoints share it).
+  const ptySizes = new PtySizeRegistry();
+
   // When a reverse-connect tunnel comes back online, re-establish persistent
   // remote WS connections for any cached sessions that belong to that server.
   fastify.reverseConnectManager.setStatusChangeHandler((remoteServerId, status) => {
@@ -194,6 +199,10 @@ const routes: FastifyPluginAsync = async (fastify) => {
         };
         const onTerminal = () => { try { socket.close(); } catch { /* already closed */ } };
 
+        // Before the stream attaches, so a known size reaches the page ahead
+        // of the history it should be rendered at.
+        const ptySize = ptySizes.attach(processId, (view) => send({ type: "pty_size", ...view }));
+
         const handle = processId.startsWith("remote-")
           ? attachRemoteProcessStream(fastify, processId, send, onTerminal)
           : attachLocalProcessStream(fastify, processId, send, onTerminal);
@@ -206,9 +215,16 @@ const routes: FastifyPluginAsync = async (fastify) => {
                 // PTY resizes are replayed forever via the shell's prompt
                 // redraw, so record who asked for what: this is the only
                 // vantage point that sees every client attached to a process.
+                const accepted = ptySize.resize(message.cols, message.rows, message.claim === true);
                 console.log(
-                  `[WebSocket] resize ${processId} → ${message.cols}x${message.rows} ip=${req.ip} ua=${req.headers["user-agent"] ?? "?"}`
+                  `[WebSocket] resize ${processId} → ${message.cols}x${message.rows}` +
+                    `${message.claim ? " claim" : ""}${accepted ? "" : " REJECTED"} ip=${req.ip} ua=${req.headers["user-agent"] ?? "?"}`
                 );
+                if (!accepted) return;
+                // Always as a claim downstream: a worker running this same
+                // registry sees only this hub, and the hub already decided.
+                handle.handleInput({ type: "resize", cols: message.cols, rows: message.rows, claim: true });
+                return;
               }
               handle.handleInput(message);
             }
@@ -220,6 +236,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
         socket.on("close", () => {
           console.log(`[WebSocket] Client disconnected from process ${processId}`);
           stopHeartbeat();
+          ptySize.detach();
           handle.cleanup();
         });
       }
@@ -256,7 +273,11 @@ const routes: FastifyPluginAsync = async (fastify) => {
          * So detach first, then clean up: nothing the teardown emits reaches a
          * client that already stopped listening.
          */
-        type Subscription = { cleanup: () => void; detach: () => void };
+        type Subscription = {
+          cleanup: () => void;
+          detach: () => void;
+          resizeSize: (cols: number, rows: number, claim: boolean) => boolean;
+        };
         const subs = new Map<string, Subscription>();
         const handleInputMap = new Map<string, (msg: InputMessage) => void>();
         // Processes the client currently wants. Read after the ownership await
@@ -308,8 +329,12 @@ const routes: FastifyPluginAsync = async (fastify) => {
           // its own close would fabricate the `finished` this route exists to
           // suppress. Only ever tear down our own entry.
           let self: Subscription | null = null;
+          // Before the stream attaches, so a known size reaches the page ahead
+          // of the history it should be rendered at.
+          const ptySize = ptySizes.attach(processId, (view) => send({ type: "pty_size", ...view }));
           const onTerminal = () => {
             terminated = true;
+            ptySize.detach();
             if (self && subs.get(processId) === self) {
               subs.delete(processId);
               handleInputMap.delete(processId);
@@ -323,7 +348,11 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
           // 仅当流尚未同步终止时登记 cleanup（避免给已终止进程留下陈旧条目）
           if (!terminated) {
-            self = { cleanup: handle.cleanup, detach: () => { detached = true; } };
+            self = {
+              cleanup: handle.cleanup,
+              detach: () => { detached = true; ptySize.detach(); },
+              resizeSize: ptySize.resize,
+            };
             subs.set(processId, self);
             handleInputMap.set(processId, handle.handleInput);
           }
@@ -334,7 +363,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
             const msg = JSON.parse(data.toString()) as
               | { type: "subscribe" | "unsubscribe"; processId: string }
               | { type: "input"; processId: string; data: string }
-              | { type: "resize"; processId: string; cols: number; rows: number };
+              | { type: "resize"; processId: string; cols: number; rows: number; claim?: boolean };
 
             if (msg.type === "subscribe") {
               wanted.add(msg.processId);
@@ -347,10 +376,15 @@ const routes: FastifyPluginAsync = async (fastify) => {
             } else if (msg.type === "input") {
               handleInputMap.get(msg.processId)?.({ type: "input", data: msg.data });
             } else if (msg.type === "resize") {
+              const accepted = subs.get(msg.processId)?.resizeSize(msg.cols, msg.rows, msg.claim === true) ?? false;
               console.log(
-                `[ExecutorMux] resize ${msg.processId} → ${msg.cols}x${msg.rows} ip=${req.ip} ua=${req.headers["user-agent"] ?? "?"}`
+                `[ExecutorMux] resize ${msg.processId} → ${msg.cols}x${msg.rows}` +
+                  `${msg.claim ? " claim" : ""}${accepted ? "" : " REJECTED"} ip=${req.ip} ua=${req.headers["user-agent"] ?? "?"}`
               );
-              handleInputMap.get(msg.processId)?.({ type: "resize", cols: msg.cols, rows: msg.rows });
+              // Always as a claim downstream — see the single-process endpoint.
+              if (accepted) {
+                handleInputMap.get(msg.processId)?.({ type: "resize", cols: msg.cols, rows: msg.rows, claim: true });
+              }
             }
           } catch (error) {
             console.error("[ExecutorMux] Failed to parse client message:", error);

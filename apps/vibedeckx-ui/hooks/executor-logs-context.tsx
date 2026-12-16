@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
-import { getWebSocketUrl, getFreshToken, hasUsableStreamToken, type LogMessage, type MuxClientMessage, type MuxServerMessage } from "@/lib/api";
+import { getWebSocketUrl, getFreshToken, hasUsableStreamToken, type LogMessage, type MuxClientMessage, type MuxServerMessage, type PtySize } from "@/lib/api";
 import type { ConnectionStatus } from "./use-executor-logs";
 import type { UseExecutorLogsResult } from "./use-executor-logs";
 
@@ -29,6 +29,11 @@ export interface ProcessLogState {
   exitCode: number | null;
   isPty: boolean;
   replayingHistory: boolean;
+  /**
+   * Shared PTY size from the hub. undefined until the hub has answered on the
+   * current subscription; null = answered, nobody has sized the terminal.
+   */
+  ptySize: PtySize | null | undefined;
 }
 
 // 模块级常量：未订阅进程的稳定快照（useSyncExternalStore 要求引用稳定）
@@ -38,13 +43,14 @@ const EMPTY_STATE: ProcessLogState = {
   exitCode: null,
   isPty: false,
   replayingHistory: true,
+  ptySize: undefined,
 };
 
 export interface ExecutorLogsStore {
   subscribeProcess: (processId: string) => void;
   unsubscribeProcess: (processId: string) => void;
   sendInput: (processId: string, data: string) => void;
-  sendResize: (processId: string, cols: number, rows: number) => void;
+  sendResize: (processId: string, cols: number, rows: number, claim: boolean) => void;
   /** useSyncExternalStore：订阅某进程状态变化，返回注销函数 */
   onProcessChange: (processId: string, cb: () => void) => () => void;
   /** useSyncExternalStore：读取某进程当前状态（引用稳定，仅在变更时换新对象） */
@@ -127,6 +133,7 @@ export function ExecutorLogsProvider({
     const timer = setTimeout(() => {
       resubscribeTimersRef.current.delete(processId);
       if (!desiredRef.current.has(processId)) return; // unsubscribed meanwhile
+      update(processId, { ptySize: undefined }); // a fresh attachment on the hub
       sendRaw({ type: "subscribe", processId });
     }, totalDelay);
     resubscribeTimersRef.current.set(processId, timer);
@@ -143,10 +150,21 @@ export function ExecutorLogsProvider({
     // now detaches the subscription before tearing down; this covers frames
     // already in flight, and older hubs.
     if (!desiredRef.current.has(processId)) return;
-    if (m.type === "init") {
+    if (m.type === "pty_size") {
+      update(processId, { ptySize: { cols: m.cols, rows: m.rows, owner: m.owner, answers: m.answers } });
+    } else if (m.type === "init") {
       // The stream attached — any retry cycle for this process is over.
       cancelResubscribe(processId);
-      update(processId, { isPty: m.isPty, replayingHistory: true, logs: [], status: "connected" });
+      // The hub sends a known size before init, so none by now means nobody
+      // has sized this terminal.
+      const prevSize = (statesRef.current.get(processId) ?? EMPTY_STATE).ptySize;
+      update(processId, {
+        isPty: m.isPty,
+        replayingHistory: true,
+        logs: [],
+        status: "connected",
+        ptySize: prevSize === undefined ? null : prevSize,
+      });
     } else if (m.type === "history_end") {
       update(processId, { replayingHistory: false });
     } else if (m.type === "finished") {
@@ -190,6 +208,8 @@ export function ExecutorLogsProvider({
         // 重试，把退避计数清零 —— 否则一次 WS 重连会白白吃掉几次重试额度。
         for (const pid of desiredRef.current) {
           cancelResubscribe(pid);
+          // A new connection is a new attachment: who drives is unknown again.
+          update(pid, { ptySize: undefined });
           ws.send(JSON.stringify({ type: "subscribe", processId: pid } satisfies MuxClientMessage));
         }
       };
@@ -288,7 +308,7 @@ export function ExecutorLogsProvider({
       // 保留 state（收起/展开不丢历史），只停止接收
     },
     sendInput: (processId, data) => sendRaw({ type: "input", processId, data }),
-    sendResize: (processId, cols, rows) => sendRaw({ type: "resize", processId, cols, rows }),
+    sendResize: (processId, cols, rows, claim) => sendRaw({ type: "resize", processId, cols, rows, claim }),
     onProcessChange: (processId, cb) => {
       let set = listenersRef.current.get(processId);
       if (!set) { set = new Set(); listenersRef.current.set(processId, set); }
@@ -341,7 +361,7 @@ export function useExecutorProcessLogs(
     [processId, store],
   );
   const sendResize = useCallback(
-    (cols: number, rows: number) => { if (processId) store.sendResize(processId, cols, rows); },
+    (cols: number, rows: number, claim: boolean) => { if (processId) store.sendResize(processId, cols, rows, claim); },
     [processId, store],
   );
 
@@ -351,6 +371,7 @@ export function useExecutorProcessLogs(
     exitCode: state?.exitCode ?? null,
     isPty: state?.isPty ?? false,
     replayingHistory: state?.replayingHistory ?? true,
+    ptySize: state?.ptySize,
     clearLogs,
     sendInput,
     sendResize,
