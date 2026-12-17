@@ -13,7 +13,7 @@ import { proxyStatus, proxyToRemoteAuto } from "../utils/remote-proxy.js";
 import { mapRemoteReviewerCandidate, mapRemoteRun } from "./remote-status-bridge.js";
 import { projectIdFromRemoteSessionId, parseRemoteRunId } from "../remote-ids.js";
 import { bindRemoteSessionMapping, createRemoteWorkflowReviewer, ensureRemoteAgentStream } from "../remote-agent-sessions.js";
-import type { ReviewSpan, WorkflowRun } from "../storage/types.js";
+import type { ReviewSpan, WorkflowRun, WorkflowRunCurrentStep } from "../storage/types.js";
 import { publishRemoteLoopSessions } from "../remote-loop-sessions.js";
 import {
   REPEAT_LOOP_PRESET_KINDS, REPEAT_MAX_ITERATIONS_LIMIT, REPEAT_MAX_MINUTES_LIMIT, RESUME_SCHEDULE_MAX_MS,
@@ -903,7 +903,9 @@ async function routes(fastify: FastifyInstance) {
         };
         const result = await proxyAuto(info, "GET", `/api/path/workflow-runs?${q}`);
         if (!result.ok) return sendProxyFailure(reply, result);
-        const data = result.data as { runs: WorkflowRun[]; reviewedSessionIds?: string[]; awaitingDismissal?: WorkflowRun[] };
+        const data = result.data as {
+          runs: WorkflowRun[]; reviewedSessionIds?: string[]; awaitingDismissal?: WorkflowRun[]; addressingFeedback?: WorkflowRun[];
+        };
         const mapAndTrack = (r: WorkflowRun) => {
           const mapped = mapRemoteRun(r, info.remoteServerId, projectId);
           trackRemoteRun(mapped, { ...info, bareRunId: r.id, projectId });
@@ -911,6 +913,9 @@ async function routes(fastify: FastifyInstance) {
         };
         const runs = (data.runs ?? []).map(mapAndTrack);
         const awaitingDismissal = (data.awaitingDismissal ?? []).map(mapAndTrack);
+        // Completed runs: trackRemoteRun leaves them out of the map, and the
+        // card's End reaches the worker through resolveRemoteRun's id parse.
+        const addressingFeedback = (data.addressingFeedback ?? []).map(mapAndTrack);
         // A loop's sessions are created by the worker; this list is one of
         // the places the hub gets to learn them (remote-loop-sessions.ts).
         await Promise.all(runs.map((r) => publishRemoteLoopSessions(loopPublishDeps(), r)));
@@ -928,11 +933,12 @@ async function routes(fastify: FastifyInstance) {
             ? { reviewedSessionIds: data.reviewedSessionIds.map((id) => prefix + id) }
             : {}),
           awaitingDismissal,
+          addressingFeedback,
         });
       }
       // No machine to ask: nothing can be running.
       logRead(0, "none");
-      return reply.send({ runs: [], reviewedSessionIds: [], awaitingDismissal: [] });
+      return reply.send({ runs: [], reviewedSessionIds: [], awaitingDismissal: [], addressingFeedback: [] });
     });
 
   fastify.get<{ Params: { id: string } }>("/api/workflow-runs/:id", async (req, reply) => {
@@ -1333,13 +1339,27 @@ async function routes(fastify: FastifyInstance) {
     const project =
       (await fastify.storage.projects.getByPath(projectPath)) ??
       (await fastify.storage.projects.getById(`path:${projectPath}`));
-    if (!project) return reply.send({ runs: [], reviewedSessionIds: [], awaitingDismissal: [] });
-    const [runs, reviewedSessionIds, awaitingDismissal] = await Promise.all([
+    if (!project) return reply.send({ runs: [], reviewedSessionIds: [], awaitingDismissal: [], addressingFeedback: [] });
+    const [active, reviewedSessionIds, awaitingDismissal, addressing] = await Promise.all([
       fastify.storage.workflowRuns.getActive(project.id, branch || null),
       fastify.storage.workflowRuns.listReviewedSourceSessions(project.id, branch || null),
       fastify.storage.workflowRuns.getAwaitingDismissal(project.id, branch || null),
+      fastify.storage.workflowRuns.getAddressingFeedback(project.id, branch || null),
     ]);
-    return reply.send({ runs, reviewedSessionIds, awaitingDismissal });
+    // Where each run is right now, from its open dispatch step. Today it is
+    // what tells "the source is applying the feedback" apart from a finished
+    // review; it is the same field a step-based run will report its node by.
+    const open = await fastify.storage.workflowRunSteps.getOpenByRuns([...active, ...addressing].map((r) => r.id));
+    const stepOf = new Map<string, WorkflowRunCurrentStep>();
+    for (const st of open) stepOf.set(st.run_id, { kind: st.kind, role: st.role, session_id: st.session_id }); // latest wins
+    const withStep = (r: WorkflowRun) => ({ ...r, current_step: stepOf.get(r.id) ?? null });
+    return reply.send({
+      runs: active.map(withStep),
+      reviewedSessionIds,
+      awaitingDismissal,
+      // The fix may have ended between the two reads: no open step, no card.
+      addressingFeedback: addressing.map(withStep).filter((r) => r.current_step?.kind === "feedback"),
+    });
   });
 }
 

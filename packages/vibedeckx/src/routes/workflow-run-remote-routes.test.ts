@@ -628,6 +628,37 @@ describe("workflow-run remote proxying (front server)", () => {
     expect(proxyMock.mock.calls[1][3]).toMatchObject({ action: "approve", editedPayload: "edited" });
   });
 
+  it("GET list maps the runs being fixed and their current step into this server's namespace", async () => {
+    makeApp();
+    await app.register(workflowRunRoutes);
+    proxyMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: {
+        runs: [],
+        addressingFeedback: [{ ...bareRun, status: "completed", current_step: { kind: "feedback", role: "source", session_id: "src1" } }],
+      },
+    });
+    const list = await app.inject({ method: "GET", url: "/api/workflow-runs?projectId=p1&branch=dev" });
+    const [fixing] = list.json().addressingFeedback;
+    expect(fixing.id).toBe("remote-srv1-p1-run1");
+    expect(fixing.current_step).toEqual({ kind: "feedback", role: "source", session_id: "remote-srv1-p1-src1" });
+  });
+
+  it("End on a card whose run is being fixed reaches the worker without a tracked handle", async () => {
+    makeApp({ projectId: UUID_PROJECT, serverId: UUID_SERVER });
+    await app.register(workflowRunRoutes);
+    proxyMock.mockResolvedValueOnce({
+      ok: true, status: 200,
+      data: { runs: [], addressingFeedback: [{ ...bareRun, id: UUID_RUN, status: "completed" }] },
+    });
+    await app.inject({ method: "GET", url: `/api/workflow-runs?projectId=${UUID_PROJECT}&branch=dev` });
+    proxyMock.mockResolvedValueOnce({ ok: true, status: 200, data: { run: { ...bareRun, id: UUID_RUN, status: "completed" } } });
+    const end = await app.inject({ method: "POST", url: `/api/workflow-runs/${UUID_RUN_ID}/gate`, payload: { action: "cancel" } });
+    expect(end.statusCode, end.body).toBe(200);
+    expect(proxyMock.mock.calls[1][2]).toBe(`/api/workflow-runs/${UUID_RUN}/gate`);
+  });
+
   it("GET list rewrites the worker's reviewed session ids into this server's namespace", async () => {
     makeApp();
     await app.register(workflowRunRoutes);

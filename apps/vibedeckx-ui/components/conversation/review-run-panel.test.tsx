@@ -23,6 +23,9 @@ vi.mock("@/lib/api", () => ({
   repeatLoopParams: (run: { params?: string | null }) => {
     try { return run.params ? JSON.parse(run.params) : null; } catch { return null; }
   },
+  reviewRunParams: (run: { params?: string | null }) => {
+    try { return run.params ? JSON.parse(run.params) : {}; } catch { return {}; }
+  },
 }));
 vi.mock("@/components/ai-elements/message", () => ({
   MessageResponse: ({ children }: { children?: unknown }) => <div>{String(children ?? "")}</div>,
@@ -151,6 +154,86 @@ describe("ReviewRunPanel review loop", () => {
     expect(buttonNamed("Re-review")).toBeUndefined();
     await act(async () => { buttonNamed("Add round")!.click(); });
     expect(api.workflowRunGate).toHaveBeenCalledWith("r1", "rereview", undefined, { extend: true });
+  });
+
+  describe("while the source applies the feedback", () => {
+    const fixing = {
+      ...runFixture, status: "completed", verdict: "needs-changes", loop_id: "r1", round: 1, max_rounds: 3,
+      current_step: { kind: "feedback", role: "source", session_id: "s-src" },
+    };
+    async function renderFixing(run: Fixture & { params?: string | null; loop_manual?: number }) {
+      resetWorkflowRunsInflightForTests();
+      vi.mocked(api.getActiveWorkflowRuns).mockResolvedValue({ runs: [], addressingFeedback: [run] } as never);
+      await act(async () => {
+        root.render(<ReviewRunPanel projectId="p1" branch="dev" runUpdate={null} streamEpoch={0} />);
+      });
+    }
+
+    it("the loop's card stays up with the round, and says what happens after the fix", async () => {
+      await renderFixing(fixing);
+      expect(container.textContent).toContain("Source session is applying the feedback");
+      expect(container.textContent).toContain("Round 1 / 3");
+      expect(container.textContent).toContain("The reviewer will re-review once the fix is done.");
+      expect(buttonNamed("Send feedback")).toBeUndefined();
+    });
+
+    it("a listed run with no open feedback step is not shown as fixing", async () => {
+      await renderFixing({ ...fixing, current_step: null } as never);
+      expect(container.textContent).not.toContain("applying the feedback");
+      expect(buttonNamed("End loop")).toBeUndefined();
+    });
+
+    it("an active run mid-delivery still reads as sending, not applying", async () => {
+      resetWorkflowRunsInflightForTests();
+      vi.mocked(api.getActiveWorkflowRuns).mockResolvedValue({ runs: [{ ...fixing, status: "sending_feedback" }] } as never);
+      await act(async () => {
+        root.render(<ReviewRunPanel projectId="p1" branch="dev" runUpdate={null} streamEpoch={0} />);
+      });
+      expect(container.textContent).toContain("Sending feedback");
+      expect(container.textContent).not.toContain("applying the feedback");
+    });
+
+    it("delivery outcome unknown keeps its gate: resend or End, not 'applying'", async () => {
+      resetWorkflowRunsInflightForTests();
+      vi.mocked(api.getActiveWorkflowRuns).mockResolvedValue({
+        runs: [{ ...fixing, status: "waiting_feedback", loop_id: null, error: "发送状态未知" }],
+      } as never);
+      await act(async () => {
+        root.render(<ReviewRunPanel projectId="p1" branch="dev" runUpdate={null} streamEpoch={0} />);
+      });
+      expect(container.textContent).not.toContain("applying the feedback");
+      expect(buttonNamed("Send feedback")).toBeDefined();
+      expect(buttonNamed("End")).toBeDefined();
+    });
+
+    it("End loop lets the fix finish and stops the loop", async () => {
+      await renderFixing(fixing);
+      await act(async () => { buttonNamed("End loop")!.click(); });
+      expect(api.cancelWorkflowRun).toHaveBeenCalledWith("r1");
+    });
+
+    it("once ended, the card says so and offers no End", async () => {
+      await renderFixing({ ...fixing, params: JSON.stringify({ stopAfterCurrent: true }) });
+      expect(container.textContent).toContain("loop ends after this");
+      expect(buttonNamed("End loop")).toBeUndefined();
+    });
+
+    it("a manual loop, the last round, or a single review: no promise of an automatic re-review", async () => {
+      await renderFixing({ ...fixing, loop_manual: 1 });
+      expect(container.textContent).toContain("next round will wait for you");
+      act(() => root.unmount());
+      root = createRoot(container);
+      await renderFixing({ ...fixing, round: 3 });
+      expect(container.textContent).toContain("The next round will wait for you once the fix is done.");
+      act(() => root.unmount());
+      root = createRoot(container);
+      await renderFixing({ ...fixing, loop_id: null, round: undefined, max_rounds: undefined });
+      expect(container.textContent).toContain("Source session is applying the feedback");
+      expect(container.textContent).not.toContain("Round");
+      expect(container.textContent).not.toContain("re-review");
+      expect(buttonNamed("End")).toBeUndefined();
+      expect(buttonNamed("End loop")).toBeUndefined();
+    });
   });
 
   it("a re-review that could not be sent stays on the gate and shows the worker's reason", async () => {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, repeatLoopParams, type WorkflowRun, type WorkflowVerdict } from "@/lib/api";
+import { api, repeatLoopParams, reviewRunParams, type WorkflowRun, type WorkflowVerdict } from "@/lib/api";
 import { fetchActiveWorkflowRunsAt } from "@/lib/workflow-runs-fetch";
 import { presetSourceLabel } from "@/lib/loop-presets";
 import { useNotificationInbox } from "@/hooks/notification-inbox-context";
@@ -96,6 +96,12 @@ export function ReviewRunPanel({
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
   /** Finished runs whose card stays until the user closes it (server-side flag, so it survives reloads). */
   const [awaitingDismissal, setAwaitingDismissal] = useState<WorkflowRun[]>([]);
+  /**
+   * Completed reviews whose feedback the source session is still applying. The
+   * run settled when the feedback was delivered; the card stays up until the
+   * source's turn ends, so a loop does not vanish between rounds.
+   */
+  const [addressing, setAddressing] = useState<WorkflowRun[]>([]);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -141,11 +147,12 @@ export function ReviewRunPanel({
     const seq = ++reqSeqRef.current;
     const read = fetchActiveWorkflowRunsAt(projectId, branch, opts);
     try {
-      const [active, toDismiss] = await Promise.all([read.request, read.awaitingDismissal]);
+      const [active, toDismiss, fixing] = await Promise.all([read.request, read.awaitingDismissal, read.addressingFeedback]);
       if (seq !== reqSeqRef.current) return;
       landedRef.current = { at: read.issuedAt, runs: active };
       setRuns(active);
       setAwaitingDismissal(toDismiss);
+      setAddressing(fixing.filter(isApplyingFeedback));
       onRunsChange?.(active);
       // 状态一变,上一条失败提示就过期了(讨论完出了终稿、别处已经发送、run
       // 结束……),留着只会误导。无主提示的 status 恒为 null,状态比较对它是
@@ -177,12 +184,14 @@ export function ReviewRunPanel({
     void refresh({ force });
   }, [refresh, streamEpoch]);
   useEffect(() => { if (runUpdate) void refresh({ force: true }); }, [runUpdate, refresh]);
-  // Polling fallback while a run is active (WS push is best-effort).
+  // Polling fallback while a run is active (WS push is best-effort). A source
+  // applying feedback counts: its turn ending is what takes that card down.
+  const pollWanted = runs.length > 0 || addressing.length > 0;
   useEffect(() => {
-    if (runs.length === 0) return;
+    if (!pollWanted) return;
     const t = setInterval(() => void refresh({ force: true }), 5000);
     return () => clearInterval(t);
-  }, [runs.length, refresh]);
+  }, [pollWanted, refresh]);
   // 唤醒/上线对账。机器休眠后 WS 是僵尸 socket:没有 `Ready`,streamEpoch 不
   // 动,上面那次强制重读不会发生;而睡眠期间的轮询在断网时抛错、被上面的
   // catch 静默吞掉。结果是唤醒后面板停留在睡前快照,用户点的是一张过期卡片,
@@ -268,8 +277,9 @@ export function ReviewRunPanel({
   // 面板也不能因为"零活跃 run"直接消失 —— 否则用户点完只看到卡片凭空不见,
   // 得不到任何交代。它不会被对账清掉(status 恒为 null),所以配一个手动关闭。
   const orphanError = actionError && !activeRuns.some((r) => r.id === actionError.runId)
-    && !awaitingDismissal.some((r) => r.id === actionError.runId) ? actionError : null;
-  if (activeRuns.length === 0 && awaitingDismissal.length === 0 && !orphanError) return null;
+    && !awaitingDismissal.some((r) => r.id === actionError.runId)
+    && !addressing.some((r) => r.id === actionError.runId) ? actionError : null;
+  if (activeRuns.length === 0 && awaitingDismissal.length === 0 && addressing.length === 0 && !orphanError) return null;
 
   return (
     // Reserve space for the conversation. Review cards shrink their feedback
@@ -288,7 +298,7 @@ export function ReviewRunPanel({
           </Button>
         </div>
       )}
-      {[...awaitingDismissal, ...activeRuns].map((run) => run.kind === "repeat" ? (
+      {[...awaitingDismissal, ...addressing, ...activeRuns].map((run) => run.kind === "repeat" ? (
         <LoopCard key={run.id} run={run} busy={busy === run.id}
           error={actionError?.runId === run.id ? actionError.message : null}
           onAction={(action) => act(run.id, action, () =>
@@ -311,6 +321,33 @@ export function ReviewRunPanel({
       ))}
     </div>
   );
+}
+
+/**
+ * The source session is working on this review's feedback. The open step is
+ * the evidence, minus the two states that hold the same step while delivery is
+ * still in question: `sending_feedback` (mid-send) and `waiting_feedback`
+ * (outcome unknown — the user checks, then resends or ends; its gate stays).
+ */
+export function isApplyingFeedback(run: WorkflowRun): boolean {
+  return run.current_step?.kind === "feedback" && run.current_step.role === "source"
+    && run.status !== "sending_feedback" && run.status !== "waiting_feedback";
+}
+
+/**
+ * What happens once the source finishes applying a loop round's feedback —
+ * mirrors the engine: a `ship` round opens no next round (nextRoundGate), and
+ * the next round starts by itself only for a clear needs-changes within the
+ * cap while the user has not stepped in (claimStep + autoRereview).
+ */
+export function afterFixText(run: WorkflowRun): string {
+  if (run.verdict === "ship") return "The reviewer said ship, so the loop ends after this fix.";
+  if (run.loop_manual) return "You stepped into this loop, so the next round will wait for you.";
+  const nextRound = (run.round ?? 1) + 1;
+  if (run.verdict === "needs-changes" && run.max_rounds != null && nextRound <= run.max_rounds) {
+    return "The reviewer will re-review once the fix is done.";
+  }
+  return "The next round will wait for you once the fix is done.";
 }
 
 const REVIEW_STATUS_TEXT: Partial<Record<WorkflowRun["status"], string>> = {
@@ -339,14 +376,22 @@ export function ReviewCard({ run, busy, error, editing, draft, onDraftChange, on
   onAction: (action: "cancel" | "finalize" | "accept" | "approve" | "rereview", opts?: { extend?: boolean }) => void;
 }) {
   const waitingOnYou = run.status === "waiting_feedback" || run.status === "waiting_rereview" || run.status === "discussing";
-  const working = run.status === "preparing" || run.status === "waiting_reviewer" || run.status === "sending_feedback";
+  // The source is applying the feedback: the run's open step says so, not its
+  // status (today the run is already `completed` then; a step-based run will
+  // still be live). `sending_feedback` has the same step open mid-delivery.
+  const fixing = isApplyingFeedback(run);
+  const working = run.status === "preparing" || run.status === "waiting_reviewer" || run.status === "sending_feedback" || fixing;
+  const isLoop = !!run.loop_id;
+  const endingAfterFix = fixing && reviewRunParams(run).stopAfterCurrent === true;
   const tone = waitingOnYou ? "bg-amber-500" : "bg-sky-500";
   const round = roundLabel(run);
   const overCap = isOverRoundCap(run);
   const verdict = run.verdict ? VERDICT_LABEL[run.verdict] : null;
   const feedback = draft ?? run.feedback_snapshot ?? "";
   const meta = { fontSize: "var(--conv-font-size, 12px)" };
-  const statusText = REVIEW_STATUS_TEXT[run.status];
+  const statusText = fixing
+    ? (endingAfterFix ? "Source session is applying the feedback — loop ends after this" : "Source session is applying the feedback…")
+    : REVIEW_STATUS_TEXT[run.status];
   return (
     // Match the panel cap, leaving room for its vertical padding and border.
     <div className="flex max-h-[calc(50vh-1.375rem)] flex-col gap-2.5 rounded-lg border bg-background/70 p-3 shadow-xs" style={{ fontSize: "var(--conv-font-size, 14px)" }}>
@@ -366,14 +411,19 @@ export function ReviewCard({ run, busy, error, editing, draft, onDraftChange, on
               {run.review_focus || "Code review"}
             </div>
           </div>
-          <Hint label="End this review">
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => onAction("cancel")}
-              className="shrink-0 text-muted-foreground hover:text-destructive">
-              {/* "End" has no descenders, so its ink sits above the line box's
-                  centre; lift the icon to match the visible text. */}
-              <X className="h-3 w-3 -translate-y-px" />End
-            </Button>
-          </Hint>
+          {/* While the source applies the feedback there is nothing left to end
+              in a single review, and a loop can only be told not to go on:
+              the fix itself belongs to the source session. */}
+          {(!fixing || (isLoop && !endingAfterFix)) && (
+            <Hint label={fixing ? "Let this fix finish, then stop the loop" : "End this review"}>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => onAction("cancel")}
+                className="shrink-0 text-muted-foreground hover:text-destructive">
+                {/* "End" has no descenders, so its ink sits above the line box's
+                    centre; lift the icon to match the visible text. */}
+                <X className="h-3 w-3 -translate-y-px" />{fixing ? "End loop" : "End"}
+              </Button>
+            </Hint>
+          )}
         </div>
         {/* The status line spans the full card width (below the End button) so
             the round count can sit under the End button; pr-2.5 matches that
@@ -397,6 +447,11 @@ export function ReviewCard({ run, busy, error, editing, draft, onDraftChange, on
       {run.status === "preparing" && (
         <div className="shrink-0 rounded-md bg-muted/50 px-2.5 py-1.5 text-muted-foreground" style={meta}>
           Distilling context and starting the reviewer
+        </div>
+      )}
+      {fixing && isLoop && !endingAfterFix && (
+        <div className="shrink-0 rounded-md bg-muted/50 px-2.5 py-1.5 text-muted-foreground" style={meta}>
+          {afterFixText(run)}
         </div>
       )}
       {run.status === "discussing" && (

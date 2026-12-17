@@ -49,6 +49,13 @@ export function useReviewerRun(
     session && session.projectId === projectId && session.branch === branch ? session.id : null;
   const [run, setRun] = useState<WorkflowRun | null>(null);
   const frameSeqRef = useRef(0);
+  /**
+   * Runs a frame reported finished. A terminal frame says nothing about any
+   * OTHER run this reviewer may serve (it is reused across reviews), so it
+   * must not void a REST read the way a live frame does — it only rules its
+   * own run out of whatever that read returns.
+   */
+  const endedRunIdsRef = useRef(new Set<string>());
   const seededEpochRef = useRef<number | null>(null);
 
   const [seenFrame, setSeenFrame] = useState<{ runUpdate: WorkflowRun | null; sessionId: string | null }>({
@@ -57,8 +64,12 @@ export function useReviewerRun(
   });
   if (seenFrame.runUpdate !== runUpdate || seenFrame.sessionId !== sessionId) {
     setSeenFrame({ runUpdate, sessionId });
-    if (runUpdate && runUpdate.reviewer_session_id === sessionId) {
-      setRun(RUN_ACTIVE.has(runUpdate.status) ? runUpdate : null);
+    if (runUpdate && sessionId && runUpdate.reviewer_session_id === sessionId) {
+      // A reviewer is reused across reviews, so a terminal frame may be an
+      // earlier review's late news (e.g. its source finishing the fix) while
+      // this session already serves a newer one: it only clears its own run.
+      if (RUN_ACTIVE.has(runUpdate.status)) setRun(runUpdate);
+      else setRun((held) => (held && held.id !== runUpdate.id ? held : null));
     }
   }
 
@@ -66,8 +77,11 @@ export function useReviewerRun(
   // frame-wins 判断使用。Layout effect 确保同步在 commit 任务内执行,
   // 避免 REST .then 在 ref bump 前读取到陈旧值。
   useLayoutEffect(() => {
-    if (runUpdate && runUpdate.reviewer_session_id === sessionId) {
-      frameSeqRef.current++;
+    // `sessionId` null (no session, or one from another workspace) must not
+    // match the null reviewer of a re-review gate that has not started yet.
+    if (runUpdate && sessionId && runUpdate.reviewer_session_id === sessionId) {
+      if (RUN_ACTIVE.has(runUpdate.status)) frameSeqRef.current++;
+      else endedRunIdsRef.current.add(runUpdate.id);
     }
   }, [runUpdate, sessionId]);
 
@@ -94,7 +108,7 @@ export function useReviewerRun(
     void fetchActiveWorkflowRuns(projectId, branch, { force })
       .then((runs) => {
         if (stale || frameSeqRef.current !== seqAtStart) return; // frame-wins
-        setRun(runs.find((r) => r.reviewer_session_id === sessionId) ?? null);
+        setRun(runs.find((r) => r.reviewer_session_id === sessionId && !endedRunIdsRef.current.has(r.id)) ?? null);
       })
       .catch(() => { /* transient — 帧仍会驱动 */ });
     return () => { stale = true; };

@@ -1965,6 +1965,177 @@ describe("WorkflowEngine", () => {
       expect(engine3.isSessionInActiveRun("s-src")).toBe(true);
     });
 
+    describe("while the source applies the feedback", () => {
+      const addressing = async () => (await storage.workflowRuns.getAddressingFeedback("p1", "dev")).map((r) => r.id);
+      const feedbackStep = async (runId: string) =>
+        (await storage.workflowRunSteps.listByRun(runId)).find((st) => st.kind === "feedback");
+
+      it("the run is listed as addressing feedback from delivery until the source's turn ends", async () => {
+        const run = await startLoop();
+        await reviewerVerdict(run, CANNOT);
+        expect(await addressing()).toEqual([]);
+        await engine.approveFeedback(run.id);
+        expect(await statusOf(run.id)).toBe("completed");
+        expect(await addressing()).toEqual([run.id]);
+        const open = await storage.workflowRunSteps.getOpenByRuns([run.id]);
+        expect(open).toMatchObject([{ kind: "feedback", role: "source", session_id: "s-src" }]);
+
+        sourceAppliesFeedback();
+        await gateOf(run.id, 2);
+        expect(await addressing()).toEqual([]);
+      });
+
+      it("single-pass reviews too", async () => {
+        const run = await start();
+        await reviewerVerdict(run, NEEDS);
+        await engine.approveFeedback(run.id);
+        expect(await addressing()).toEqual([run.id]);
+        sourceAppliesFeedback();
+        await vi.waitFor(async () => expect(await addressing()).toEqual([]));
+      });
+
+      it("End during the fix: the fix finishes, and no next round opens after it", async () => {
+        const run = await startLoop();
+        await reviewerVerdict(run, CANNOT);
+        await engine.approveFeedback(run.id);
+        const ended = await engine.cancelRun(run.id);
+        expect(ended).toMatchObject({ id: run.id, status: "completed" });
+        expect(JSON.parse(ended!.params!)).toEqual({ stopAfterCurrent: true });
+        // Still fixing: the card stays, and says the loop ends after this.
+        expect(await addressing()).toEqual([run.id]);
+        expect((await feedbackStep(run.id))?.status).toBe("dispatched");
+
+        sourceAppliesFeedback();
+        await vi.waitFor(async () => expect((await feedbackStep(run.id))?.status).toBe("claimed"));
+        await settle();
+        expect(await activeRuns()).toHaveLength(0);
+        expect(await addressing()).toEqual([]);
+        // Ending twice is harmless.
+        await expect(engine.cancelRun(run.id)).resolves.toMatchObject({ status: "completed" });
+      });
+
+      it("End from the round's card after the next round opened (manual gate) cancels that round", async () => {
+        const run = await startLoop();
+        await reviewerVerdict(run, CANNOT);
+        await engine.approveFeedback(run.id);
+        sourceAppliesFeedback();
+        const gate = await gateOf(run.id, 2);
+        expect(gate.status).toBe("waiting_rereview");
+        // A stale card: it still names round 1, whose fix has been claimed.
+        await expect(engine.cancelRun(run.id)).resolves.toMatchObject({ id: run.id, status: "completed" });
+        expect(await statusOf(gate.id)).toBe("cancelled");
+      });
+
+      it("…and when the next round is already re-reviewing on its own", async () => {
+        const run = await startLoop();
+        await storage.agentSessions.updateStatus("s-rev", "stopped"); // between turns, as after each verdict
+        emitCompleted("s-rev", reviewerTurnEnd(NEEDS));
+        // Unattended: the feedback went out by itself.
+        await vi.waitFor(async () => expect(await addressing()).toEqual([run.id]));
+        sourceAppliesFeedback();
+        const gate = await gateOf(run.id, 2);
+        await vi.waitFor(async () => expect(await statusOf(gate.id)).toBe("waiting_reviewer"));
+        await engine.cancelRun(run.id);
+        expect(await statusOf(gate.id)).toBe("cancelled");
+      });
+
+      it("…and when the next round is itself applying its feedback, it ends after that fix", async () => {
+        const run = await startLoop();
+        await storage.agentSessions.updateStatus("s-rev", "stopped");
+        emitCompleted("s-rev", reviewerTurnEnd(NEEDS));
+        await vi.waitFor(async () => expect(await addressing()).toEqual([run.id]));
+        sourceAppliesFeedback();
+        const round2 = await gateOf(run.id, 2);
+        await vi.waitFor(async () => expect(await statusOf(round2.id)).toBe("waiting_reviewer"));
+        // Round 2 says needs-changes too: its feedback goes out by itself, and the source is fixing again.
+        await storage.agentSessions.updateStatus("s-rev", "stopped");
+        emitCompleted("s-rev", reviewerTurnEnd(NEEDS));
+        await vi.waitFor(async () => expect(await addressing()).toEqual([round2.id]));
+
+        await engine.cancelRun(run.id); // round 1's stale card
+        expect(JSON.parse((await storage.workflowRuns.getById(round2.id))!.params!)).toEqual({ stopAfterCurrent: true });
+        expect((await feedbackStep(round2.id))?.status).toBe("dispatched"); // the fix itself goes on
+
+        sourceAppliesFeedback();
+        await vi.waitFor(async () => expect((await feedbackStep(round2.id))?.status).toBe("claimed"));
+        await settle();
+        expect(await activeRuns()).toHaveLength(0); // no round 3
+      });
+
+      it("End racing the fix's completion: whichever read the claim lands between, no next round starts", async () => {
+        const run = await startLoop();
+        await reviewerVerdict(run, CANNOT);
+        await engine.approveFeedback(run.id);
+        // The fix completes (claim + gate, one transaction) in the middle of
+        // cancelRun: right after its first read of either kind.
+        let raced = false;
+        const completeFixNow = async () => {
+          if (raced) return;
+          raced = true;
+          sourceAppliesFeedback();
+          await gateOf(run.id, 2);
+        };
+        const steps = storage.workflowRunSteps;
+        const listByRun = steps.listByRun.bind(steps);
+        const getLoopRound = storage.workflowRuns.getLoopRound.bind(storage.workflowRuns);
+        const listSpy = vi.spyOn(steps, "listByRun").mockImplementation(async (id) => {
+          const out = await listByRun(id);
+          if (id === run.id) await completeFixNow();
+          return out;
+        });
+        const roundSpy = vi.spyOn(storage.workflowRuns, "getLoopRound").mockImplementation(async (loopId, round) => {
+          const out = await getLoopRound(loopId, round);
+          await completeFixNow();
+          return out;
+        });
+        try {
+          await engine.cancelRun(run.id);
+        } finally {
+          listSpy.mockRestore();
+          roundSpy.mockRestore();
+        }
+        expect(raced).toBe(true);
+        await settle();
+        expect(await activeRuns()).toHaveLength(0);
+      });
+
+      it("End landing between the claim's read and its commit still cancels the gate", async () => {
+        const run = await startLoop();
+        await reviewerVerdict(run, CANNOT);
+        await engine.approveFeedback(run.id);
+        // The End read the run while its fix was still open…
+        const stale = (await storage.workflowRuns.getById(run.id))!;
+        sourceAppliesFeedback();
+        const gate = await gateOf(run.id, 2);
+        // …and its flag write lands only once the gate exists (driven directly: too narrow to stage).
+        await (engine as unknown as { stopLoopAfterFix(r: typeof stale): Promise<unknown> }).stopLoopAfterFix(stale);
+        expect(await statusOf(gate.id)).toBe("cancelled");
+      });
+
+      it("a stopped fix turn abandons the step: no stuck card, no next round", async () => {
+        const run = await startLoop();
+        await reviewerVerdict(run, CANNOT);
+        await engine.approveFeedback(run.id);
+        sourceEntries.push({ type: "turn_end", timestamp: 2, outcome: "stopped" } as AgentMessage);
+        bus.emit({ type: "session:status", projectId: "p1", branch: "dev", sessionId: "s-src", status: "stopped" });
+        await vi.waitFor(async () => expect((await feedbackStep(run.id))?.status).toBe("abandoned"));
+        expect(await addressing()).toEqual([]);
+        expect(await activeRuns()).toHaveLength(0);
+      });
+
+      it("going idle after a completed fix leaves the claim to taskCompleted", async () => {
+        const run = await startLoop();
+        await reviewerVerdict(run, CANNOT);
+        await engine.approveFeedback(run.id);
+        sourceEntries.push({ type: "assistant", content: "Applied.", timestamp: 1 }, { type: "turn_end", timestamp: 2, outcome: "completed" } as AgentMessage);
+        bus.emit({ type: "session:status", projectId: "p1", branch: "dev", sessionId: "s-src", status: "stopped" });
+        await settle();
+        expect((await feedbackStep(run.id))?.status).toBe("dispatched");
+        emitCompleted("s-src", sourceEntries.length - 1);
+        await gateOf(run.id, 2);
+      });
+    });
+
     describe("unattended within the cap", () => {
       const outbox = async () => (await storage.notificationOutbox.listAfter(0, 100)).filter((r) => r.workflow_run_id);
       const reviewReady = async (runId: string) => (await outbox()).filter((r) => r.kind === "review_ready" && r.workflow_run_id === runId);

@@ -41,7 +41,11 @@ function makeApp(overrides: { engine?: Record<string, unknown>; runs?: Record<st
       getAwaitingDismissal: async () => [],
       getById: async (id: string) => (id === "r1" ? run : undefined),
       listReviewedSourceSessions: async () => ["s-src"],
+      getAddressingFeedback: async () => [],
       ...(overrides.runs ?? {}),
+    },
+    workflowRunSteps: {
+      getOpenByRuns: async () => [],
     },
   } as never);
   app.decorate("workflowEngine", {
@@ -217,7 +221,7 @@ describe("workflow-run-routes", () => {
     await app.register(workflowRunRoutes);
     const res = await app.inject({ method: "GET", url: "/api/workflow-runs?projectId=p1&branch=dev" });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ runs: [], reviewedSessionIds: [], awaitingDismissal: [] });
+    expect(res.json()).toEqual({ runs: [], reviewedSessionIds: [], awaitingDismissal: [], addressingFeedback: [] });
   });
 
   it("dismiss closes a finished loop's card locally (the same route serves the worker side)", async () => {
@@ -477,6 +481,25 @@ describe("workflow-run-routes", () => {
     expect(missing.statusCode).toBe(404);
     const busy = await app.inject({ method: "POST", url: "/api/path/workflow-runs", payload: { sourceSessionId: "s-src" } });
     expect(busy.statusCode).toBe(409);
+  });
+
+  it("path GET reports each run's open step, and the runs whose feedback is being applied", async () => {
+    const done = { ...run, id: "r2", status: "completed" };
+    // r3's fix ended between the two reads: its step is no longer open.
+    const justEnded = { ...run, id: "r3", status: "completed" };
+    const app = makeApp({ runs: { getAddressingFeedback: async () => [done, justEnded] } });
+    (app as unknown as { storage: { workflowRunSteps: unknown } }).storage.workflowRunSteps = {
+      getOpenByRuns: async () => [
+        { run_id: "r1", kind: "reviewer_prompt", role: "reviewer", session_id: "s-rev" },
+        { run_id: "r2", kind: "feedback", role: "source", session_id: "s-src" },
+      ],
+    };
+    await app.register(workflowRunRoutes);
+    const res = await app.inject({ method: "GET", url: "/api/path/workflow-runs?path=%2Ftmp%2Fp&branch=dev" });
+    expect(res.json().runs[0].current_step).toEqual({ kind: "reviewer_prompt", role: "reviewer", session_id: "s-rev" });
+    expect(res.json().addressingFeedback).toEqual([
+      { ...done, current_step: { kind: "feedback", role: "source", session_id: "s-src" } },
+    ]);
   });
 
   it("path GET lists active runs for a path-resolved project", async () => {

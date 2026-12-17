@@ -52,6 +52,23 @@ export const createWorkflowRunRepos = (kdb: Kysely<DB>): Pick<Storage, "workflow
         .execute();
       return rows.map(asRun);
     },
+    getAddressingFeedback: async (projectId, branch) => {
+      const rows = await kdb
+        .selectFrom("workflow_runs").selectAll("workflow_runs")
+        .where("workflow_runs.project_id", "=", projectId)
+        .where("workflow_runs.branch", "is", branch)
+        .where("workflow_runs.kind", "=", "review")
+        .where("workflow_runs.status", "=", "completed")
+        .where((eb) => eb.exists(
+          eb.selectFrom("workflow_run_steps").select("workflow_run_steps.id")
+            .whereRef("workflow_run_steps.run_id", "=", "workflow_runs.id")
+            .where("workflow_run_steps.kind", "=", "feedback")
+            .where("workflow_run_steps.status", "=", "dispatched"),
+        ))
+        .orderBy("workflow_runs.created_at", "asc")
+        .execute();
+      return rows.map(asRun);
+    },
     dismiss: async (id) => {
       const res = await kdb.updateTable("workflow_runs")
         .set({ awaiting_dismissal: 0, updated_at: sql`datetime('now')` })

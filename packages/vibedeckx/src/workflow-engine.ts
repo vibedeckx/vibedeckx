@@ -73,6 +73,28 @@ const LOOP_DEADLINE_CHECK_MS = 60_000;
 /** Reason of an automatic hop the user took over just before it was sent. */
 const HANDED_OVER = "handed over to the user";
 
+/** Grace before re-reading a source transcript whose turn_end may not be written yet. */
+const SOURCE_IDLE_RECHECK_MS = 1_500;
+
+/**
+ * What a review run keeps in `params`. Only one field today: the user ended
+ * the loop while the source was still applying this round's feedback, so the
+ * fix finishes but no next round is opened.
+ */
+export interface ReviewRunParams {
+  stopAfterCurrent?: boolean;
+}
+
+export function parseReviewParams(run: Pick<WorkflowRun, "kind" | "params">): ReviewRunParams {
+  if (run.kind === "repeat" || !run.params) return {};
+  try {
+    const parsed: unknown = JSON.parse(run.params);
+    return parsed && typeof parsed === "object" ? parsed as ReviewRunParams : {};
+  } catch {
+    return {};
+  }
+}
+
 /** Statuses a run can never leave — see failRun / cancelRun. */
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(["completed", "cancelled", "failed"]);
 
@@ -663,6 +685,14 @@ export class WorkflowEngine {
           console.error("[WorkflowEngine] repeat-loop idle check failed:", err),
         );
       }
+      if (event.type === "session:status" && event.status !== "running") {
+        // Independent of the branches above: a source applying feedback is no
+        // longer a tracked participant (it was released when the feedback went
+        // out), so this looks at open feedback steps instead.
+        void this.onSourceIdle(event.sessionId).catch((err) =>
+          console.error("[WorkflowEngine] feedback idle check failed:", err),
+        );
+      }
     });
   }
 
@@ -1010,6 +1040,7 @@ export class WorkflowEngine {
    */
   private nextRoundGate(run: WorkflowRun, sourceTurnEndIndex: number) {
     if (!run.loop_id || run.verdict === "ship") return undefined;
+    if (parseReviewParams(run).stopAfterCurrent) return undefined;
     const holder = this.participants.get(run.source_session_id);
     if (holder && holder.runId !== run.id) return undefined;
     return {
@@ -1027,6 +1058,84 @@ export class WorkflowEngine {
       max_rounds: run.max_rounds,
       loop_manual: run.loop_manual,
     };
+  }
+
+  /**
+   * `announceNextRoundGate`, unless the user ended the loop after the claim
+   * read the run but before its transaction committed: the gate made it in
+   * anyway, so it is cancelled here rather than announced.
+   */
+  private async settleNextRoundGate(runId: string, nextRunId: string | undefined, auto: boolean): Promise<void> {
+    if (!nextRunId) return;
+    const run = await this.storage.workflowRuns.getById(runId);
+    if (run && parseReviewParams(run).stopAfterCurrent) {
+      const gate = await this.storage.workflowRuns.getById(nextRunId);
+      if (gate && !TERMINAL_STATUSES.has(gate.status)) await this.cancelRun(gate.id, "Loop ended by the user.");
+      return;
+    }
+    await this.announceNextRoundGate(nextRunId, auto);
+  }
+
+  /** The newest round of `run`'s loop (`run` itself when no later round exists). */
+  private async latestLoopRun(run: WorkflowRun): Promise<WorkflowRun> {
+    let latest = run;
+    for (let round = run.round + 1; run.loop_id; round++) {
+      const next = await this.storage.workflowRuns.getLoopRound(run.loop_id, round);
+      if (!next) break;
+      latest = next;
+    }
+    return latest;
+  }
+
+  /**
+   * End a review loop while its source is still applying a round's feedback:
+   * the fix runs to completion (stopping it is the user's call, in that
+   * session), and no next round opens after it. The run already completed
+   * when the feedback was delivered, so the decision lives in its params.
+   */
+  private async stopLoopAfterFix(run: WorkflowRun): Promise<WorkflowRun> {
+    let current = run;
+    // CAS on params; a lost race (another End) just re-reads and finds the flag set.
+    for (let attempt = 0; attempt < 3 && !parseReviewParams(current).stopAfterCurrent; attempt++) {
+      const params = JSON.stringify({ ...parseReviewParams(current), stopAfterCurrent: true } satisfies ReviewRunParams);
+      await this.storage.workflowRuns.transition(current.id, "completed", "completed", { params }, current.params);
+      current = (await this.storage.workflowRuns.getById(current.id)) ?? current;
+    }
+    // The fix may have finished a moment ago and opened the next round already.
+    const gate = run.loop_id ? await this.storage.workflowRuns.getActiveInLoop(run.loop_id) : undefined;
+    if (gate && gate.id !== run.id) await this.cancelRun(gate.id, "Loop ended by the user.");
+    this.emitRunUpdated(current);
+    return current;
+  }
+
+  /**
+   * `session:taskCompleted` fires for completed turns only. A source whose
+   * feedback turn was stopped or failed would otherwise keep its feedback
+   * step `dispatched` until the next restart — the loop silently stalled and
+   * Main Chat showing "addressing feedback" forever. Same decision as restart
+   * reconciliation: abandon the step; no next round opens.
+   */
+  private async onSourceIdle(sessionId: string, recheck = true): Promise<void> {
+    const open = (await this.storage.workflowRunSteps.getOpenBySession(sessionId)).filter((st) => st.kind === "feedback");
+    for (const step of open) {
+      const index = await this.effectiveEntryIndex(step);
+      if (index === null) continue; // dispatch still in flight
+      const entries = await this.agentOps.getRawMessages(sessionId);
+      let turnEnd: Extract<AgentMessage, { type: "turn_end" }> | undefined;
+      for (let i = index + 1; i < entries.length; i++) {
+        const e = entries[i];
+        if (e?.type === "turn_end") { turnEnd = e; break; }
+      }
+      if (!turnEnd) {
+        if (recheck) setTimeout(() => void this.onSourceIdle(sessionId, false).catch(() => undefined), SOURCE_IDLE_RECHECK_MS).unref();
+        continue;
+      }
+      const outcome = turnEnd.outcome ?? "completed";
+      if (outcome === "completed" || outcome === "completed_with_pending_tasks") continue; // taskCompleted claims it
+      if (!(await this.storage.workflowRunSteps.abandon(step.id, `turn ended: ${outcome}`))) continue;
+      const run = await this.storage.workflowRuns.getById(step.run_id);
+      if (run) this.emitRunUpdated(run);
+    }
   }
 
   /**
@@ -2125,7 +2234,7 @@ export class WorkflowEngine {
           const done = await this.storage.workflowRuns.getById(run.id);
           if (done) { this.untrackRun(done); this.emitRunUpdated(done); }
           if (outbox) this.onMilestoneCreated?.();
-          await this.announceNextRoundGate(nextRun?.id, auto);
+          await this.settleNextRoundGate(run.id, nextRun?.id, auto);
           return;
         }
         // Lost the run CAS — approveFeedback's own transition just completed
@@ -2136,7 +2245,11 @@ export class WorkflowEngine {
       });
       if (claimed) {
         if (outbox) this.onMilestoneCreated?.();
-        await this.announceNextRoundGate(nextRun?.id, auto);
+        // The run itself did not change, but its "addressing feedback" card
+        // ends here — tell the panels instead of leaving it to their poll.
+        const settled = await this.storage.workflowRuns.getById(step.run_id);
+        if (settled) this.emitRunUpdated(settled);
+        await this.settleNextRoundGate(step.run_id, nextRun?.id, auto);
       }
       return;
     }
@@ -2398,6 +2511,24 @@ export class WorkflowEngine {
     // A loop is addressed as a whole: the id in hand may be an iteration that
     // was settled a moment ago, while its successor is the one to stop.
     if (run.kind === "repeat") return this.repeat.cancel(run, reason);
+    if (run.status === "completed" && run.loop_id) {
+      // Ending a loop whose source is still applying this round's feedback.
+      // Checked BEFORE looking for later rounds: the fix's claim settles the
+      // step and inserts the next gate in one transaction, so a claimed step
+      // guarantees the lookup below sees that gate; and a fix that ends right
+      // after this read is caught by stopLoopAfterFix / settleNextRoundGate.
+      const fixing = (await this.storage.workflowRunSteps.listByRun(run.id))
+        .some((st) => st.kind === "feedback" && st.status === "dispatched");
+      if (fixing) return this.stopLoopAfterFix(run);
+      // A loop is addressed as a whole, like a repeat loop: a card that is a
+      // round or more behind (its fix ended, later rounds ran on) ends the
+      // newest round — live, or itself applying its feedback.
+      const latest = await this.latestLoopRun(run);
+      if (latest.id !== run.id) {
+        await this.cancelRun(latest.id, reason ?? "Loop ended by the user.");
+        return (await this.storage.workflowRuns.getById(run.id)) ?? run;
+      }
+    }
     if (TERMINAL_STATUSES.has(run.status)) return run;
 
     // CAS instead of an unconditional status write: `sending_feedback` is the

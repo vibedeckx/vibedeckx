@@ -2526,12 +2526,29 @@ export interface WorkflowRun {
   /** JSON `RepeatLoopParams` — see `repeatLoopParams()`. */
   params?: string | null;
   outcome_status?: "continue" | "done" | "blocked" | null;
+  /**
+   * The run's open dispatch step, from the run list only (absent on WS frames
+   * and from older workers). `kind` is a step kind today — `feedback` with
+   * role `source` = the source session is applying the review.
+   */
+  current_step?: { kind: string; role: string; session_id: string } | null;
   created_at: string;
   updated_at: string;
 }
 
 export type WorkflowVerdict = "ship" | "needs-changes" | "cannot-verify";
 export type WorkflowGateAction = "approve" | "cancel" | "finalize" | "accept" | "rereview" | "pause" | "resume";
+
+/** A review run's params (server: `ReviewRunParams` in workflow-engine.ts). */
+export function reviewRunParams(run: Pick<WorkflowRun, "kind" | "params">): { stopAfterCurrent?: boolean } {
+  if (run.kind === "repeat" || !run.params) return {};
+  try {
+    const parsed: unknown = JSON.parse(run.params);
+    return parsed && typeof parsed === "object" ? parsed as { stopAfterCurrent?: boolean } : {};
+  } catch {
+    return {};
+  }
+}
 
 /** The part of a repeat loop's params the UI reads (server: workflow-repeat-loop.ts). */
 export interface RepeatLoopParams {
@@ -4353,7 +4370,7 @@ export const api = {
   async getActiveWorkflowRuns(
     projectId: string,
     branch: string | null,
-  ): Promise<{ runs: WorkflowRun[]; reviewedSessionIds?: string[]; awaitingDismissal?: WorkflowRun[] }> {
+  ): Promise<{ runs: WorkflowRun[]; reviewedSessionIds?: string[]; awaitingDismissal?: WorkflowRun[]; addressingFeedback?: WorkflowRun[] }> {
     const params = new URLSearchParams({ projectId });
     if (branch) params.set("branch", branch);
     const res = await authFetch(`${getApiBase()}/api/workflow-runs?${params}`);
@@ -4364,6 +4381,8 @@ export const api = {
       ...(Array.isArray(data.reviewedSessionIds) ? { reviewedSessionIds: data.reviewedSessionIds } : {}),
       // Finished runs whose card the user has not closed.
       awaitingDismissal: data.awaitingDismissal ?? [],
+      // Completed reviews whose feedback the source session is still applying.
+      addressingFeedback: data.addressingFeedback ?? [],
     };
   },
 

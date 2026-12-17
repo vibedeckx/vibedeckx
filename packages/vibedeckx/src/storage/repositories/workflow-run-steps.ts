@@ -60,6 +60,13 @@ export const createWorkflowRunStepRepos = (kdb: Kysely<DB>): Pick<Storage, "work
         .orderBy("round", "asc").orderBy(sql`rowid`, "asc").execute();
       return rows.map(asStep);
     },
+    getOpenByRuns: async (runIds) => {
+      if (runIds.length === 0) return [];
+      const rows = await kdb.selectFrom("workflow_run_steps").selectAll()
+        .where("run_id", "in", runIds).where("status", "=", "dispatched")
+        .orderBy("created_at", "asc").orderBy(sql`rowid`, "asc").execute();
+      return rows.map(asStep);
+    },
     hasAny: async (runId) => {
       const row = await kdb.selectFrom("workflow_run_steps").select("id")
         .where("run_id", "=", runId).limit(1).executeTakeFirst();

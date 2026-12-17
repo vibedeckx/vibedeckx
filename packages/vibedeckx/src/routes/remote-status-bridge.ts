@@ -83,11 +83,15 @@ export function taskCompletedEventFromRemoteFrame(
  * vocabulary across machines and pass through untouched.
  */
 export function mapRemoteRun<
-  T extends { id: string; project_id: string; source_session_id: string; reviewer_session_id: string | null; params?: string | null },
+  T extends {
+    id: string; project_id: string; source_session_id: string; reviewer_session_id: string | null; params?: string | null;
+    current_step?: { session_id: string } | null;
+  },
 >(run: T, remoteServerId: string, projectId: string): T {
   const prefix = `remote-${remoteServerId}-${projectId}-`;
   return {
     ...run,
+    ...(run.current_step ? { current_step: { ...run.current_step, session_id: `${prefix}${run.current_step.session_id}` } } : {}),
     id: `${prefix}${run.id}`,
     project_id: projectId,
     source_session_id: `${prefix}${run.source_session_id}`,

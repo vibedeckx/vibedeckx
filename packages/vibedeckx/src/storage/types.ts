@@ -620,7 +620,11 @@ export interface WorkflowRun {
    * session, `source_turn_end_index` is -1 and every review_* column is null.
    */
   kind: WorkflowRunKind;
-  /** JSON RepeatLoopParams; only `repeat` runs carry one, copied iteration to iteration. */
+  /**
+   * JSON RepeatLoopParams for `repeat` runs, copied iteration to iteration. A
+   * review-loop run carries `ReviewRunParams` once the user ended the loop
+   * while the source was still applying its feedback; otherwise null.
+   */
   params: string | null;
   /** The iteration's parsed closing status; null = none yet or unrecognised. */
   outcome_status: WorkflowTaskStatus | null;
@@ -632,6 +636,17 @@ export interface WorkflowRun {
   awaiting_dismissal: number;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * Where a run is right now: its open dispatch step, as reported by the run
+ * list (not a column). `kind` is a step kind today and a definition node id
+ * once runs are step-based.
+ */
+export interface WorkflowRunCurrentStep {
+  kind: string;
+  role: string;
+  session_id: string;
 }
 
 export type WorkflowRunKind = "review" | "repeat";
@@ -2377,6 +2392,13 @@ export interface Storage {
     getAwaitingDismissal(projectId: string, branch: string | null): Promise<WorkflowRun[]>;
     /** Close one finished run's card. False = no such card (never set, or already closed). */
     dismiss(id: string): Promise<boolean>;
+    /**
+     * Completed review runs whose feedback the source session is still working
+     * on: the run settled when the feedback was delivered, but its `feedback`
+     * step stays `dispatched` until the source's turn ends. Main Chat keeps the
+     * review card up through this stretch.
+     */
+    getAddressingFeedback(projectId: string, branch: string | null): Promise<WorkflowRun[]>;
 
     getAllActive(): Promise<WorkflowRun[]>;
     getActiveBySession(sessionId: string): Promise<WorkflowRun | undefined>;
@@ -2509,6 +2531,8 @@ export interface Storage {
     /** Every `dispatched` step — restart reconciliation. */
     listAllOpen(): Promise<WorkflowRunStep[]>;
     listByRun(runId: string): Promise<WorkflowRunStep[]>;
+    /** `dispatched` steps of these runs, oldest first. */
+    getOpenByRuns(runIds: string[]): Promise<WorkflowRunStep[]>;
     /** Whether the run has any step row at all (a pre-upgrade run has none). */
     hasAny(runId: string): Promise<boolean>;
     /** CAS on `dispatched`. Overwrites: a same-key re-send lands a new entry. */

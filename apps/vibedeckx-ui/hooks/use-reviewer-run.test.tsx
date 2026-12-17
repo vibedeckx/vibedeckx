@@ -172,6 +172,83 @@ describe("useReviewerRun", () => {
     expect(container.textContent).toBe("none");
   });
 
+  it("an earlier review's terminal frame does not clear the review this reused reviewer serves now", async () => {
+    getActiveWorkflowRuns.mockReturnValue(new Promise<never>(() => {}));
+    await act(async () => {
+      root.render(<Probe runUpdate={null} />);
+    });
+    await act(async () => {
+      root.render(<Probe runUpdate={makeRun({ id: "r2", status: "discussing" })} />);
+    });
+    expect(container.textContent).toBe("discussing");
+    // r1's source just finished applying its feedback; the frame reaches this reviewer too.
+    await act(async () => {
+      root.render(<Probe runUpdate={makeRun({ id: "r1", status: "completed" })} />);
+    });
+    expect(container.textContent).toBe("discussing");
+    await act(async () => {
+      root.render(<Probe runUpdate={makeRun({ id: "r2", status: "cancelled" })} />);
+    });
+    expect(container.textContent).toBe("none");
+  });
+
+  describe("an earlier review's terminal frame during a REST read", () => {
+    function pendingRest() {
+      let resolve!: (v: { runs: WorkflowRun[] }) => void;
+      getActiveWorkflowRuns.mockReturnValue(new Promise<{ runs: WorkflowRun[] }>((r) => { resolve = r; }));
+      return async (runs: WorkflowRun[]) => {
+        await act(async () => {
+          resolve({ runs });
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      };
+    }
+
+    it("first load: the read still lands the review this reviewer serves now", async () => {
+      const land = pendingRest();
+      await act(async () => { root.render(<Probe runUpdate={null} />); });
+      await act(async () => { root.render(<Probe runUpdate={makeRun({ id: "r1", status: "completed" })} />); });
+      await land([makeRun({ id: "r2", status: "discussing" })]);
+      expect(container.textContent).toBe("discussing");
+    });
+
+    it("reconnect: the re-read still replaces the pre-disconnect state", async () => {
+      getActiveWorkflowRuns.mockReturnValue(new Promise<never>(() => {}));
+      await act(async () => { root.render(<Probe runUpdate={null} streamEpoch={0} />); });
+      const live = makeRun({ id: "r2", status: "waiting_reviewer" });
+      await act(async () => { root.render(<Probe runUpdate={live} streamEpoch={0} />); });
+      expect(container.textContent).toBe("waiting_reviewer");
+
+      const land = pendingRest();
+      await act(async () => { root.render(<Probe runUpdate={live} streamEpoch={1} />); });
+      await act(async () => { root.render(<Probe runUpdate={makeRun({ id: "r1", status: "completed" })} streamEpoch={1} />); });
+      await land([makeRun({ id: "r2", status: "discussing" })]);
+      expect(container.textContent).toBe("discussing");
+    });
+
+    it("a not-yet-started re-review gate seen with no session selected is not ruled out later", async () => {
+      // Workspace switch: for a moment the hook has no session, and the gate's reviewer is null too.
+      getActiveWorkflowRuns.mockReturnValue(new Promise<never>(() => {}));
+      await act(async () => { root.render(<Probe runUpdate={null} session={null} />); });
+      const gate = makeRun({ id: "r2", status: "waiting_rereview", reviewer_session_id: null });
+      await act(async () => { root.render(<Probe runUpdate={gate} session={null} />); });
+      await act(async () => { root.render(<Probe runUpdate={gate} />); });
+      // The re-review starts on this reviewer; the frame is lost, and the reconnect re-reads.
+      getActiveWorkflowRuns.mockResolvedValue({ runs: [makeRun({ id: "r2", status: "waiting_reviewer" })] });
+      await act(async () => { root.render(<Probe runUpdate={gate} streamEpoch={1} />); });
+      expect(container.textContent).toBe("waiting_reviewer");
+    });
+
+    it("a run's own terminal frame still beats a stale read of it", async () => {
+      const land = pendingRest();
+      await act(async () => { root.render(<Probe runUpdate={null} />); });
+      await act(async () => { root.render(<Probe runUpdate={makeRun({ id: "r1", status: "completed" })} />); });
+      await land([makeRun({ id: "r1", status: "waiting_feedback" })]);
+      expect(container.textContent).toBe("none");
+    });
+  });
+
   it("does not seed with a session that belongs to another workspace", async () => {
     // Cross-project / cross-branch switch: AgentConversation stays mounted and
     // for one commit the hook still sees the OLD workspace's session while
