@@ -594,6 +594,16 @@ const initializeSchema = (db: BetterSqlite3Database): void => {
     CREATE INDEX IF NOT EXISTS idx_session_remote_grants_session
       ON agent_session_remote_grants(session_id);
 
+    -- Who owned a deleted remote server. A worker still pinned to that remote
+    -- may follow a new token of the SAME owner without --force; with no row
+    -- (or another owner) the pin keeps blocking. Written by
+    -- remoteServers.delete in repository code.
+    CREATE TABLE IF NOT EXISTS remote_server_tombstones (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      deleted_at TEXT NOT NULL
+    );
+
     -- Preview links (docs/preview-links-design.md): the slug is the hostname
     -- label that serves localhost:<port> of target_id ("local" or a remote
     -- server id; no FK so the local sentinel fits — remoteServers.delete

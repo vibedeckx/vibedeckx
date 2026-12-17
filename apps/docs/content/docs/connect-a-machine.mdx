@@ -149,7 +149,9 @@ vibedeckx connect setup
 
 It asks for the new token (press Enter to keep the current one). A running worker picks it up without a restart. While the token is invalid, `connect status` shows `auth-failed`.
 
-If the machine should start serving a different remote server, run `connect setup --force` with that server's token, then `connect restart`. Without `--force` the worker refuses a token that belongs to another server and shows `blocked`.
+A worker stays bound to the remote server it first connected as. If you deleted that server and added a new one in the same account, save the new server's token with `connect setup` the same way: the worker sees that its old server no longer exists and switches to the new one on its own.
+
+In every other case (the old server still exists, or the new one belongs to another account) the worker refuses the token and shows `blocked`. If the machine should serve the new server anyway, run `connect setup --force` with that server's token, then `connect restart`.
 
 ## Run in Docker
 

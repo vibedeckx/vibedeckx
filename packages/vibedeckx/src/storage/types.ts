@@ -1164,7 +1164,13 @@ export interface Storage {
     /** Replace the connect token with a fresh one, invalidating the previous token immediately. */
     rotateToken(id: string, userId?: string): Promise<string | undefined>;
     revokeToken(id: string, userId?: string): Promise<boolean>;
+    /** Deletes the server and records its owner in a tombstone. */
     delete(id: string, userId?: string): Promise<boolean>;
+    /**
+     * Owner of a server deleted by `delete`, unscoped; undefined when no
+     * tombstone exists (never deleted, or deleted before tombstones existed).
+     */
+    getDeletedOwnerId(id: string): Promise<string | undefined>;
   };
   /**
    * Which remote machines this agent session's agent may reach through the

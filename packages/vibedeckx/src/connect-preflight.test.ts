@@ -10,6 +10,7 @@ import {
   PreflightUnavailableError,
   CONNECT_IDENTITY_HEADER,
   PINNED_IDENTITY_SETTING_PREFIX,
+  PINNED_SERVER_ID_HEADER,
 } from "./connect-preflight.js";
 
 describe("canonicalizeHubUrl", () => {
@@ -58,8 +59,13 @@ describe("preflightIdentityCheck", () => {
    * Fetch stub for a "new hub": /api/config advertises the capability and
    * /api/reverse-connect/identity resolves tokens from the given map.
    */
-  const newHubFetch = (tokens: Record<string, { serverId: string; name: string }>) => {
+  const newHubFetch = (
+    tokens: Record<string, { serverId: string; name: string }>,
+    existing?: Set<string>,
+    otherOwner: Set<string> = new Set(),
+  ) => {
     const calls: string[] = [];
+    const pinnedHeaders: (string | null)[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       calls.push(url);
@@ -70,11 +76,21 @@ describe("preflightIdentityCheck", () => {
         const token = new Headers(init?.headers).get(CONNECT_IDENTITY_HEADER) ?? "";
         const identity = tokens[token];
         if (!identity) return new Response(JSON.stringify({ error: "Invalid token" }), { status: 401 });
-        return new Response(JSON.stringify(identity), { status: 200 });
+        const pinned = new Headers(init?.headers).get(PINNED_SERVER_ID_HEADER);
+        pinnedHeaders.push(pinned);
+        // `existing` models a new hub that knows which remotes exist.
+        // and only tells a token of the deleted remote's owner (`otherOwner`
+        // lists the token remotes of someone else).
+        const gone =
+          existing && pinned && pinned !== identity.serverId && !existing.has(pinned) &&
+          !otherOwner.has(identity.serverId);
+        return new Response(JSON.stringify(gone ? { ...identity, pinnedServerGone: true } : identity), {
+          status: 200,
+        });
       }
       return new Response("not found", { status: 404 });
     }) as typeof fetch;
-    return { fetchImpl, calls };
+    return { fetchImpl, calls, pinnedHeaders };
   };
 
   const run = (opts: { token: string; fetchImpl: typeof fetch; force?: boolean; connectTo?: string }) =>
@@ -200,6 +216,69 @@ describe("preflightIdentityCheck", () => {
     // The new pin holds: tok-b now passes without force, tok-a mismatches.
     await expect(run({ token: "tok-b", fetchImpl })).resolves.toMatchObject({ checked: true });
     await expect(run({ token: "tok-a", fetchImpl })).rejects.toThrow(/--force/);
+  });
+
+  it("follows the new token when the hub says the pinned remote was deleted", async () => {
+    const tokens = {
+      "tok-a": { serverId: "srv-a", name: "remote-a" },
+      "tok-b": { serverId: "srv-b", name: "remote-b" },
+    };
+    const { fetchImpl, pinnedHeaders } = newHubFetch(tokens, new Set(["srv-b"]));
+    await storage.settings.set(
+      `${PINNED_IDENTITY_SETTING_PREFIX}${HUB}`,
+      JSON.stringify({ serverId: "srv-a", name: "remote-a" }),
+    );
+    const result = await run({ token: "tok-b", fetchImpl });
+    expect(pinnedHeaders).toEqual(["srv-a"]);
+    expect(result).toMatchObject({
+      checked: true,
+      identity: { serverId: "srv-b", name: "remote-b" },
+      repinnedFrom: { serverId: "srv-a", name: "remote-a" },
+    });
+    // The pin moved: tok-b passes plainly from now on.
+    const again = await run({ token: "tok-b", fetchImpl });
+    expect(again.repinnedFrom).toBeUndefined();
+    expect(pinnedHeaders.at(-1)).toBe("srv-b");
+  });
+
+  it("keeps the pin when the hub stays silent (another owner), then follows a same-owner token", async () => {
+    const tokens = {
+      "tok-a": { serverId: "srv-a", name: "remote-a" },
+      "tok-b": { serverId: "srv-b", name: "remote-b" },
+      "tok-x": { serverId: "srv-x", name: "foreign" },
+    };
+    // srv-a deleted by its owner; srv-x belongs to someone else, so the hub
+    // only reports the deletion to tok-b.
+    const { fetchImpl } = newHubFetch(tokens, new Set(["srv-b"]), new Set(["srv-x"]));
+    const key = `${PINNED_IDENTITY_SETTING_PREFIX}${HUB}`;
+    const pin = JSON.stringify({ serverId: "srv-a", name: "remote-a" });
+    await storage.settings.set(key, pin);
+
+    await expect(run({ token: "tok-x", fetchImpl })).rejects.toThrow(/previously served remote "remote-a"/);
+    expect(await storage.settings.get(key)).toBe(pin);
+
+    const result = await run({ token: "tok-b", fetchImpl });
+    expect(result.repinnedFrom?.serverId).toBe("srv-a");
+  });
+
+  it("still blocks when the pinned remote exists, or the hub does not report on it", async () => {
+    const tokens = {
+      "tok-a": { serverId: "srv-a", name: "remote-a" },
+      "tok-b": { serverId: "srv-b", name: "remote-b" },
+    };
+    const live = newHubFetch(tokens, new Set(["srv-a", "srv-b"]));
+    await run({ token: "tok-a", fetchImpl: live.fetchImpl });
+    await expect(run({ token: "tok-b", fetchImpl: live.fetchImpl })).rejects.toThrow(/--force/);
+
+    // A hub predating the field never sends it, so the old behavior holds.
+    const oldHub = newHubFetch(tokens);
+    await expect(run({ token: "tok-b", fetchImpl: oldHub.fetchImpl })).rejects.toThrow(/--force/);
+  });
+
+  it("sends no pinned-server header before the first pin", async () => {
+    const { fetchImpl, pinnedHeaders } = newHubFetch({ "tok-a": { serverId: "srv-a", name: "remote-a" } }, new Set());
+    await run({ token: "tok-a", fetchImpl });
+    expect(pinnedHeaders).toEqual([null]);
   });
 
   it("repairs a corrupt pin and refreshes a renamed remote's name", async () => {

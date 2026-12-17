@@ -277,14 +277,28 @@ export const createRemoteServerRepos = (
     },
 
     delete: async (id, userId) => {
-      let query = kdb.deleteFrom("remote_servers").where("id", "=", id);
-      if (userId !== undefined) query = query.where("user_id", "=", userId);
-      const result = await query.executeTakeFirst();
-      const deleted = (result?.numDeletedRows ?? 0n) > 0n;
-      // Preview links point at the machine by id without an FK (the "local"
-      // sentinel shares the column), so they leave with it here.
-      if (deleted) await kdb.deleteFrom("preview_links").where("target_id", "=", id).execute();
-      return deleted;
+      return kdb.transaction().execute(async (trx) => {
+        let ownerQuery = trx.selectFrom("remote_servers").select("user_id").where("id", "=", id);
+        if (userId !== undefined) ownerQuery = ownerQuery.where("user_id", "=", userId);
+        const owner = await ownerQuery.executeTakeFirst();
+        if (!owner) return false;
+        await trx.deleteFrom("remote_servers").where("id", "=", id).execute();
+        // Preview links point at the machine by id without an FK (the "local"
+        // sentinel shares the column), so they leave with it here.
+        await trx.deleteFrom("preview_links").where("target_id", "=", id).execute();
+        // Keep the owner so the worker's pin can follow a same-owner
+        // replacement (see /api/reverse-connect/identity).
+        await trx.insertInto("remote_server_tombstones")
+          .values({ id, user_id: owner.user_id, deleted_at: new Date().toISOString() })
+          .onConflict((oc) => oc.column("id").doUpdateSet({ user_id: owner.user_id }))
+          .execute();
+        return true;
+      });
+    },
+
+    getDeletedOwnerId: async (id) => {
+      const row = await kdb.selectFrom("remote_server_tombstones").select("user_id").where("id", "=", id).executeTakeFirst();
+      return row?.user_id;
     },
   },
 

@@ -208,6 +208,12 @@ export class ConnectionSupervisor {
       const result = await this.deps.preflight(token, force);
       if (this.stopped) return;
       if (force) this.deps.clearRepinRequest?.();
+      if (result.repinnedFrom) {
+        this.d.log(
+          `[Connect] Remote "${result.repinnedFrom.name || result.repinnedFrom.serverId}" was deleted on the hub; ` +
+            `pin updated to "${result.identity?.name || result.identity?.serverId}"`,
+        );
+      }
       if (result.checked && result.identity) {
         this.d.log(
           `[Connect] Remote identity verified: ${result.identity.name || result.identity.serverId}`,

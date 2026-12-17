@@ -4,6 +4,12 @@ import type { Storage } from "./storage/types.js";
 export const CONNECT_IDENTITY_HEADER = "x-vibedeckx-connect-token";
 
 /**
+ * Header carrying the server ID this data-dir is pinned to, so the hub can say
+ * whether that remote still exists. Old hubs ignore it.
+ */
+export const PINNED_SERVER_ID_HEADER = "x-vibedeckx-pinned-server-id";
+
+/**
  * Settings key prefix for the per-hub pinned remote identity. Full key is
  * `reverse_pinned_identity:<canonical hub URL>` so one machine can serve
  * different remotes on different hubs without the pins colliding.
@@ -54,6 +60,8 @@ export interface PreflightResult {
   /** false = old hub without the identity endpoint; nothing was verified. */
   checked: boolean;
   identity?: RemoteIdentity;
+  /** Set when the pin moved off a remote the hub says no longer exists. */
+  repinnedFrom?: RemoteIdentity;
 }
 
 /**
@@ -142,9 +150,14 @@ export async function preflightIdentityCheck(opts: {
 
   // Capability confirmed: from here every failure is a real error, never
   // "maybe an old hub".
-  const res = await fetchImpl(`${hubUrl}/api/reverse-connect/identity`, {
-    headers: { [CONNECT_IDENTITY_HEADER]: opts.token },
-  });
+  const key = `${PINNED_IDENTITY_SETTING_PREFIX}${hubUrl}`;
+  // Tell the hub which remote we are pinned to, so it can report that remote
+  // as deleted (deleting a remote and adding it again is a routine fix and
+  // must not need `--force`).
+  const existingPin = opts.force ? {} : parsePin((await opts.settings.get(key)) ?? "");
+  const headers: Record<string, string> = { [CONNECT_IDENTITY_HEADER]: opts.token };
+  if (existingPin.serverId) headers[PINNED_SERVER_ID_HEADER] = existingPin.serverId;
+  const res = await fetchImpl(`${hubUrl}/api/reverse-connect/identity`, { headers });
   if (res.status === 401) {
     throw new PreflightAuthError("Connect token was rejected by the server (invalid or revoked)", 401);
   }
@@ -154,13 +167,12 @@ export async function preflightIdentityCheck(opts: {
   if (!res.ok) {
     throw new Error(`Identity preflight failed with status ${res.status}`);
   }
-  const body = (await res.json()) as Partial<RemoteIdentity>;
+  const body = (await res.json()) as Partial<RemoteIdentity> & { pinnedServerGone?: unknown };
   if (!body || typeof body.serverId !== "string" || body.serverId.length === 0) {
     throw new Error("Malformed identity response from server");
   }
   const identity: RemoteIdentity = { serverId: body.serverId, name: body.name ?? "" };
 
-  const key = `${PINNED_IDENTITY_SETTING_PREFIX}${hubUrl}`;
   const desired = JSON.stringify(identity);
 
   if (opts.force) {
@@ -171,6 +183,17 @@ export async function preflightIdentityCheck(opts: {
   const persisted = await opts.settings.getOrCreate(key, () => desired);
   const pinned = parsePin(persisted);
   if (pinned.serverId && pinned.serverId !== identity.serverId) {
+    // The pin guards a live remote's worker from being displaced. When the hub
+    // confirms the pinned remote was deleted there is nothing left to guard,
+    // so follow the token. Only trust the answer for the ID we actually sent.
+    if (body.pinnedServerGone === true && existingPin.serverId === pinned.serverId) {
+      await opts.settings.set(key, desired);
+      return {
+        checked: true,
+        identity,
+        repinnedFrom: { serverId: pinned.serverId, name: pinned.name ?? "" },
+      };
+    }
     const pinnedLabel = pinned.name || pinned.serverId;
     const tokenLabel = identity.name || identity.serverId;
     throw new PinMismatchError(

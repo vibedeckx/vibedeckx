@@ -368,6 +368,13 @@ export interface RemoteServersTable {
   updated_at: Generated<string>;
 }
 
+/** Owner of a deleted remote server (see remoteServers.getDeletedOwnerId). */
+export interface RemoteServerTombstonesTable {
+  id: string;
+  user_id: string;
+  deleted_at: string;
+}
+
 export interface ProjectRemotesTable {
   id: string;
   project_id: string;
@@ -750,6 +757,7 @@ export interface DB {
   global_settings: GlobalSettingsTable;
   user_settings: UserSettingsTable;
   remote_servers: RemoteServersTable;
+  remote_server_tombstones: RemoteServerTombstonesTable;
   project_remotes: ProjectRemotesTable;
   remote_session_mappings: RemoteSessionMappingsTable;
   remote_session_creation_intents: RemoteSessionCreationIntentsTable;

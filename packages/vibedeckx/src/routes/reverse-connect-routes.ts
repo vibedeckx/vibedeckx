@@ -53,6 +53,24 @@ const routes: FastifyPluginAsync = async (fastify) => {
     if (!server) {
       return reply.code(401).send({ error: "Invalid token" });
     }
+    // The worker sends the remote it is pinned to. If the token's owner
+    // deleted that remote (tombstone with the same owner), say so: the worker
+    // then follows the new token instead of blocking with "previously served
+    // …". A live pinned remote, another owner, or no tombstone stays silent,
+    // so the pin keeps blocking. Only a bare boolean is ever returned.
+    const pinned = req.headers["x-vibedeckx-pinned-server-id"];
+    if (typeof pinned === "string" && pinned.length > 0 && pinned !== server.id) {
+      const remotes = fastify.storage.remoteServers;
+      if (!(await remotes.getById(pinned))) {
+        const [pinnedOwner, tokenOwner] = await Promise.all([
+          remotes.getDeletedOwnerId(pinned),
+          remotes.getOwnerId(server.id),
+        ]);
+        if (pinnedOwner !== undefined && pinnedOwner === tokenOwner) {
+          return { serverId: server.id, name: server.name, pinnedServerGone: true };
+        }
+      }
+    }
     return { serverId: server.id, name: server.name };
   });
 
