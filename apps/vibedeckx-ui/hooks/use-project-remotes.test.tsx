@@ -6,6 +6,7 @@ import { useProjectRemotes } from "./use-project-remotes";
 
 let capturedListener: ((evt: { type?: string; [k: string]: unknown }) => void) | null = null;
 vi.mock("@/hooks/global-event-stream", () => ({
+  STREAM_RECONNECTED_EVENT: "stream:reconnected",
   useGlobalEventStream: (listener: (evt: unknown) => void) => {
     capturedListener = listener;
   },
@@ -23,8 +24,9 @@ vi.mock("@/lib/api", () => ({
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let latest: ReturnType<typeof useProjectRemotes> | null = null;
+let withStatusProbe = true;
 function Probe({ projectId }: { projectId: string | undefined }) {
-  latest = useProjectRemotes(projectId, { withStatus: true });
+  latest = useProjectRemotes(projectId, { withStatus: withStatusProbe });
   return null;
 }
 
@@ -46,6 +48,7 @@ const flush = () => act(async () => { await Promise.resolve(); await Promise.res
 beforeEach(() => {
   capturedListener = null;
   latest = null;
+  withStatusProbe = true;
   getProjectRemotes.mockReset();
   getRemoteServers.mockReset();
   getProjectRemotes.mockResolvedValue([
@@ -181,5 +184,221 @@ describe("useProjectRemotes status refresh", () => {
     await flush();
     expect(getRemoteServers).toHaveBeenCalledTimes(2);
     expect(getProjectRemotes).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a failed /remotes fetch with backoff until it succeeds", async () => {
+    getProjectRemotes.mockReset();
+    getProjectRemotes
+      .mockRejectedValueOnce(new Error("network"))
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce([
+        { id: "pr1", project_id: "p1", remote_server_id: "srv1", remote_path: "/r", server_name: "srv" },
+      ]);
+    await render("p1");
+    await flush();
+    expect(latest?.remotes).toEqual([]);
+    expect(getProjectRemotes).toHaveBeenCalledTimes(1);
+
+    await act(async () => { vi.advanceTimersByTime(2_000); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(2);
+    expect(latest?.remotes).toEqual([]);
+
+    await act(async () => { vi.advanceTimersByTime(3_999); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(2); // second delay is 4s
+    await act(async () => { vi.advanceTimersByTime(1); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(3);
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["pr1"]);
+
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(3); // no retries once recovered
+  });
+
+  it("keeps the links when only /remote-servers fails", async () => {
+    getRemoteServers.mockReset();
+    getRemoteServers.mockRejectedValueOnce(new Error("network"));
+    await render("p1");
+    await flush();
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["pr1"]);
+    expect(latest?.remotes[0]?.status).toBeUndefined();
+  });
+
+  it("re-reads the links on window focus while they are missing", async () => {
+    getProjectRemotes.mockReset();
+    getProjectRemotes
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce([
+        { id: "pr1", project_id: "p1", remote_server_id: "srv1", remote_path: "/r", server_name: "srv" },
+      ]);
+    await render("p1");
+    await flush();
+    expect(latest?.remotes).toEqual([]);
+
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(2);
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["pr1"]);
+
+    // The pending backoff retry was superseded by the focus refresh.
+    await act(async () => { vi.advanceTimersByTime(2_000); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry the previous project's failure after a project switch", async () => {
+    getProjectRemotes.mockReset();
+    getProjectRemotes
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValue([]);
+    await render("pA");
+    await flush();
+    await render("pB");
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(2);
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(2);
+    expect(getProjectRemotes.mock.calls.map((c) => c[0])).toEqual(["pA", "pB"]);
+  });
+
+  it("publishes links without waiting for /remote-servers, even when it hangs past the backstop", async () => {
+    getRemoteServers.mockReset();
+    getRemoteServers.mockImplementation(() => new Promise(() => {})); // never settles
+    await render("p1");
+    await flush();
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["pr1"]);
+    expect(latest?.loaded).toBe(true);
+
+    await act(async () => { vi.advanceTimersByTime(180_000); });
+    await flush();
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["pr1"]);
+    expect(getProjectRemotes).toHaveBeenCalledTimes(1); // links present: backstop stays status-only
+  });
+
+  it("re-reads the links on focus while the first request is still pending", async () => {
+    getProjectRemotes.mockReset();
+    getProjectRemotes
+      .mockImplementationOnce(() => new Promise(() => {})) // hung request
+      .mockResolvedValueOnce([
+        { id: "pr1", project_id: "p1", remote_server_id: "srv1", remote_path: "/r", server_name: "srv" },
+      ]);
+    await render("p1");
+    await flush();
+    expect(latest?.remotes).toEqual([]);
+
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(2);
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["pr1"]);
+  });
+
+  it("treats a successful empty answer as data: focus refreshes status only", async () => {
+    getProjectRemotes.mockReset();
+    getProjectRemotes.mockResolvedValue([]);
+    await render("p1");
+    await flush();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-reads missing links when the event stream reconnects", async () => {
+    getProjectRemotes.mockReset();
+    getProjectRemotes
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce([
+        { id: "pr1", project_id: "p1", remote_server_id: "srv1", remote_path: "/r", server_name: "srv" },
+      ]);
+    await render("p1");
+    await flush();
+    expect(latest?.remotes).toEqual([]);
+
+    await act(async () => { capturedListener?.({ type: "stream:reconnected" }); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(2);
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["pr1"]);
+  });
+
+  it("a refresh captured before unmount does not start a retry chain afterwards", async () => {
+    withStatusProbe = false; // the settings form's usage
+    await render("p1");
+    await flush();
+    const staleRefresh = latest!.refresh;
+    getProjectRemotes.mockReset();
+    getProjectRemotes.mockRejectedValue(new Error("network"));
+
+    const r = root!;
+    act(() => r.unmount());
+    root = null;
+
+    await act(async () => { await staleRefresh(); });
+    await act(async () => { vi.advanceTimersByTime(65_000); });
+    await flush();
+    expect(getProjectRemotes).not.toHaveBeenCalled();
+  });
+
+  it("recovery triggers faster than the network do not discard successful responses", async () => {
+    // Stream reconnects every 1.5s while /remotes takes 2s and always succeeds.
+    getProjectRemotes.mockReset();
+    getProjectRemotes.mockImplementation(
+      () => new Promise((r) => setTimeout(() => r([
+        { id: "pr1", project_id: "p1", remote_server_id: "srv1", remote_path: "/r", server_name: "srv" },
+      ]), 2_000)),
+    );
+    await render("p1");
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    await act(async () => { capturedListener?.({ type: "stream:reconnected" }); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(2); // in-flight first request is not superseded
+    await act(async () => { vi.advanceTimersByTime(500); });
+    await flush();
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["pr1"]); // first response lands
+  });
+
+  it("an older response does not overwrite a newer one that already landed", async () => {
+    let resolveOld!: (v: unknown) => void;
+    getProjectRemotes.mockReset();
+    getProjectRemotes
+      .mockImplementationOnce(() => new Promise((r) => { resolveOld = r; }))
+      .mockResolvedValueOnce([
+        { id: "new", project_id: "p1", remote_server_id: "srv2", remote_path: "/n", server_name: "n" },
+      ]);
+    await render("p1");
+    await flush();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["new"]);
+
+    await act(async () => {
+      resolveOld([{ id: "old", project_id: "p1", remote_server_id: "srv1", remote_path: "/o", server_name: "o" }]);
+    });
+    await flush();
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["new"]);
+  });
+
+  it("an older success after the newest request failed shows the list and cancels the retry", async () => {
+    let resolveOld!: (v: unknown) => void;
+    getProjectRemotes.mockReset();
+    getProjectRemotes
+      .mockImplementationOnce(() => new Promise((r) => { resolveOld = r; }))
+      .mockRejectedValueOnce(new Error("network"));
+    await render("p1");
+    await flush();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(latest?.remotes).toEqual([]);
+
+    await act(async () => {
+      resolveOld([{ id: "pr1", project_id: "p1", remote_server_id: "srv1", remote_path: "/r", server_name: "srv" }]);
+    });
+    await flush();
+    expect(latest?.remotes.map((r) => r.id)).toEqual(["pr1"]);
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    await flush();
+    expect(getProjectRemotes).toHaveBeenCalledTimes(2);
   });
 });

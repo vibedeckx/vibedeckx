@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Cloud, CloudOff } from "lucide-react";
 import { api, type ProjectRemote } from "@/lib/api";
-import { useGlobalEventStream } from "@/hooks/global-event-stream";
+import { STREAM_RECONNECTED_EVENT, useGlobalEventStream } from "@/hooks/global-event-stream";
 
 interface UseProjectRemotesOptions {
   // When true, also fetch remote server connection status so the cloud icon
@@ -18,6 +18,13 @@ interface UseProjectRemotesOptions {
 // the old poll produced — every workspace panel shares one provider instance,
 // but every open tab is its own poller against the hub.
 const STATUS_BACKSTOP_MS = 60_000;
+
+// Retry schedule for a failed `/remotes` fetch. Without it a single network
+// blip on load left the project with no machines — and the agent/executor
+// machine toggles hidden — until a page reload, since nothing else re-reads
+// the links.
+const LINKS_RETRY_BASE_MS = 2_000;
+const LINKS_RETRY_MAX_MS = 30_000;
 
 export function useProjectRemotes(
   projectId: string | undefined,
@@ -46,12 +53,39 @@ export function useProjectRemotes(
     setLoadedProjectId(null);
   }
 
-  // Request generation: every refresh() bumps it and only the latest issued
-  // request may land. Without this a slow project-A response arriving after
-  // project-B's would overwrite B's links with A's and set loadedProjectId back
-  // to A — leaving B `loaded=false` for good, which would gate the diff panel
-  // shut (nothing else sets loadedProjectId).
-  const generationRef = useRef(0);
+  // Project epoch: bumped on project switch / unmount; a response from an
+  // older epoch never lands. Without this a slow project-A response arriving
+  // after project-B's would overwrite B's links with A's and set
+  // loadedProjectId back to A — leaving B `loaded=false` for good, which would
+  // gate the diff panel shut (nothing else sets loadedProjectId).
+  const epochRef = useRef(0);
+  // Within one epoch, requests are numbered and a response lands unless a
+  // newer one already has. Issuing a request must NOT invalidate those still
+  // in flight: recovery triggers (focus, stream reconnect, backstop) fire while
+  // the links are missing, and if each one superseded the last, a network
+  // slower than the trigger rate would never show a list at all.
+  const requestSeqRef = useRef(0);
+  const appliedSeqRef = useRef(0);
+
+  // True until the current project's links have been fetched successfully —
+  // while the first request is still in flight or after it failed. Status
+  // refreshes merge into the existing list, so they cannot recover from this;
+  // the recovery triggers below escalate to a full refresh instead. A
+  // successful empty answer is real data and clears it.
+  const linksMissingRef = useRef(true);
+  // The project this hook instance is currently serving; null once unmounted.
+  // A `refresh` captured earlier (e.g. awaited by a settings action that
+  // finishes after the user navigated away) must not start a retry chain for a
+  // project nobody is showing.
+  const activeProjectRef = useRef<string | undefined | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryAttemptRef = useRef(0);
+  const clearRetry = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
 
   const applyStatus = useCallback(
     (data: ProjectRemote[], servers: { id: string; status?: ProjectRemote["status"] }[]) => {
@@ -65,33 +99,70 @@ export function useProjectRemotes(
   );
 
   // Full refresh: project→remote links (rarely change) plus, when requested,
-  // their connection status.
-  const refresh = useCallback(async () => {
-    const generation = ++generationRef.current;
-    if (!projectId) {
-      setRemotes([]);
-      return;
-    }
-    setLoading(true);
-    try {
-      const data = await api.getProjectRemotes(projectId);
-      let next = data;
-      if (withStatus) {
-        const servers = await api.getRemoteServers();
-        next = applyStatus(data, servers);
+  // their connection status. Links are published as soon as they arrive;
+  // status is merged in afterwards and may fail or hang without holding them.
+  const refresh = useCallback((): Promise<void> => {
+    // Local so the backoff retry can re-enter it (the hook-level `refresh`
+    // cannot reference itself).
+    const run = async (): Promise<void> => {
+      if (activeProjectRef.current !== projectId) return; // stale callback
+      const epoch = epochRef.current;
+      const seq = ++requestSeqRef.current;
+      clearRetry();
+      if (!projectId) {
+        linksMissingRef.current = false;
+        setRemotes([]);
+        return;
       }
-      if (generation !== generationRef.current) return;
-      setRemotes(next);
-    } catch (err) {
-      if (generation !== generationRef.current) return;
-      console.error("Failed to fetch project remotes:", err);
-    } finally {
-      if (generation === generationRef.current) {
+      setLoading(true);
+      let data: ProjectRemote[];
+      try {
+        data = await api.getProjectRemotes(projectId);
+      } catch (err) {
+        // Stale project, or a newer request is in charge (it retries itself).
+        if (epoch !== epochRef.current || seq !== requestSeqRef.current) return;
+        console.error("Failed to fetch project remotes:", err);
+        linksMissingRef.current = true;
         setLoading(false);
         setLoadedProjectId(projectId);
+        const delay = Math.min(
+          LINKS_RETRY_BASE_MS * 2 ** retryAttemptRef.current,
+          LINKS_RETRY_MAX_MS,
+        );
+        retryAttemptRef.current += 1;
+        retryTimerRef.current = setTimeout(() => {
+          retryTimerRef.current = null;
+          void run();
+        }, delay);
+        return;
       }
-    }
-  }, [projectId, withStatus, applyStatus]);
+      if (epoch !== epochRef.current || seq < appliedSeqRef.current) return;
+      appliedSeqRef.current = seq;
+      linksMissingRef.current = false;
+      retryAttemptRef.current = 0;
+      clearRetry(); // an older request may succeed after the newest one failed
+      // Carry over the last known status per machine so a re-read does not
+      // flash every cloud icon to "offline" while status is re-fetched.
+      setRemotes((prev) => {
+        const known = new Map(prev.map((r) => [r.remote_server_id, r.status]));
+        return data.map((r) =>
+          known.has(r.remote_server_id) ? { ...r, status: known.get(r.remote_server_id) } : r,
+        );
+      });
+      setLoading(false);
+      setLoadedProjectId(projectId);
+
+      if (!withStatus) return;
+      try {
+        const servers = await api.getRemoteServers();
+        if (epoch !== epochRef.current) return;
+        setRemotes((prev) => applyStatus(prev, servers));
+      } catch (err) {
+        console.error("Failed to fetch remote server status:", err);
+      }
+    };
+    return run();
+  }, [projectId, withStatus, applyStatus, clearRetry]);
 
   // Status-only refresh: one `/api/remote-servers` call merged into the
   // already-loaded links (functional update — merges into whatever list is
@@ -106,34 +177,59 @@ export function useProjectRemotes(
     }
   }, [projectId, withStatus, applyStatus]);
 
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  const invalidate = useCallback(() => {
+    epochRef.current++;
+    clearRetry();
+  }, [clearRetry]);
 
-  // Live signal: the hub emits one event per linked project when a worker
-  // connects or disconnects (after the row's status is updated).
+  // Shared by every "things may have changed" trigger: re-read the links if we
+  // still have none, otherwise just refresh status.
+  const recover = useCallback(() => {
+    if (linksMissingRef.current) void refresh();
+    else void refreshStatus();
+  }, [refresh, refreshStatus]);
+
+  useEffect(() => {
+    activeProjectRef.current = projectId;
+    linksMissingRef.current = true;
+    retryAttemptRef.current = 0;
+    void refresh();
+    return () => {
+      // Project switch / unmount: stale callbacks become no-ops, a pending
+      // retry is dropped, and an in-flight response is ignored when it lands.
+      activeProjectRef.current = null;
+      invalidate();
+    };
+  }, [projectId, refresh, invalidate]);
+
   useGlobalEventStream((evt) => {
+    // Live signal: the hub emits one event per linked project when a worker
+    // connects or disconnects (after the row's status is updated).
     if (
       withStatus &&
       evt.type === "remote-server:status" &&
       projectId !== undefined &&
       evt.projectId === projectId
     ) {
-      void refreshStatus();
+      recover();
+    }
+    // The browser's event stream came back after a drop — the network is
+    // likely usable again and status events may have been missed.
+    if (evt.type === STREAM_RECONNECTED_EVENT && projectId !== undefined) {
+      recover();
     }
   });
 
   // Focus + backstop keep status honest when an event was missed.
   useEffect(() => {
     if (!withStatus || !projectId) return;
-    const interval = setInterval(() => void refreshStatus(), STATUS_BACKSTOP_MS);
-    const onFocus = () => void refreshStatus();
-    window.addEventListener("focus", onFocus);
+    const interval = setInterval(recover, STATUS_BACKSTOP_MS);
+    window.addEventListener("focus", recover);
     return () => {
       clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", recover);
     };
-  }, [withStatus, projectId, refreshStatus]);
+  }, [withStatus, projectId, recover]);
 
   return { remotes, loading, loaded, refresh };
 }
