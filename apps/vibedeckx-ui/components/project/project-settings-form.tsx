@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { useProjectRemotes } from "@/hooks/use-project-remotes";
+import { useOptionalProjectRemotesContext } from "@/hooks/project-remotes-context";
 import {
   Loader2,
   X,
@@ -96,7 +97,19 @@ export function ProjectSettingsForm({
   onSave,
   onCancel,
 }: ProjectSettingsFormProps) {
-  const { remotes, refresh: refreshRemotes } = useProjectRemotes(project.id);
+  const { remotes, refresh: refreshOwnRemotes } = useProjectRemotes(project.id);
+  // The workspace panels (agent/executor/terminal machine toggles) read the
+  // page-level shared list, and nothing re-reads its `/remotes` when a link
+  // changes here. Refresh it too, or a newly added machine stays hidden there
+  // until a page reload. Null when the form renders outside a provider.
+  const sharedRemotes = useOptionalProjectRemotesContext();
+  const refreshSharedRemotes = sharedRemotes?.refresh;
+  const refreshRemotes = async () => {
+    // Not awaited: the shared refresh also waits on `/api/remote-servers`
+    // status, which must not hold the form's action open.
+    void refreshSharedRemotes?.();
+    await refreshOwnRemotes();
+  };
 
   const [name, setName] = useState(project.name);
   const [loading, setLoading] = useState(false);
