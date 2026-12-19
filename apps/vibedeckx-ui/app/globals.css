@@ -257,6 +257,68 @@
   display: none;
 }
 
+/* ThinScrollArea (components/ui/thin-scroll-area.tsx): the native scrollbar is
+   hidden and a hairline thumb is drawn instead. Must stay AFTER the global
+   ::-webkit-scrollbar rules so `display: none` wins at equal specificity. */
+.thin-scroll-viewport {
+  scrollbar-width: none;
+}
+
+.thin-scroll-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+/* The drawn track is for mouse/trackpad only; touch users get no bar. */
+@media not (pointer: fine) {
+  .thin-scroll-track {
+    display: none;
+  }
+}
+
+/* Edge fade: the top/bottom edge fades out only while there is more to scroll
+   that way. ThinScrollArea sets data-fade-top / data-fade-bottom; the
+   registered properties let the mask animate instead of popping. */
+@property --thin-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --thin-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.thin-scroll-fade {
+  --thin-fade-size: 20px;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black var(--thin-fade-top),
+    black calc(100% - var(--thin-fade-bottom)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black var(--thin-fade-top),
+    black calc(100% - var(--thin-fade-bottom)),
+    transparent 100%
+  );
+  transition:
+    --thin-fade-top 150ms,
+    --thin-fade-bottom 150ms;
+}
+
+.thin-scroll-fade[data-fade-top="true"] {
+  --thin-fade-top: var(--thin-fade-size);
+}
+
+.thin-scroll-fade[data-fade-bottom="true"] {
+  --thin-fade-bottom: var(--thin-fade-size);
+}
+
 /* Transient highlight applied to a Shiki line when a symbol jump scrolls to it.
    The Shiki `code` element is `display: grid`, so each `.line` is already a
    full-width row — no `display: block` needed (it would re-introduce the
