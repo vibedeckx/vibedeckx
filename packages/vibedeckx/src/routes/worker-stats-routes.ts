@@ -4,12 +4,16 @@ import { MIN_WORKER_VERSION, WORKER_VERSION_REPORTING_SINCE } from "../constants
 import { compareVersionStrings } from "../update-check.js";
 import { getWorkspaceBindingReadMetrics } from "../workspace-binding-metrics.js";
 import { collectMemoryStats } from "../memory-stats.js";
+import { adminInstanceInfo } from "../admin-instance.js";
 import "../server-types.js";
 
 // Operator-only fleet aggregates (docs/server-worker-compat-design.md §2
 // Phase 3): version distribution, deploy blast radius, upgrade adoption.
-// Deliberately NOT a user-facing API — it spans tenants — and deliberately
-// aggregate-only: no server names, no user ids.
+// Deliberately NOT a user-facing API — it spans tenants. The fleet stats are
+// aggregate-only (no server names, no user ids); /api/admin/online-users is the
+// one exception, since naming who is online is its whole purpose — still no
+// server names, project names or session ids. Every response carries an
+// `instance` block (admin-instance.ts) for the multi-hub operator console.
 
 // Empty means unset, matching server.ts's gate — see the note there.
 const API_KEY = process.env.VIBEDECKX_API_KEY || undefined;
@@ -60,6 +64,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
   fastify.get("/api/admin/workspace-binding-read-stats", async (request, reply) => {
     if (!isOperatorRequest(request)) return reply.code(404).send({ error: "Not found" });
     return reply.send({
+      instance: adminInstanceInfo(fastify.uiBuildId),
       process_started_at: process.uptime() > 0 ? Date.now() - Math.floor(process.uptime() * 1000) : Date.now(),
       reads: getWorkspaceBindingReadMetrics(),
       database: await fastify.storage.workspaceBindingMigration.diagnose(),
@@ -71,11 +76,73 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // spans tenants, so it reports counts and byte totals and never a session id.
   fastify.get("/api/admin/memory-stats", async (request, reply) => {
     if (!isOperatorRequest(request)) return reply.code(404).send({ error: "Not found" });
-    return reply.send(collectMemoryStats({
-      remotePatchCache: fastify.remotePatchCache,
-      processManager: fastify.processManager,
-      sessionHydration: fastify.agentSessionManager,
-    }));
+    return reply.send({
+      instance: adminInstanceInfo(fastify.uiBuildId),
+      ...collectMemoryStats({
+        remotePatchCache: fastify.remotePatchCache,
+        processManager: fastify.processManager,
+        sessionHydration: fastify.agentSessionManager,
+      }),
+    });
+  });
+
+  // GET /api/admin/online-users — who is on this instance right now: open
+  // `/api/events` SSE connections (≈ open browser tabs) and connected workers,
+  // per user. Users with neither are absent. Point-in-time, this instance only.
+  fastify.get("/api/admin/online-users", async (request, reply) => {
+    if (!isOperatorRequest(request)) return reply.code(404).send({ error: "Not found" });
+
+    const sse = fastify.hasDecorator("eventFanout")
+      ? fastify.eventFanout.connectionStats()
+      : { users: [], trustedConnections: 0 };
+
+    const workersByUser = new Map<string, number>();
+    let unownedWorkers = 0;
+    const connectedIds = fastify.reverseConnectManager.connectedServerIds()
+      .filter((id) => fastify.reverseConnectManager.isConnected(id));
+    const owners = await Promise.all(connectedIds.map((id) => fastify.storage.remoteServers.getOwnerId(id)));
+    for (const owner of owners) {
+      if (!owner) unownedWorkers += 1;
+      else workersByUser.set(owner, (workersByUser.get(owner) ?? 0) + 1);
+    }
+
+    const rows = new Map<string, {
+      user_id: string;
+      sse_connections: number;
+      sse_connected_since: string | null;
+      connected_workers: number;
+    }>();
+    const row = (userId: string) => {
+      let r = rows.get(userId);
+      if (!r) {
+        r = { user_id: userId, sse_connections: 0, sse_connected_since: null, connected_workers: 0 };
+        rows.set(userId, r);
+      }
+      return r;
+    };
+    for (const u of sse.users) {
+      const r = row(u.userId);
+      r.sse_connections = u.connections;
+      r.sse_connected_since = new Date(u.connectedSince).toISOString();
+    }
+    for (const [userId, count] of workersByUser) row(userId).connected_workers = count;
+
+    const users = [...rows.values()].sort((a, b) =>
+      b.sse_connections - a.sse_connections
+      || b.connected_workers - a.connected_workers
+      || a.user_id.localeCompare(b.user_id));
+
+    return reply.send({
+      instance: adminInstanceInfo(fastify.uiBuildId),
+      generated_at: new Date().toISOString(),
+      online_users: users.filter((u) => u.sse_connections > 0).length,
+      sse_connections: users.reduce((n, u) => n + u.sse_connections, 0),
+      // Solo/no-auth connections carry no user id.
+      trusted_sse_connections: sse.trustedConnections,
+      connected_workers: connectedIds.length,
+      unowned_connected_workers: unownedWorkers,
+      users,
+    });
   });
 
   // GET /api/admin/worker-version-stats — operator gate, then aggregates.
@@ -100,6 +167,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
       (now - Date.parse(WORKER_VERSION_REPORTING_SINCE)) / (24 * 60 * 60 * 1000));
 
     return reply.send({
+      instance: adminInstanceInfo(fastify.uiBuildId),
       min_worker_version: MIN_WORKER_VERSION,
       reporting_since: WORKER_VERSION_REPORTING_SINCE,
       workers_total: servers.length,

@@ -30,6 +30,8 @@ const routes: FastifyPluginAsync = async (fastify) => {
       console.error(`[EventsSSE] Failed to route/write event:`, err);
     },
   });
+  // Exposed for the operator's online-users view (worker-stats-routes.ts).
+  fastify.decorate("eventFanout", fanout);
   const unsubscribeBus = fastify.eventBus.subscribe((event) => fanout.dispatch(event));
   fastify.addHook("onClose", async () => {
     unsubscribeBus();

@@ -1,4 +1,5 @@
 import type { Storage } from "./storage/types.js";
+import type { EventFanout } from "./event-fanout.js";
 import type { ProcessManager } from "./process-manager.js";
 import type { AgentSessionManager } from "./agent-session-manager.js";
 import type { AgentSessionLifecycleService } from "./agent-session-lifecycle.js";
@@ -61,6 +62,8 @@ declare module "fastify" {
     /** Last alive answer served per remote project — the baseline the tunnel-restore liveness reconcile diffs against. */
     remoteLiveness: RemoteLivenessTracker;
     reverseConnectManager: ReverseConnectManager;
+    /** Routes GlobalEvents to `/api/events` SSE connections; decorated by event-routes.ts. */
+    eventFanout: EventFanout;
     authEnabled: boolean;
     /** `remote_servers.id` of this hub's running built-in worker (builtin-worker.ts); null when it has none. */
     builtinRemoteServerId: string | null;

@@ -21,6 +21,14 @@ import type { GlobalEvent } from "./event-bus.js";
 
 export type EventSink = (event: GlobalEvent) => void;
 
+/** One user's open SSE connections — operator diagnostics (/api/admin/online-users). */
+export interface UserConnectionStats {
+  userId: string;
+  connections: number;
+  /** Epoch ms the oldest still-open connection was added. */
+  connectedSince: number;
+}
+
 export interface EventFanoutOptions {
   /** Owner user_id of a project, or undefined if it does not exist. */
   getOwnerId: (projectId: string) => Promise<string | undefined>;
@@ -35,6 +43,8 @@ export class EventFanout {
   private readonly owners = new Map<string, string>();
   private readonly pending = new Map<string, GlobalEvent[]>();
   private readonly maxCachedOwners: number;
+  /** Epoch ms each live sink was added — read only by connectionStats(). */
+  private readonly addedAt = new Map<EventSink, number>();
 
   constructor(private readonly options: EventFanoutOptions) {
     this.maxCachedOwners = Math.max(1, options.maxCachedOwners ?? 10_000);
@@ -42,9 +52,13 @@ export class EventFanout {
 
   /** Register a connection. `userId === null` receives every event. */
   add(userId: string | null, sink: EventSink): () => void {
+    this.addedAt.set(sink, Date.now());
     if (userId === null) {
       this.trusted.add(sink);
-      return () => { this.trusted.delete(sink); };
+      return () => {
+        this.trusted.delete(sink);
+        this.addedAt.delete(sink);
+      };
     }
     let sinks = this.byUser.get(userId);
     if (!sinks) {
@@ -53,6 +67,7 @@ export class EventFanout {
     }
     sinks.add(sink);
     return () => {
+      this.addedAt.delete(sink);
       const current = this.byUser.get(userId);
       if (!current) return;
       current.delete(sink);
@@ -129,6 +144,17 @@ export class EventFanout {
     } catch (err) {
       this.options.onError?.(err, event);
     }
+  }
+
+  /** Per-user open connections, plus the count of trusted (solo-mode) ones. */
+  connectionStats(): { users: UserConnectionStats[]; trustedConnections: number } {
+    const users: UserConnectionStats[] = [];
+    for (const [userId, sinks] of this.byUser) {
+      let connectedSince = Infinity;
+      for (const sink of sinks) connectedSince = Math.min(connectedSince, this.addedAt.get(sink) ?? Infinity);
+      users.push({ userId, connections: sinks.size, connectedSince: Number.isFinite(connectedSince) ? connectedSince : Date.now() });
+    }
+    return { users, trustedConnections: this.trusted.size };
   }
 
   /** Test/diagnostic visibility. */

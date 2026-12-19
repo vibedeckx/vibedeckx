@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import fp from "fastify-plugin";
 import type { LlmUsageGroupKey } from "../storage/types.js";
+import { adminInstanceInfo } from "../admin-instance.js";
 import "../server-types.js";
 
 // Operator-only view of the hub-side LLM usage ledger (llm_usage): cost
@@ -50,6 +51,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
       const rows = await fastify.storage.llmUsage.summarize(from, to, groupBy);
       return reply.send({
+        instance: adminInstanceInfo(fastify.uiBuildId),
         from: from.toISOString(),
         to: to.toISOString(),
         group_by: groupBy,

@@ -8,6 +8,8 @@ import { workerUpdateStatus } from "./remote-server-routes.js";
 import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
 import { recordWorkspaceBindingRead, resetWorkspaceBindingReadMetrics } from "../workspace-binding-metrics.js";
+import { EventFanout } from "../event-fanout.js";
+import { ADMIN_API_VERSION } from "../admin-instance.js";
 
 const URL_PATH = "/api/admin/worker-version-stats";
 const BINDING_STATS_PATH = "/api/admin/workspace-binding-read-stats";
@@ -17,6 +19,7 @@ describe("GET /api/admin/worker-version-stats", () => {
   let storage: Storage;
   let app: FastifyInstance;
   const connectedIds = new Set<string>();
+  let fanout: EventFanout | undefined;
 
   async function build(authEnabled: boolean) {
     const instance = Fastify();
@@ -24,8 +27,11 @@ describe("GET /api/admin/worker-version-stats", () => {
     instance.decorate("storage", storage);
     instance.decorate("reverseConnectManager", {
       isConnected: (id: string) => connectedIds.has(id),
+      connectedServerIds: () => [...connectedIds],
     } as never);
     instance.decorate("remoteSessionMap", new Map());
+    instance.decorate("uiBuildId", "build-1");
+    if (fanout) instance.decorate("eventFanout", fanout);
     await instance.register(workerStatsRoutes);
     await instance.ready();
     return instance;
@@ -35,6 +41,7 @@ describe("GET /api/admin/worker-version-stats", () => {
     dir = mkdtempSync(path.join(tmpdir(), "vdx-wstats-"));
     storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
     connectedIds.clear();
+    fanout = undefined;
     resetWorkspaceBindingReadMetrics();
   });
 
@@ -158,6 +165,51 @@ describe("GET /api/admin/worker-version-stats", () => {
       else process.env.VIBEDECKX_API_KEY = original;
       vi.resetModules();
     }
+  });
+  it("stamps the instance block on admin responses", async () => {
+    app = await build(false);
+    const res = await app.inject({ method: "GET", url: URL_PATH });
+    expect(res.json().instance).toMatchObject({ api_version: ADMIN_API_VERSION, ui_build_id: "build-1" });
+    expect(typeof res.json().instance.instance_id).toBe("string");
+  });
+
+  describe("GET /api/admin/online-users", () => {
+    const ONLINE_PATH = "/api/admin/online-users";
+
+    it("is hidden from tenants like the other admin routes", async () => {
+      app = await build(true);
+      const res = await app.inject({ method: "GET", url: ONLINE_PATH });
+      expect(res.statusCode).toBe(404);
+    });
+
+    it("merges SSE connections and connected workers per user", async () => {
+      fanout = new EventFanout({ getOwnerId: async () => undefined });
+      fanout.add("alice", () => {});
+      fanout.add("alice", () => {});
+      const closeBob = fanout.add("bob", () => {});
+      fanout.add(null, () => {});
+      closeBob();
+
+      const w1 = await storage.remoteServers.create({ name: "w1" }, "alice");
+      const w2 = await storage.remoteServers.create({ name: "w2" }, "carol");
+      await storage.remoteServers.create({ name: "w3" }, "carol"); // offline
+      connectedIds.add(w1.id);
+      connectedIds.add(w2.id);
+
+      app = await build(false);
+      const body = (await app.inject({ method: "GET", url: ONLINE_PATH })).json();
+      expect(body.online_users).toBe(1);
+      expect(body.sse_connections).toBe(2);
+      expect(body.trusted_sse_connections).toBe(1);
+      expect(body.connected_workers).toBe(2);
+      expect(body.users.map((u: { user_id: string; sse_connections: number; connected_workers: number }) =>
+        [u.user_id, u.sse_connections, u.connected_workers])).toEqual([
+        ["alice", 2, 1],
+        ["carol", 0, 1],
+      ]);
+      expect(typeof body.users[0].sse_connected_since).toBe("string");
+      expect(body.users[1].sse_connected_since).toBeNull();
+    });
   });
 });
 

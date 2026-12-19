@@ -198,4 +198,19 @@ describe("EventFanout", () => {
     fanout.dispatch(ev("p2"));
     expect(getOwnerId.mock.calls.map((c) => (c as unknown[])[0])).toEqual(["p2"]);
   });
+
+  it("reports open connections per user and forgets closed ones", () => {
+    const fanout = new EventFanout({ getOwnerId: async () => undefined });
+    const closeA1 = fanout.add("alice", () => {});
+    fanout.add("alice", () => {});
+    const closeB = fanout.add("bob", () => {});
+    const closeT = fanout.add(null, () => {});
+    closeB();
+    closeA1();
+    closeT();
+    const stats = fanout.connectionStats();
+    expect(stats.trustedConnections).toBe(0);
+    expect(stats.users.map((u) => [u.userId, u.connections])).toEqual([["alice", 1]]);
+    expect(stats.users[0].connectedSince).toBeLessThanOrEqual(Date.now());
+  });
 });
