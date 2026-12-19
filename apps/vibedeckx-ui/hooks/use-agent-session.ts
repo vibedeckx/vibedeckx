@@ -7,7 +7,7 @@ import {
   getWebSocketUrl, getFreshToken, authFetch, createNewAgentSession, ResidentLimitError,
   hasUsableStreamToken, isStreamAuthError, STREAM_AUTH_FAILED_MESSAGE, STREAM_AUTH_REJECTS_BEFORE_ERROR,
   startAgentSession, prepareAgentSession, activateAgentSession, cancelPreparedAgentSession, lifecycleSessionReady,
-  type RunningResidentSession, type LifecycleResponse,
+  type RunningResidentSession, type LifecycleResponse, api,
 } from "@/lib/api";
 import {
   clearPendingSubmission, readPendingSubmission, sameSubmissionContent, writePendingSubmission,
@@ -22,7 +22,7 @@ import {
   addPlaceholder,
   removePlaceholder,
 } from "@/lib/placeholder-workspaces";
-import { useGlobalEventStream } from "@/hooks/global-event-stream";
+import { STREAM_RECONNECTED_EVENT, useGlobalEventStream } from "@/hooks/global-event-stream";
 import { peekReveal } from "@/lib/session-reveal";
 import type { ModeInteraction } from "@/components/ui/permission-mode-toggle";
 
@@ -252,10 +252,32 @@ async function loadExistingSession(
   });
 
   if (!response.ok) {
-    throw new Error("Failed to load session");
+    throw (await workerOfflineError(response)) ?? new Error("Failed to load session");
   }
 
   return response.json();
+}
+
+/**
+ * The workspace's machine has no worker connected, so its sessions can't be
+ * read. Carries the machine id so the hook can retry once it reconnects.
+ */
+export class WorkerOfflineError extends Error {
+  constructor(message: string, readonly remoteServerId: string) {
+    super(message);
+    this.name = "WorkerOfflineError";
+  }
+}
+
+async function workerOfflineError(response: Response): Promise<WorkerOfflineError | null> {
+  if (response.status !== 503) return null;
+  try {
+    const body = await response.clone().json() as { errorCode?: string; error?: string; remoteServerId?: string };
+    if (body.errorCode !== "worker_offline" || typeof body.remoteServerId !== "string") return null;
+    return new WorkerOfflineError(body.error || "The machine running this workspace is offline.", body.remoteServerId);
+  } catch {
+    return null;
+  }
 }
 
 // No response doesn't mean the server never got the POST, and a resend from the
@@ -658,7 +680,7 @@ async function getHistoryWindow(
   if (before !== undefined && before !== null) params.set("before", String(before));
   if (from !== undefined && from !== null) params.set("from", String(from));
   const response = await authFetch(`${getApiBase()}/api/agent-sessions/${sessionId}/history-window?${params}`, signal ? { signal } : undefined);
-  if (!response.ok) throw sessionLoadError(sessionId, response.status);
+  if (!response.ok) throw (await workerOfflineError(response)) ?? sessionLoadError(sessionId, response.status);
   const data = await response.json() as Partial<SessionHistoryWindow> & {
     messages?: AgentMessage[];
     session?: AgentSession;
@@ -973,7 +995,19 @@ export function useAgentSession(projectId: string | null, branch: string | null,
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null); // Zombie-socket watchdog (see SILENCE_TIMEOUT_MS)
   const sessionGenerationRef = useRef(0); // Incremented on branch/project change to discard stale API responses
   const lastStartFailedRef = useRef(false); // Prevents auto-restart loop after session creation failure
+  // Set when the last load failed because this machine's worker was offline;
+  // its reconnect (remote-server:status online) retries the load.
+  const offlineRemoteIdRef = useRef<string | null>(null);
+  // A status recheck after an offline failure may retry once; if that retry
+  // is offline again (the hub's row said online but the tunnel is not up),
+  // wait for a real status event instead of looping.
+  const offlineRecheckSpentRef = useRef(false);
+  /** Re-reads the offline machine's status; assigned after startSession. */
+  const recheckOfflineRemoteRef = useRef<() => Promise<void>>(async () => {});
   const startingRef = useRef(false); // Reentrancy guard for startSession
+  // Which startSession call owns `startingRef`: a call that a workspace switch
+  // superseded must not clear the flag for the call that replaced it.
+  const startOwnerRef = useRef(0);
   const cachePreviewRef = useRef(false);
   // Read via ref in the reset effect: suspension lifting must NOT re-run the
   // reset (it would tear down the freshly-started target session).
@@ -1250,7 +1284,9 @@ export function useAgentSession(projectId: string | null, branch: string | null,
       if (!isCurrentSocket()) return;
       console.log("[AgentSession] WebSocket connected");
       setIsConnected(true);
-      setError(null);
+      // The hub socket opening says nothing about the worker: keep a pending
+      // machine-offline error up until the load that clears it succeeds.
+      if (!offlineRemoteIdRef.current) setError(null);
       setRemoteStatus(null);
 
       // Track connection start time
@@ -1637,6 +1673,7 @@ export function useAgentSession(projectId: string | null, branch: string | null,
       return null;
     }
     startingRef.current = true;
+    const startOwner = ++startOwnerRef.current;
 
     // Capture generation at call time to detect stale responses
     const generation = sessionGenerationRef.current;
@@ -1645,6 +1682,7 @@ export function useAgentSession(projectId: string | null, branch: string | null,
     setRemoteStatus(null);
     if (!cachePreviewRef.current) setIsInitialized(false);
     lastStartFailedRef.current = false;
+    offlineRemoteIdRef.current = null;
 
     // A cache hit avoids rendering and parsing the old full transcript, but is
     // not shown until the bounded server window confirms its current head.
@@ -1841,9 +1879,15 @@ export function useAgentSession(projectId: string | null, branch: string | null,
       const errorMsg = e instanceof Error ? e.message : "Failed to start session";
       setError(errorMsg);
       lastStartFailedRef.current = true;
+      offlineRemoteIdRef.current = e instanceof WorkerOfflineError ? e.remoteServerId : null;
+      // The online event may have fired before this response landed.
+      if (e instanceof WorkerOfflineError && !offlineRecheckSpentRef.current) {
+        offlineRecheckSpentRef.current = true;
+        void recheckOfflineRemoteRef.current();
+      }
       return null;
     } finally {
-      startingRef.current = false;
+      if (startOwnerRef.current === startOwner) startingRef.current = false;
       // Only clear loading if this is still the current generation
       if (sessionGenerationRef.current === generation) {
         setIsLoading(false);
@@ -2269,6 +2313,8 @@ export function useAgentSession(projectId: string | null, branch: string | null,
     }
     finishedRef.current = false;
     isReplayingRef.current = false;
+    // The user left the session that failed to load; don't reopen it later.
+    offlineRemoteIdRef.current = null;
     setIsConnected(false);
     // Clear local UI state to the empty placeholder.
     setSession(null);
@@ -2563,6 +2609,16 @@ export function useAgentSession(projectId: string | null, branch: string | null,
     const ctx = currentOrigin();
     if (!ctx) return Promise.resolve(null);
     if (session) return Promise.resolve({ session, origin: ctx.origin, adopted: true });
+    // The linked session exists; it just could not be read while its worker
+    // is offline. A send now is not a first message for a new session — it
+    // would leave a pending start behind that a later unpinned visit replays
+    // after the user has resent into the linked session. Refuse (the caller
+    // restores the draft) and keep the offline banner; the session reloads
+    // when the worker returns. The same holds while the linked session is
+    // still loading (first open, or the reload after the worker returns).
+    if (explicitSessionIdRef.current && (offlineRemoteIdRef.current || startingRef.current)) {
+      return Promise.resolve(null);
+    }
     const { origin, key } = ctx;
     const generation = sessionGenerationRef.current;
 
@@ -3135,6 +3191,8 @@ export function useAgentSession(projectId: string | null, branch: string | null,
     connectionStartTimeRef.current = null;
     shortLivedConnectionsRef.current = 0;
     lastStartFailedRef.current = false;
+    offlineRemoteIdRef.current = null;
+    offlineRecheckSpentRef.current = false;
     startingRef.current = false;
 
     // Auto-start the session unless the user explicitly asked for an empty
@@ -3162,6 +3220,57 @@ export function useAgentSession(projectId: string | null, branch: string | null,
     if (hasPlaceholder(workspaceKey(projectId, branch, agentMode))) return;
     applyWarmPreview(projectId, branch, explicitSessionId);
   }, [suspended, projectId, branch, agentMode, explicitSessionId, applyWarmPreview]);
+
+  // The load failed only because the worker was offline: retry as soon as it
+  // reconnects instead of leaving the error up until the user navigates away.
+  const retryOfflineLoad = useCallback(() => {
+    if (!offlineRemoteIdRef.current || !lastStartFailedRef.current) return;
+    if (suspendedRef.current || startingRef.current || !projectId) return;
+    const key = workspaceKey(projectId, branch, agentMode);
+    // A New Conversation placeholder is the user's choice; nothing to reload.
+    if (hasPlaceholder(key)) return;
+    // A failed first send is waiting for the user's retry. Loading the
+    // branch's latest session now would aim that retry at it under a new key
+    // while the pending record survives, and a refresh would then submit the
+    // same text again. Leave the workspace as it is; the user's resend (same
+    // operation) or a refresh recovers it.
+    if (!explicitSessionId && readPendingSubmission(key)?.content) {
+      offlineRemoteIdRef.current = null;
+      // The offline banner is stale now, and nothing else will settle the
+      // loading state this failed load left behind.
+      setIsInitialized(true);
+      setError("The machine is back online. Send your message again to retry it.");
+      return;
+    }
+    offlineRemoteIdRef.current = null;
+    void startSession();
+  }, [projectId, branch, agentMode, explicitSessionId, startSession]);
+
+  // Covers an online event that arrived before the offline response, and one
+  // missed while the browser's event stream was down.
+  recheckOfflineRemoteRef.current = async () => {
+    const remoteId = offlineRemoteIdRef.current;
+    if (!remoteId) return;
+    // Sessions on one machine share its id: the generation is what says this
+    // answer still belongs to the session (and mounted hook) that asked.
+    const generation = sessionGenerationRef.current;
+    const servers = await api.getRemoteServers().catch(() => null);
+    if (sessionGenerationRef.current !== generation || offlineRemoteIdRef.current !== remoteId) return;
+    if (servers?.find((server) => server.id === remoteId)?.status === "online") retryOfflineLoad();
+  };
+
+  useGlobalEventStream((data) => {
+    if (data.type === STREAM_RECONNECTED_EVENT) {
+      offlineRecheckSpentRef.current = false;
+      void recheckOfflineRemoteRef.current();
+      return;
+    }
+    if (data.type !== "remote-server:status") return;
+    const event = data as { remoteServerId?: string; status?: string };
+    if (event.status !== "online" || event.remoteServerId !== offlineRemoteIdRef.current) return;
+    offlineRecheckSpentRef.current = false;
+    retryOfflineLoad();
+  });
 
   // Auto-start session after mount or worktree switch
   useEffect(() => {

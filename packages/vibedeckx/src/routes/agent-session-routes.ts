@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { getAuth } from "@clerk/fastify";
 import fp from "fastify-plugin";
 import { z } from "zod";
@@ -131,6 +131,30 @@ const routes: FastifyPluginAsync = async (fastify) => {
     return proxyToRemoteAuto(remoteServerId, method, apiPath, body, {
       reverseConnectManager: fastify.reverseConnectManager,
     });
+  }
+
+  /**
+   * Relay a failed session-load proxy. When the failure is the worker not
+   * being connected, say so with the machine named (errorCode
+   * `worker_offline`) instead of relaying the tunnel's generic text — the UI
+   * shows it above the composer and reloads once the worker reconnects.
+   */
+  async function sendSessionLoadProxyFailure(
+    reply: FastifyReply,
+    remoteServerId: string,
+    result: { status: number; data: unknown },
+  ) {
+    if (result.status === 0 && !fastify.reverseConnectManager?.isConnected(remoteServerId)) {
+      const server = await fastify.storage.remoteServers.getById(remoteServerId).catch(() => undefined);
+      const machine = server?.name ? `"${server.name}"` : "The machine running this workspace";
+      return reply.code(503).send({
+        errorCode: "worker_offline",
+        remoteServerId,
+        machineName: server?.name ?? null,
+        error: `${machine} is offline. The session will load once its worker reconnects.`,
+      });
+    }
+    return reply.code(proxyStatus(result)).send(result.data);
   }
 
   /**
@@ -1177,7 +1201,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
           ...(remoteData.historyWindow ? { historyWindow: remoteData.historyWindow } : {}),
         });
       }
-      return reply.code(proxyStatus(result)).send(result.data);
+      return sendSessionLoadProxyFailure(reply, agentMode, result);
     } catch (error) {
       console.error("[API] Remote agent session proxy error:", error);
       return reply.code(502).send({ error: `Remote agent error: ${String(error)}` });
@@ -1412,7 +1436,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
           "GET",
           `/api/agent-sessions/${encodeURIComponent(remoteInfo.remoteSessionId)}`,
         );
-        if (!legacy.ok) return reply.code(proxyStatus(legacy)).send(legacy.data);
+        if (!legacy.ok) return sendSessionLoadProxyFailure(reply, remoteInfo.remoteServerId, legacy);
         const data = legacy.data as { session?: { status?: string }; messages?: AgentMessage[] };
         const messages = data.messages ?? [];
         return reply.code(200).send({
@@ -1421,7 +1445,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
           legacyFallback: true,
         });
       }
-      return reply.code(proxyStatus(result)).send(result.data);
+      return sendSessionLoadProxyFailure(reply, remoteInfo.remoteServerId, result);
     }
 
     const session = fastify.agentSessionManager.getSession(req.params.sessionId);
