@@ -197,13 +197,36 @@
   100% { transform: scale(2.2); opacity: 0; }
 }
 
-/* Custom scrollbar styling */
-::-webkit-scrollbar {
+/* Custom scrollbar styling.
+   On macOS (`native-scrollbars` on <html>, set by the head script in
+   app/layout.tsx) none of these rules apply, so the browser draws the system
+   overlay scrollbar instead: it shows while scrolling, fades out after, and
+   follows the user's "Show scroll bars" setting. Any matching
+   ::-webkit-scrollbar rule would force Chrome back into always-visible custom
+   bars, so every sizing/colour rule below is scoped with
+   :where(:root:not(.native-scrollbars)). `:where` adds no specificity, so the rules keep their
+   relative order. Hiding rules (.scrollbar-none etc.) stay unscoped.
+
+   --scrollbar-size / --edge-scrollbar-size are the gutters these bars
+   reserve (0 for overlay bars), for layouts that line up with the content
+   of a scroller (the composers under the conversation views, the sidebar
+   fade). Keep them in sync with the widths below. */
+:root {
+  --scrollbar-size: 6px;
+  --edge-scrollbar-size: 14px;
+}
+
+:root.native-scrollbars {
+  --scrollbar-size: 0px;
+  --edge-scrollbar-size: 0px;
+}
+
+:where(:root:not(.native-scrollbars)) ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
-::-webkit-scrollbar-track {
+:where(:root:not(.native-scrollbars)) ::-webkit-scrollbar-track {
   background: transparent;
 }
 
@@ -212,7 +235,7 @@
    same RGB regardless of the background behind it — every scroll area looks
    identical. ScrollActivity adds the `scrolling` class to the element actually
    being scrolled, so only that container's scrollbar deepens. */
-::-webkit-scrollbar-thumb {
+:where(:root:not(.native-scrollbars)) ::-webkit-scrollbar-thumb {
   background: rgb(201, 202, 203);
   border-radius: 3px;
   transition: background 150ms ease;
@@ -221,11 +244,11 @@
 /* Dark mode: the resting light gray would glare against the dark background, so
    use a subtle gray that sits just above the background. Also opaque, so it
    renders the same RGB across every scroll area. */
-.dark ::-webkit-scrollbar-thumb {
+.dark:where(:not(.native-scrollbars)) ::-webkit-scrollbar-thumb {
   background: rgb(82, 82, 82);
 }
 
-.scrolling::-webkit-scrollbar-thumb {
+:where(:root:not(.native-scrollbars)) .scrolling::-webkit-scrollbar-thumb {
   background: rgb(127, 127, 127);
 }
 
@@ -236,11 +259,11 @@
    6px, inset 4px from the edge and clear of the resize zone. Must stay AFTER
    the `.scrolling` rule above: its `background` shorthand resets
    background-clip, and at equal specificity the later rule wins. */
-.edge-scrollbar::-webkit-scrollbar {
+:where(:root:not(.native-scrollbars)) .edge-scrollbar::-webkit-scrollbar {
   width: 14px;
 }
 
-.edge-scrollbar::-webkit-scrollbar-thumb {
+:where(:root:not(.native-scrollbars)) .edge-scrollbar::-webkit-scrollbar-thumb {
   border: 4px solid transparent;
   border-radius: 7px;
   background-clip: content-box;
@@ -276,7 +299,7 @@
 
 .fade-scroll {
   --fade-size: 20px;
-  --fade-gutter: 6px; /* matches ::-webkit-scrollbar width */
+  --fade-gutter: var(--scrollbar-size);
   -webkit-mask-image:
     linear-gradient(
       to bottom,

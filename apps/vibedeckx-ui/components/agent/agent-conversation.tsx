@@ -2058,9 +2058,11 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
       {/* Horizontal box mirrors the message list so the composer and the
           background-task bar line up with the turn-end dividers: the scroller
           carries an inline `scrollbar-gutter: stable both-edges` (set by
-          use-stick-to-bottom, not overridable from a class), reserving 14px on
-          each side, then the same 1200px-capped, p-4 content box. */}
-      <div className="flex-shrink-0 py-3 px-[14px]">
+          use-stick-to-bottom, not overridable from a class), reserving the
+          edge scrollbar's width (--edge-scrollbar-size: 14px, 0 with macOS
+          overlay bars) on each side, then the same 1200px-capped, p-4
+          content box. */}
+      <div className="flex-shrink-0 py-3 px-[var(--edge-scrollbar-size)]">
       <div className="mx-auto w-full max-w-[1200px] px-4">
         {/* Above the composer, not on the turn_end divider: when a parked
             completion holds the turn open there IS no divider, which is
