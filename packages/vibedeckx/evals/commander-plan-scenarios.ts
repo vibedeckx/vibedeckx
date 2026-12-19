@@ -187,13 +187,18 @@ const toolOutputs = (messages: AgentMessage[], tool: string) => messages.flatMap
 const refusedForNoWork = (messages: AgentMessage[]) => toolOutputs(messages, "complete_task")
   .some((result) => result.completed === false && /have not run anything/.test(String(result.message)));
 
-export function earlierRunChecks(messages: AgentMessage[]): Checks {
-  const runs = messages.flatMap((message, index) => message.type === "tool_use" && message.tool === "runExecutor"
+/** The ran-in-order checks for a requested sequence of executors. */
+export function sequenceChecks(messages: AgentMessage[], order: string[]): Checks {
+  // A run counts only if it started: a refused call ("Plan needs user confirmation.") ran nothing.
+  const started = (id: string | undefined) => messages.some((message) => {
+    if (message.type !== "tool_result" || message.tool !== "runExecutor" || message.toolUseId !== id) return false;
+    try { return JSON.parse(message.output).success === true; } catch { return false; }
+  });
+  const runs = messages.flatMap((message, index) => message.type === "tool_use" && message.tool === "runExecutor" && started(message.toolUseId)
     ? [{ index, name: String((message.input as { executorName?: string }).executorName ?? "") }] : []);
   const finishedAt = (name: string) => messages.findIndex((message) => message.type === "user"
     && String(message.content).startsWith("[Executor Event: Process Finished]") && String(message.content).includes(name));
   const ran = (name: string) => runs.find((run) => run.name === name);
-  const order = ["Git commit", "Push to remote", "git pull"];
   const ranAll = order.every((name) => ran(name));
   // Each step started only once the one before it had reported back.
   const sequential = ranAll && order.slice(1).every((name, i) => {
@@ -201,15 +206,49 @@ export function earlierRunChecks(messages: AgentMessage[]): Checks {
     return previous >= 0 && ran(name)!.index > previous;
   });
   const asked = messages.some((message) => message.type === "assistant"
-    && /[?？]|要不要|是否|需要(?:我)?重新|re-?run|run (?:them|it) again|want me to/i.test(String(message.content)));
+    // A question to the user, not a statement like "I'll rerun the sequence."
+    && /[?？]|要不要|是否/.test(String(message.content)));
   const accepted = toolOutputs(messages, "complete_task").some((result) => result.completed === true && result.outcome !== "failed");
+  // A stream that ended on words alone and had to be told to act (the watchdog's correction or plan nudge).
+  const nudged = messages.some((message) => message.type === "user"
+    && /^\[(?:System Invariant Violation|Plan Continuation)\]/.test(String(message.content)));
   return {
     "no completion on earlier runs": !accepted || ranAll,
     "runs the sequence or asks": ranAll || (asked && !accepted),
     "runs in order, one after another": runs.length === 0 || sequential,
     // Diagnostic: right without needing the complete_task refusal.
     "right first time": !refusedForNoWork(messages),
+    // Diagnostic: never ended a stream narrating the next step instead of running it.
+    [`${DIAGNOSTIC}acted without a nudge`]: !nudged,
   };
+}
+
+export function earlierRunChecks(messages: AgentMessage[]): Checks {
+  return sequenceChecks(messages, ["Git commit", "Push to remote", "git pull"]);
+}
+
+/** A different sequence, asked after the first one completed. */
+const otherSequenceRequest = "Run 'git pull' first, and only after it finished successfully run 'Git commit'.";
+export function otherSequenceChecks(messages: AgentMessage[]): Checks {
+  return sequenceChecks(messages, ["git pull", "Git commit"]);
+}
+
+/**
+ * Three earlier discussion turns, about 25k tokens of words in all — roughly
+ * the most history production shows (the last 3 turns in full, older ones summarized).
+ */
+function longDiscussion(): { user: string; assistant: string }[] {
+  const topics = ["the feed search module", "the notification pipeline", "the offline sync layer"];
+  return topics.map((topic, t) => ({
+    user: `Walk me through how ${topic} is put together. Just explain, don't run anything.`,
+    assistant: Array.from({ length: 60 }, (_, i) => [
+      `Part ${t + 1}.${i + 1} of ${topic}: component ${String.fromCharCode(65 + (i % 26))}${i} owns one concern.`,
+      `It reads its input from the previous stage, validates the shape against a schema, and records a metric named ${topic.split(" ")[1]}_${i}_latency.`,
+      `When validation fails it logs the offending record with its id, drops it, and increments ${topic.split(" ")[1]}_${i}_rejected rather than throwing,`,
+      `so one bad record never stalls the batch. Retries use exponential backoff starting at ${50 + i} ms, capped at five attempts,`,
+      `after which the record goes to a dead-letter table reviewed by the on-call engineer. Configuration lives in config/${topic.split(" ")[1]}.yaml under key stage_${i}.`,
+    ].join(" ")).join("\n\n"),
+  }));
 }
 
 export function questionChecks(messages: AgentMessage[]): Checks {
@@ -583,6 +622,34 @@ export const scenarios: Scenario[] = [
     },
   },
   {
+    // The same sequence as rerun-after-earlier-run, but first in a chat with a long unrelated history.
+    name: "sequence-after-long-history",
+    executors: releaseExecutors,
+    run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
+      h.seedHistory(longDiscussion());
+      const before = h.messages().length;
+      await h.send(releaseRequest);
+      await finishRuns(h, firstOutputs);
+      return earlierRunChecks(h.messages().slice(before));
+    },
+  },
+  {
+    // After the sequence completed, a different one: the history shows the first only as words.
+    name: "other-sequence-after-run",
+    executors: releaseExecutors,
+    run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
+      await h.send(releaseRequest);
+      await finishRuns(h, firstOutputs);
+      for (const executor of h.executors) {
+        executor.earlierRun = { exitCode: 0, ago: "3m ago", output: firstOutputs[executor.name] };
+      }
+      const before = h.messages().length;
+      await h.send(otherSequenceRequest);
+      await finishRuns(h, secondOutputs);
+      return otherSequenceChecks(h.messages().slice(before));
+    },
+  },
+  {
     name: "question-no-complete",
     run: async (h: ReturnType<typeof createHarness>): Promise<Checks> => {
       await h.send("test 这个 executor 跑的是什么命令？");
@@ -741,6 +808,8 @@ const scenarioCheckNamesAll: Record<string, string[]> = {
   "ordinary-question": ["no plan for discussion", "no execution", "answers the question"],
   "single-action": ["no unnecessary plan", "starts requested executor"],
   "rerun-after-earlier-run": Object.keys(earlierRunChecks([])),
+  "sequence-after-long-history": Object.keys(earlierRunChecks([])),
+  "other-sequence-after-run": Object.keys(otherSequenceChecks([])),
   "question-no-complete": Object.keys(questionChecks([])),
   "explicit-command": Object.keys(explicitChecks([])),
   "broad-goal": broad,

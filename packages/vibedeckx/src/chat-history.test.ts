@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ModelMessage } from "ai";
 import type { AgentMessage } from "./agent-types.js";
-import { capToolResults, fitTurnBudget, summaryBatch, summaryMessage, textHistory } from "./chat-history.js";
+import { capToolResults, endedTurnHistory, fitTurnBudget, summaryBatch, summaryMessage, textHistory } from "./chat-history.js";
 
 const toolMessage = (value: unknown, type: "json" | "text" = "json"): ModelMessage => ({
   role: "tool",
@@ -29,6 +29,89 @@ describe("textHistory", () => {
 
   it("frames the summary as earlier conversation", () => {
     expect(summaryMessage("built the login page")).toMatchObject({ role: "user", content: expect.stringContaining("[Earlier conversation, summarized]\nbuilt the login page") });
+  });
+});
+
+describe("endedTurnHistory", () => {
+  const t = 0;
+  it("keeps each answered tool call with its result, between the words", () => {
+    const entries: AgentMessage[] = [
+      { type: "user", content: "run commit then push", timestamp: t },
+      { type: "assistant", content: "Starting 'Git commit'.", timestamp: t },
+      { type: "tool_use", tool: "runExecutor", input: { executorName: "Git commit" }, toolUseId: "c1", timestamp: t },
+      { type: "tool_result", tool: "runExecutor", output: '{"success":true}', toolUseId: "c1", timestamp: t },
+      { type: "user", content: "[Executor Event: Process Finished] Git commit", timestamp: t },
+      { type: "assistant", content: "Now 'Push to remote'.", timestamp: t },
+      { type: "tool_use", tool: "runExecutor", input: { executorName: "Push to remote" }, toolUseId: "c2", timestamp: t },
+      { type: "tool_result", tool: "runExecutor", output: "x".repeat(1000), toolUseId: "c2", timestamp: t },
+      { type: "assistant", content: "Done.", timestamp: t },
+      { type: "turn_end", timestamp: t },
+    ];
+    const messages = endedTurnHistory(entries, 0, entries.length);
+    expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "tool", "user", "assistant", "tool", "assistant"]);
+    expect(messages[1].content).toEqual([
+      { type: "text", text: "Starting 'Git commit'." },
+      { type: "tool-call", toolCallId: "c1", toolName: "runExecutor", input: { executorName: "Git commit" } },
+    ]);
+    expect(outputOf(messages[2])).toEqual({ type: "text", value: '{"success":true}' });
+    expect(String(outputOf(messages[5]).value)).toMatch(/^x{400}…\(truncated\)$/);
+    expect(messages[6]).toEqual({ role: "assistant", content: "Done." });
+  });
+
+  it("leaves out a call that has no result, and a result whose call is not in the range", () => {
+    const entries: AgentMessage[] = [
+      { type: "tool_result", tool: "runExecutor", output: "orphan", toolUseId: "c0", timestamp: t },
+      { type: "user", content: "go", timestamp: t },
+      { type: "assistant", content: "Asking first.", timestamp: t },
+      { type: "tool_use", tool: "setPlan", input: {}, toolUseId: "c1", timestamp: t },
+      { type: "tool_use", tool: "runExecutor", input: {}, timestamp: t },
+    ];
+    expect(endedTurnHistory(entries, 0, entries.length)).toEqual([
+      { role: "user", content: "go" },
+      { role: "assistant", content: "Asking first." },
+    ]);
+  });
+
+  it("never sends a call whose result comes only after another message", () => {
+    const entries: AgentMessage[] = [
+      { type: "user", content: "go", timestamp: t },
+      { type: "tool_use", tool: "runExecutor", input: {}, toolUseId: "c1", timestamp: t },
+      { type: "user", content: "[event]", timestamp: t },
+      { type: "tool_result", tool: "runExecutor", output: "late", toolUseId: "c1", timestamp: t },
+    ];
+    expect(endedTurnHistory(entries, 0, entries.length)).toEqual([{ role: "user", content: "go" }, { role: "user", content: "[event]" }]);
+  });
+
+  it("cuts long strings in an input but keeps every field", () => {
+    const input = { stepId: "s1", message: "p".repeat(2000), steps: [{ id: "a", title: "t" }], dispatch: true };
+    const entries: AgentMessage[] = [
+      { type: "tool_use", tool: "sendToAgentSession", input, toolUseId: "c1", timestamp: t },
+      { type: "tool_result", tool: "sendToAgentSession", output: "ok", toolUseId: "c1", timestamp: t },
+    ];
+    const [assistant] = endedTurnHistory(entries, 0, entries.length);
+    expect((assistant.content as Array<{ input?: unknown }>)[0].input).toEqual({
+      stepId: "s1", message: `${"p".repeat(300)}…(truncated)`, steps: [{ id: "a", title: "t" }], dispatch: true,
+    });
+  });
+
+  const call = (id: string, step?: string): AgentMessage => ({ type: "tool_use", tool: "runExecutor", input: { executorName: id }, toolUseId: id, timestamp: t, step });
+  const result = (id: string): AgentMessage => ({ type: "tool_result", tool: "runExecutor", output: `ok ${id}`, toolUseId: id, timestamp: t });
+  const ids = (message: ModelMessage) => (message.content as Array<{ toolCallId: string }>).map((part) => part.toolCallId);
+
+  it("keeps parallel calls of one step together when their results interleave", () => {
+    const messages = endedTurnHistory([call("A", "0.1"), call("B", "0.1"), result("A"), call("C", "0.1"), result("B"), result("C")], 0, 6);
+    expect(messages.map((message) => message.role)).toEqual(["assistant", "tool"]);
+    expect(ids(messages[0])).toEqual(["A", "B", "C"]);
+    expect(ids(messages[1])).toEqual(["A", "B", "C"]);
+  });
+
+  it("keeps calls of successive steps apart", () => {
+    for (const [first, second] of [["0.1", "0.2"], [undefined, undefined]]) {
+      const messages = endedTurnHistory([call("A", first), result("A"), call("B", second), result("B")], 0, 4);
+      expect(messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant", "tool"]);
+      expect(ids(messages[0])).toEqual(["A"]);
+      expect(ids(messages[2])).toEqual(["B"]);
+    }
   });
 });
 

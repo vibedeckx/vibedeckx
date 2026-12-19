@@ -14,7 +14,7 @@ import { ChatPlanState, chatPlanSchema, checkTaskOutcome, type TaskOutcome } fro
 import { buildHistoryWindow } from "./session-history-window.js";
 import { generateText } from "ai";
 import {
-  KEEP_RECENT_TURNS, SUMMARY_SYSTEM_PROMPT, capToolResults, fitTurnBudget, summaryBatch, summaryMessage, summaryPrompt, textHistory,
+  KEEP_RECENT_TURNS, SUMMARY_SYSTEM_PROMPT, capToolResults, fitTurnBudget, summaryBatch, summaryMessage, summaryPrompt, textHistory, endedTurnHistory,
 } from "./chat-history.js";
 import { z } from "zod";
 import { resolveChatModel, resolveFastChatModel } from "./utils/chat-model.js";
@@ -3504,14 +3504,14 @@ export class ChatSessionManager {
 
   /**
    * What the model is shown before the open turn: the rolling summary, then
-   * the words of every ended turn it does not cover yet (design §11).
+   * every ended turn it does not cover yet: words and tool calls (design §11).
    */
   private historyPrefix(session: ChatSession): ModelMessage[] {
     const end = session.turn?.firstEntryIndex ?? session.store.nextIndex;
     const summary = session.summary;
     return [
       ...(summary?.text ? [summaryMessage(summary.text)] : []),
-      ...textHistory(session.store.entries, summary?.uptoEntryIndex ?? 0, end),
+      ...endedTurnHistory(session.store.entries, summary?.uptoEntryIndex ?? 0, end),
     ];
   }
 
@@ -3887,6 +3887,8 @@ export class ChatSessionManager {
               input: part.input,
               toolUseId: part.toolCallId,
               timestamp: Date.now(),
+              // Unique per stream (its first entry) and step: replayed history keeps the real step boundaries.
+              step: `${streamStart}.${observedSteps.length}`,
             };
             this.pushEntry(session, toolUseMsg);
             observedSteps[observedSteps.length - 1]?.toolCalls.push(part.toolName);

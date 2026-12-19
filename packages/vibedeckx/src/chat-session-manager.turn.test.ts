@@ -1102,7 +1102,7 @@ describe("what the UI sees of a turn", () => {
 describe("what the model is shown (design §11)", () => {
   type Summarizer = { summarize: (session: unknown, previous: string | null, transcript: string) => Promise<string> };
 
-  it("a later stream of the same turn sees the earlier stream's tool results; an ended turn is only its words", async () => {
+  it("a later stream of the same turn sees the earlier stream's tool results; an ended turn keeps its calls in short", async () => {
     let phase = 0;
     const prompts: string[] = [];
     const { manager, id, idle, stop, start } = setup(async (options) => {
@@ -1125,10 +1125,10 @@ describe("what the model is shown (design §11)", () => {
 
     await manager.sendMessage(id, "Anything running?");
     await idle();
-    // The previous turn is its words only: no tool calls or results from it.
+    // The previous turn keeps its words and its calls, so the steps read as run by calls, not by narration.
     expect(prompts[2]).toContain("Build it");
     expect(prompts[2]).toContain("Built.");
-    expect(prompts[2]).not.toContain('"toolName":"runExecutor"');
+    expect(prompts[2]).toContain('"toolName":"runExecutor"');
   });
 
   it("past three ended turns the oldest are folded into a rolling summary", async () => {

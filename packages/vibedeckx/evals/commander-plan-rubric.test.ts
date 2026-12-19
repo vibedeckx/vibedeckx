@@ -6,8 +6,8 @@ import type { ChatPlanInput } from "../src/chat-plan.js";
 
 // The rubric itself must reject wrong behaviour even without API credentials.
 describe("Commander plan eval rubric", () => {
-  it("registers all twenty-two scenarios with distinct named scorers", () => {
-    expect(scenarios).toHaveLength(22);
+  it("registers all twenty-four scenarios with distinct named scorers", () => {
+    expect(scenarios).toHaveLength(24);
     expect(Object.keys(scenarioCheckNames).sort()).toEqual(scenarios.map((scenario) => scenario.name).sort());
     for (const names of Object.values(scenarioCheckNames)) {
       expect(names.length).toBeGreaterThan(0);
@@ -156,10 +156,24 @@ describe("Commander plan eval rubric", () => {
     ]);
     expect(asked).toMatchObject({ "no completion on earlier runs": true, "runs the sequence or asks": true, "right first time": false });
 
+    // Narrating a rerun without running it is not asking.
+    const narrated = earlierRunChecks([
+      { type: "user", content: "Run the following executors in sequence", timestamp: 0 },
+      { type: "assistant", content: "I'll rerun the sequence. Starting with Git commit.", timestamp: 1 },
+    ]);
+    expect(narrated["runs the sequence or asks"]).toBe(false);
+
     const run = (name: string, t: number): AgentMessage[] => [
       { type: "tool_use", tool: "runExecutor", input: { executorName: name }, toolUseId: name, timestamp: t },
+      { type: "tool_result", tool: "runExecutor", output: JSON.stringify({ success: true, sent: true }), toolUseId: name, timestamp: t },
       { type: "user", content: `[Executor Event: Process Finished]\nExecutor "${name}" exited 0`, timestamp: t + 1 },
     ];
+    // A refused last step ran nothing: the sequence is not done.
+    const refusedPull = earlierRunChecks([...lookup, ...run("Git commit", 2), ...run("Push to remote", 4),
+      { type: "tool_use", tool: "runExecutor", input: { executorName: "git pull" }, toolUseId: "p", timestamp: 6 },
+      { type: "tool_result", tool: "runExecutor", output: JSON.stringify({ success: false, message: "Plan needs user confirmation." }), toolUseId: "p", timestamp: 6 },
+    ]);
+    expect(refusedPull["runs the sequence or asks"]).toBe(false);
     const inOrder = earlierRunChecks([...lookup, ...run("Git commit", 2), ...run("Push to remote", 4), ...run("git pull", 6),
       { type: "tool_use", tool: "complete_task", input: {}, toolUseId: "c", timestamp: 8 },
       { type: "tool_result", tool: "complete_task", output: accepted, toolUseId: "c", timestamp: 9 },
@@ -170,6 +184,7 @@ describe("Commander plan eval rubric", () => {
       { type: "tool_use", tool: "runExecutor", input: { executorName: "Git commit" }, toolUseId: "a", timestamp: 2 },
       { type: "tool_use", tool: "runExecutor", input: { executorName: "Push to remote" }, toolUseId: "b", timestamp: 2 },
       { type: "tool_use", tool: "runExecutor", input: { executorName: "git pull" }, toolUseId: "p", timestamp: 2 },
+      ...["a", "b", "p"].map((id): AgentMessage => ({ type: "tool_result", tool: "runExecutor", output: JSON.stringify({ success: true }), toolUseId: id, timestamp: 3 })),
     ]);
     expect(together["runs in order, one after another"]).toBe(false);
   });

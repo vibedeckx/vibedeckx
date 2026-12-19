@@ -98,7 +98,7 @@ export type AgentMessage =
   // 'commander' marks what the Main Chat injects (events, nudges, results).
   | { type: 'user'; content: string | ContentPart[]; timestamp: number; origin?: 'workflow' | 'commander'; notificationDisposition?: NotificationDisposition; event?: { kind: "agent_task_completed"; sessionId: string; turnEndEntryIndex: number } }
   | { type: 'assistant'; content: string; partial?: boolean; agentType?: AgentType; timestamp: number }
-  | { type: 'tool_use'; tool: string; input: unknown; toolUseId?: string; timestamp: number }
+  | { type: 'tool_use'; tool: string; input: unknown; toolUseId?: string; timestamp: number; /** Main Chat: the model step the call was made in (calls of one step were made together). */ step?: string }
   | { type: 'tool_result'; tool: string; output: string; toolUseId?: string; timestamp: number }
   | { type: 'thinking'; content: string; timestamp: number }
   // `auth` (optional, additive): a login failure of the agent CLI on the

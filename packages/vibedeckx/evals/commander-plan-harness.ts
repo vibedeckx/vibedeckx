@@ -353,6 +353,25 @@ export function createHarness(config: ChatProviderConfig, options: {
     /** The workspace's executors, live: a scenario may age their runs between requests. */
     executors,
     inFlight: () => internal.operations.inFlight(id).length,
+    /**
+     * Ended turns already in the chat, as production keeps them: words only,
+     * each closed by a turn_end. No model call: a long history for free.
+     */
+    seedHistory(turns: { user: string; assistant: string }[]) {
+      const session = manager.getSession(id)! as unknown as {
+        store: { entries: AgentMessage[]; nextIndex: number }; turnStarts: number[];
+      };
+      for (const turn of turns) {
+        session.turnStarts.push(session.store.nextIndex);
+        for (const entry of [
+          { type: "user", content: turn.user, timestamp: Date.now() },
+          { type: "assistant", content: turn.assistant, timestamp: Date.now() },
+          { type: "turn_end", timestamp: Date.now() },
+        ] as AgentMessage[]) {
+          session.store.entries[session.store.nextIndex++] = entry;
+        }
+      }
+    },
     messages: () => manager.getMessages(id),
     async send(text: string) { await bounded(() => manager.sendMessage(id, text)); },
     async decide(approved: boolean) {
