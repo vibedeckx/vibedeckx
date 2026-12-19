@@ -888,6 +888,8 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
   );
   const showEmptyPlaceholder =
     !showPreparingReview && !showFailedReview && !session && messages.length === 0;
+  // The scroller shows a centred placeholder instead of a transcript.
+  const errorFloats = showEmptyPlaceholder || showPreparingReview || showFailedReview;
   // Source side of a review still preparing (banner above the messages).
   const sourcePreparingReview = session
     ? preparingReviews?.find(
@@ -2073,10 +2075,20 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
         {/* Next to the composer, not in the scroller: on an empty session
             the scroller's centred "Start a conversation" placeholder would
             leave it floating mid-panel, far from the send that caused it. */}
+        {/* Over a centred placeholder the bar floats instead of taking
+            height, so the placeholder doesn't shift up when it appears. With
+            a transcript it stays in flow and never covers the last message. */}
         {error && (
-          <div className="flex items-center gap-2 p-3 mb-2 bg-red-500/10 rounded-lg text-red-500 text-sm">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span className="min-w-0 break-words">{error}</span>
+          <div className={cn(errorFloats && "relative h-0")}>
+            <div
+              className={cn(
+                "flex items-center gap-2 p-3 mb-2 bg-red-500/10 rounded-lg text-red-500 text-sm",
+                errorFloats && "absolute inset-x-0 bottom-0 z-10",
+              )}
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 break-words">{error}</span>
+            </div>
           </div>
         )}
         <PromptInput
