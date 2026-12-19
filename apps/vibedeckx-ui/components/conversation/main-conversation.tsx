@@ -561,9 +561,9 @@ export const MainConversation = forwardRef<MainConversationHandle, MainConversat
       {/* Horizontal padding mirrors the message list so the composer lines up
           with the conversation content: the scroller carries an inline
           `scrollbar-gutter: stable both-edges` (set by use-stick-to-bottom,
-          not overridable from a class) reserving --scrollbar-size per side
-          (6px, 0 with macOS overlay bars), plus the content's own p-4. */}
-      <div className="flex-shrink-0 py-3 px-[calc(var(--scrollbar-size)+16px)]">
+          not overridable from a class) reserving 6px per side, plus the
+          content's own p-4 — 22px per side. */}
+      <div className="flex-shrink-0 py-3 px-[22px]">
         {chatDeliveries.map((delivery) => (
           <ExecutorDeliveryNotice
             key={delivery.processId}

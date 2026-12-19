@@ -2,10 +2,14 @@
 
 import { useEffect } from "react";
 
+// How long the thumb stays visible after scrolling stops (macOS overlay bars
+// linger about this long too).
+const SCROLLBAR_LINGER_MS = 1000;
+
 /**
  * Adds the `scrolling` class to the element that is actively scrolling and
- * removes it shortly after that element stops. globals.css uses this to deepen
- * the scrollbar thumb (faint at rest → solid rgb(127,127,127) while scrolling)
+ * removes it about a second after that element stops. globals.css shows the
+ * scrollbar thumb only while this class is present (it is invisible at rest),
  * for only the scrolled container, not every scrollbar on the page. Renders
  * nothing.
  */
@@ -24,7 +28,7 @@ export function ScrollActivity() {
       if (prev) clearTimeout(prev);
       timers.set(
         el,
-        setTimeout(() => el.classList.remove("scrolling"), 600)
+        setTimeout(() => el.classList.remove("scrolling"), SCROLLBAR_LINGER_MS)
       );
     };
 

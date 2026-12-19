@@ -63,16 +63,6 @@ const THEME_INIT_SCRIPT = `(() => {
   } catch (e) {}
 })();`;
 
-// Sync, blocking script that marks macOS with `native-scrollbars` on <html>
-// before first paint. globals.css then leaves scrollbars to the system (the
-// overlay bars that show only while scrolling) instead of drawing its own.
-const SCROLLBAR_INIT_SCRIPT = `(() => {
-  try {
-    var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
-    if (/mac/i.test(platform)) document.documentElement.classList.add('native-scrollbars');
-  } catch (e) {}
-})();`;
-
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -82,7 +72,6 @@ export default function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-        <script dangerouslySetInnerHTML={{ __html: SCROLLBAR_INIT_SCRIPT }} />
         {/* Before any chunk loads, so a chunk that never arrives is still recoverable. */}
         <script dangerouslySetInnerHTML={{ __html: CHUNK_RECOVERY_SCRIPT }} />
       </head>
