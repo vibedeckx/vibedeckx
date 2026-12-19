@@ -60,7 +60,7 @@ function setPlatform(platform: string) {
   });
 }
 
-async function renderAndOpen(candidate: unknown) {
+async function renderAndOpen(candidate: unknown, onStartedFocus?: () => void) {
   getReviewerCandidate.mockResolvedValueOnce(candidate);
   createWorkflowRun.mockResolvedValue({});
   container = document.createElement("div");
@@ -77,6 +77,7 @@ async function renderAndOpen(candidate: unknown) {
           { type: "claude-code", displayName: "Claude Code" },
           { type: "codex", displayName: "Codex" },
         ]}
+        onStartedFocus={onStartedFocus}
       />,
     );
   });
@@ -181,6 +182,70 @@ describe("ReviewDialog start error", () => {
     });
     expect(document.body.querySelector('button[aria-label="Start"]')).not.toBeNull();
     expect(document.body.textContent).not.toContain("source session 正在运行");
+  });
+});
+
+describe("ReviewDialog close focus", () => {
+  const noCandidate = { available: false, sessionId: null, title: null, agentType: null, reason: null };
+
+  async function reopen() {
+    getReviewerCandidate.mockResolvedValueOnce(noCandidate);
+    await act(async () => {
+      container!.querySelector("button")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+
+  it("hands focus to onStartedFocus after a successful start", async () => {
+    const onStartedFocus = vi.fn();
+    await renderAndOpen(noCandidate, onStartedFocus);
+    await act(async () => {
+      startButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.body.querySelector('button[aria-label="Start"]')).toBeNull();
+    // Radix's FocusScope fires onCloseAutoFocus from a timeout on unmount.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(onStartedFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves Cancel's focus return alone", async () => {
+    const onStartedFocus = vi.fn();
+    await renderAndOpen(noCandidate, onStartedFocus);
+    await act(async () => {
+      button("Cancel").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      // Radix's FocusScope fires onCloseAutoFocus from a timeout on unmount.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.body.querySelector('button[aria-label="Start"]')).toBeNull();
+    expect(onStartedFocus).not.toHaveBeenCalled();
+  });
+
+  it("does not let a start that lands after the dialog was dismissed redirect the next Cancel", async () => {
+    const onStartedFocus = vi.fn();
+    await renderAndOpen(noCandidate, onStartedFocus);
+    let resolveRun!: (run: unknown) => void;
+    createWorkflowRun.mockReturnValueOnce(new Promise((resolve) => { resolveRun = resolve; }));
+    await act(async () => {
+      startButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      button("Cancel").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      // Radix's FocusScope fires onCloseAutoFocus from a timeout on unmount.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      resolveRun({});
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await reopen();
+    await act(async () => {
+      button("Cancel").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      // Radix's FocusScope fires onCloseAutoFocus from a timeout on unmount.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(onStartedFocus).not.toHaveBeenCalled();
   });
 });
 

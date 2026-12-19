@@ -153,6 +153,7 @@ export function ReviewDialog({
   providers,
   shortcutEnabled = false,
   onStarted,
+  onStartedFocus,
 }: {
   projectId: string;
   branch: string | null;
@@ -176,6 +177,14 @@ export function ReviewDialog({
    * review exist the moment Start succeeds, not when the first event lands.
    */
   onStarted?: (run: WorkflowRun) => void;
+  /**
+   * Where focus lands after a successful start, instead of back on the
+   * trigger. Radix returns focus to the trigger on close; after a Cmd+Enter
+   * submit the browser counts that as keyboard focus, so the button shows its
+   * focus ring and its Hint opens. Closing any other way (Esc, Cancel) keeps
+   * the standard return-to-trigger.
+   */
+  onStartedFocus?: () => void;
 }) {
   const isMac = useSyncExternalStore(noopSubscribe, isMacPlatform, () => false);
   const [open, setOpen] = useState(false);
@@ -243,6 +252,19 @@ export function ReviewDialog({
     result: Promise<ReviewerCandidate | null>;
   };
   const candidateFetchRef = useRef<CandidateFetch | null>(null);
+  // Set by a successful start, read once by onCloseAutoFocus. Only a start
+  // that is itself closing the dialog may set it: a start that lands after the
+  // user already dismissed the dialog (Esc during "Starting…") would otherwise
+  // leave it armed for the next open's Cancel. "Open now" rather than "same
+  // open as at submit" on purpose: busy survives a close, so a dialog reopened
+  // mid-start still shows that start as "Starting…" and closing it when the
+  // start lands is what it promised; leaving it open would re-enable Start on
+  // stale fields and invite a duplicate review.
+  const closedByStartRef = useRef(false);
+  const openRef = useRef(open);
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   // Does a "continue last reviewer" choice exist at all? Rides the branch's
   // workflow-runs poll, so it is already known before the dialog opens —
@@ -511,6 +533,7 @@ export function ReviewDialog({
       if (loopEnabled && !run.loop_id) {
         toast.info("This machine's worker doesn't support review loops yet — started a single-pass review.");
       }
+      if (openRef.current) closedByStartRef.current = true;
       setDialogOpen(false);
       setFocus("");
       onStarted?.(run);
@@ -583,6 +606,13 @@ export function ReviewDialog({
       <DialogContent
         showCloseButton={false}
         className="bg-card w-[calc(100%-2rem)] min-w-0 gap-0 overflow-hidden p-0 sm:w-full sm:max-w-md"
+        onCloseAutoFocus={(e) => {
+          const byStart = closedByStartRef.current;
+          closedByStartRef.current = false;
+          if (!byStart || !onStartedFocus) return;
+          e.preventDefault();
+          onStartedFocus();
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !submitDisabled) {
             e.preventDefault();

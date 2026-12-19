@@ -1788,6 +1788,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
               // Diff/Terminal/Files.
               shortcutEnabled={agentTabActive}
               onStarted={(run) => onReviewStarted?.(run, displayedSessionTitle)}
+              onStartedFocus={focusComposer}
             />
           )}
           {projectId && (
