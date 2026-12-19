@@ -2,8 +2,12 @@ import type { FastifyPluginAsync } from "fastify";
 import fp from "fastify-plugin";
 import type { ProxyConfig } from "../utils/proxy-manager.js";
 import {
+  envKeyProviders,
+  getChatModelScope,
   getChatProviderConfig,
   parseChatProviderConfig,
+  parsePlatformChatConfig,
+  PLATFORM_CHAT_MODEL_KEY,
   normalizeModel,
   isProviderId,
   PROVIDER_IDS,
@@ -14,6 +18,7 @@ import {
 } from "../utils/chat-model.js";
 import { requireAuth } from "../server.js";
 import { resolveUserId } from "../utils/resolve-user-id.js";
+import { isAdminUser } from "../utils/admin-users.js";
 import "../server-types.js";
 import type { FastifyRequest, FastifyReply } from "fastify";
 import {
@@ -384,6 +389,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
   function serializeConfig(config: ChatProviderConfig) {
     return {
+      scope: "user" as const,
       apiKeys: maskApiKeys(config.apiKeys),
       main: config.main,
       fast: config.fast,
@@ -409,7 +415,37 @@ const routes: FastifyPluginAsync = async (fastify) => {
     return { provider, model: normalizeModel(provider, rawModel) };
   }
 
+  /**
+   * Whether the caller may see/edit AI Chat settings. "user" scope (solo):
+   * always, it's their own config. "platform" scope (hosted --auth): only
+   * operators listed in VIBEDECKX_ADMIN_USER_IDS; the UI hides the section
+   * for everyone else.
+   */
+  fastify.get("/api/settings/chat-provider/access", async (req, reply) => {
+    const auth = requireAuth(req, reply);
+    if (auth === null) return;
+    const scope = getChatModelScope();
+    return reply.code(200).send({ scope, editable: scope === "user" || isAdminUser(auth) });
+  });
+
+  function serializePlatformConfig(config: ChatProviderConfig) {
+    return {
+      scope: "platform" as const,
+      apiKeys: maskApiKeys(config.apiKeys),
+      main: config.main,
+      fast: config.fast,
+      envKeyProviders: envKeyProviders(),
+    };
+  }
+
   fastify.get("/api/settings/chat-provider", async (req, reply) => {
+    if (getChatModelScope() === "platform") {
+      const auth = requireAuth(req, reply);
+      if (auth === null) return;
+      if (!isAdminUser(auth)) return reply.code(403).send({ error: "Only an administrator can view AI Chat settings" });
+      const raw = await fastify.storage.settings.get(PLATFORM_CHAT_MODEL_KEY);
+      return reply.code(200).send(serializePlatformConfig(parsePlatformChatConfig(raw)));
+    }
     const userId = requireSettingsUser(req, reply);
     if (userId === null) return;
     const config = await getChatProviderConfig(fastify.storage, userId);
@@ -419,6 +455,43 @@ const routes: FastifyPluginAsync = async (fastify) => {
   fastify.put<{
     Body: Partial<ChatProviderConfig>;
   }>("/api/settings/chat-provider", async (req, reply) => {
+    if (getChatModelScope() === "platform") {
+      const auth = requireAuth(req, reply);
+      if (auth === null) return;
+      if (!isAdminUser(auth)) return reply.code(403).send({ error: "Only an administrator can change AI Chat settings" });
+      const { apiKeys, main, fast } = req.body ?? {};
+      if (apiKeys !== undefined) {
+        return reply.code(400).send({ error: "API keys come from the server's environment variables in hosted mode" });
+      }
+      const keyed = new Set(envKeyProviders());
+      let updated!: ChatProviderConfig;
+      try {
+        await fastify.storage.settings.update(PLATFORM_CHAT_MODEL_KEY, (current) => {
+          const existing = parsePlatformChatConfig(current);
+          const mainResult = parseChoice(main, existing.main, "main");
+          if ("error" in mainResult) throw new SettingsValidationError(mainResult.error);
+          const fastResult = parseChoice(fast, existing.fast, "fast");
+          if ("error" in fastResult) throw new SettingsValidationError(fastResult.error);
+          for (const [field, choice] of [["main", mainResult], ["fast", fastResult]] as const) {
+            if (!keyed.has(choice.provider)) {
+              throw new SettingsValidationError(
+                `${field}: ${PROVIDERS[choice.provider].label} has no API key — set ${PROVIDERS[choice.provider].envKey} on the server`,
+              );
+            }
+          }
+          updated = { apiKeys: existing.apiKeys, main: mainResult, fast: fastResult };
+          return JSON.stringify({ main: mainResult, fast: fastResult });
+        });
+      } catch (err) {
+        if (err instanceof SettingsValidationError) return reply.code(400).send({ error: err.message });
+        throw err;
+      }
+      console.log(
+        `[Settings] Platform chat model updated by ${auth}: main=${updated.main.provider}/${updated.main.model}, fast=${updated.fast.provider}/${updated.fast.model}`,
+      );
+      return reply.code(200).send(serializePlatformConfig(updated));
+    }
+
     const userId = requireSettingsUser(req, reply);
     if (userId === null) return;
     const { apiKeys, main, fast } = req.body;

@@ -50,10 +50,13 @@ function ModelSlot({
   name,
   value,
   onChange,
+  availableProviders,
 }: {
   name: string;
   value: ModelChoice;
   onChange: (next: ModelChoice) => void;
+  /** Hosted mode: only providers with a server env key can be picked. */
+  availableProviders?: ProviderId[];
 }) {
   const def = PROVIDERS[value.provider];
   return (
@@ -68,10 +71,12 @@ function ModelSlot({
         <SelectContent>
           {PROVIDER_IDS.map((id) => {
             const Icon = PROVIDER_ICONS[id];
+            const disabled = availableProviders !== undefined && !availableProviders.includes(id);
             return (
-              <SelectItem key={id} value={id} className="text-[12.5px]">
+              <SelectItem key={id} value={id} disabled={disabled} className="text-[12.5px]">
                 <Icon className="h-3.5 w-3.5 text-muted-foreground" />
                 {PROVIDERS[id].label}
+                {disabled && <span className="text-muted-foreground">(no server key)</span>}
               </SelectItem>
             );
           })}
@@ -112,21 +117,35 @@ export function ChatProviderSettings() {
   );
   const [main, setMain] = useState<ModelChoice>(() => defaultModelChoice());
   const [fast, setFast] = useState<ModelChoice>(() => defaultModelChoice());
+  // Only edited slots are sent on Save, so a stale tab editing one slot can't
+  // revert another admin's newer change to the other (the PUT merges).
+  const [mainDirty, setMainDirty] = useState(false);
+  const [fastDirty, setFastDirty] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // Hosted mode: one admin-chosen model for all users, keys from server env.
+  const [envKeyProviders, setEnvKeyProviders] = useState<ProviderId[] | null>(null);
+  const platform = envKeyProviders !== null;
 
   useEffect(() => {
     setLoading(true);
+    setLoadError(null);
     api
       .getChatProviderSettings()
       .then((config) => {
         setApiKeys(config.apiKeys);
         setMain(config.main);
         setFast(config.fast);
+        setMainDirty(false);
+        setFastDirty(false);
         setKeyDirty(emptyByProvider(false));
+        setEnvKeyProviders(config.scope === "platform" ? (config.envKeyProviders ?? []) : null);
       })
+      .catch((e) => setLoadError(e instanceof Error ? e.message : "Failed to load AI Chat settings"))
       .finally(() => setLoading(false));
-  }, []);
+  }, [reloadToken]);
 
   const handleKeyChange = (provider: ProviderId, value: string) => {
     setApiKeys((prev) => ({ ...prev, [provider]: value }));
@@ -140,8 +159,10 @@ export function ChatProviderSettings() {
       for (const id of PROVIDER_IDS) {
         if (keyDirty[id]) dirtyKeys[id] = apiKeys[id];
       }
-      const payload: Partial<ChatProviderConfig> = { main, fast };
-      if (Object.keys(dirtyKeys).length > 0) {
+      const payload: Partial<ChatProviderConfig> = {};
+      if (mainDirty) payload.main = main;
+      if (fastDirty) payload.fast = fast;
+      if (!platform && Object.keys(dirtyKeys).length > 0) {
         payload.apiKeys = dirtyKeys as Record<ProviderId, string>;
       }
 
@@ -149,6 +170,8 @@ export function ChatProviderSettings() {
       setApiKeys(updated.apiKeys);
       setMain(updated.main);
       setFast(updated.fast);
+      setMainDirty(false);
+      setFastDirty(false);
       setKeyDirty(emptyByProvider(false));
       toast.success("AI Chat settings saved", { id: TOAST_ID });
     } catch (e) {
@@ -166,9 +189,38 @@ export function ChatProviderSettings() {
     );
   }
 
+  if (loadError) {
+    return (
+      <div className="flex items-center justify-between gap-3 py-4 text-[12.5px]">
+        <span className="text-destructive">{loadError}</span>
+        <Button size="sm" variant="outline" onClick={() => setReloadToken((n) => n + 1)}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+
   return (
-    <SettingsCard title="API keys">
-        {PROVIDER_IDS.map((id) => {
+    <SettingsCard title={platform ? "Platform model" : "API keys"}>
+        {platform && (
+          <SettingsRow
+            label="API keys"
+            hint={
+              <>
+                Hosted mode reads keys from the server environment only. Every user runs on the
+                models below; set a provider&apos;s env var (e.g.{" "}
+                <SettingsCode>{PROVIDERS.gateway.envKey}</SettingsCode>) to make it selectable.
+              </>
+            }
+          >
+            <span className="text-[12.5px] text-muted-foreground">
+              {envKeyProviders.length > 0
+                ? envKeyProviders.map((id) => PROVIDERS[id].label).join(", ")
+                : "No provider key is set on the server"}
+            </span>
+          </SettingsRow>
+        )}
+        {!platform && PROVIDER_IDS.map((id) => {
           const def = PROVIDERS[id];
           const dirty = keyDirty[id];
           const stored = apiKeys[id];
@@ -211,9 +263,11 @@ export function ChatProviderSettings() {
         <SettingsRow label="Main model" hint={`Powers the chat session. ${PROVIDERS[main.provider].description}.`}>
           <ModelSlot
             name="Main"
+            availableProviders={envKeyProviders ?? undefined}
             value={main}
             onChange={(next) => {
               setMain(next);
+              setMainDirty(true);
             }}
           />
         </SettingsRow>
@@ -224,9 +278,11 @@ export function ChatProviderSettings() {
         >
           <ModelSlot
             name="Fast"
+            availableProviders={envKeyProviders ?? undefined}
             value={fast}
             onChange={(next) => {
               setFast(next);
+              setFastDirty(true);
             }}
           />
         </SettingsRow>

@@ -30,6 +30,17 @@ describe("user settings storage", () => {
     expect(await storage.userSettings.get("user-b", "terminal")).toBe("b-value");
   });
 
+  it("deleteKeyForAllUsers removes one key for every user and leaves others", async () => {
+    await storage.userSettings.set("user-a", "chat_provider", "a");
+    await storage.userSettings.set("user-b", "chat_provider", "b");
+    await storage.userSettings.set("user-a", "terminal", "t");
+    expect(await storage.userSettings.deleteKeyForAllUsers("chat_provider")).toBe(2);
+    expect(await storage.userSettings.get("user-a", "chat_provider")).toBeUndefined();
+    expect(await storage.userSettings.get("user-b", "chat_provider")).toBeUndefined();
+    expect(await storage.userSettings.get("user-a", "terminal")).toBe("t");
+    expect(await storage.userSettings.deleteKeyForAllUsers("chat_provider")).toBe(0);
+  });
+
   it("update merges via mergeFn against current value (undefined when unset)", async () => {
     const first = await storage.userSettings.update("user-a", "merge-key", (current) => {
       expect(current).toBeUndefined();

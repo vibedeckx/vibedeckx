@@ -20,6 +20,7 @@ vi.mock("../agent-process-downlink.js", async (importOriginal) => ({
 import settingsRoutes from "./settings-routes.js";
 import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
+import { getChatProviderConfig, setChatModelScope } from "../utils/chat-model.js";
 
 describe("settings routes: per-user scoping", () => {
   let dir: string;
@@ -136,6 +137,108 @@ describe("settings routes: per-user scoping", () => {
     const get = await app.inject({ method: "GET", url: "/api/settings/terminal" });
     expect(get.json().fontSize).toBe(22);
     expect(await storage.userSettings.get("local", "terminal")).toBeDefined();
+  });
+});
+
+describe("settings routes: hosted-mode platform chat model", () => {
+  let dir: string;
+  let storage: Storage;
+  let app: FastifyInstance;
+
+  beforeEach(async () => {
+    setChatModelScope("platform");
+    vi.stubEnv("VIBEDECKX_ADMIN_USER_IDS", "admin-1, admin-2");
+    vi.stubEnv("DEEPSEEK_API_KEY", "");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.stubEnv("AI_GATEWAY_API_KEY", "gw-env-key");
+    vi.stubEnv("VIBEDECKX_CHAT_MODEL", "");
+    vi.stubEnv("VIBEDECKX_FAST_CHAT_MODEL", "");
+    auth.currentUserId = "admin-1";
+    dir = mkdtempSync(path.join(tmpdir(), "vdx-settings-platform-"));
+    storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
+    app = Fastify();
+    app.decorate("authEnabled", true);
+    app.decorate("storage", storage);
+    await app.register(settingsRoutes);
+    await app.ready();
+  });
+
+  afterEach(async () => {
+    setChatModelScope("user");
+    vi.unstubAllEnvs();
+    await app.close();
+    await storage.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("access: only listed admins may edit", async () => {
+    const admin = await app.inject({ method: "GET", url: "/api/settings/chat-provider/access" });
+    expect(admin.json()).toEqual({ scope: "platform", editable: true });
+
+    auth.currentUserId = "user-1";
+    const user = await app.inject({ method: "GET", url: "/api/settings/chat-provider/access" });
+    expect(user.json()).toEqual({ scope: "platform", editable: false });
+  });
+
+  it("non-admins get 403 on GET and PUT", async () => {
+    auth.currentUserId = "user-1";
+    expect((await app.inject({ method: "GET", url: "/api/settings/chat-provider" })).statusCode).toBe(403);
+    const put = await app.inject({
+      method: "PUT",
+      url: "/api/settings/chat-provider",
+      payload: { main: { provider: "gateway", model: "anthropic/claude-opus-5" } },
+    });
+    expect(put.statusCode).toBe(403);
+    expect(await storage.settings.get("platform_chat_model")).toBeUndefined();
+  });
+
+  it("defaults to the first provider with an env key", async () => {
+    const get = await app.inject({ method: "GET", url: "/api/settings/chat-provider" });
+    expect(get.statusCode).toBe(200);
+    expect(get.json()).toMatchObject({
+      scope: "platform",
+      envKeyProviders: ["gateway"],
+      main: { provider: "gateway" },
+      fast: { provider: "gateway" },
+    });
+  });
+
+  it("admin's choice applies to every user, ignoring their own rows", async () => {
+    await storage.userSettings.set("user-1", "chat_provider", JSON.stringify({
+      apiKeys: { deepseek: "sk-user" },
+      main: { provider: "deepseek", model: "deepseek-v4-pro" },
+    }));
+    const put = await app.inject({
+      method: "PUT",
+      url: "/api/settings/chat-provider",
+      payload: {
+        main: { provider: "gateway", model: "anthropic/claude-sonnet-5" },
+        fast: { provider: "gateway", model: "google/gemini-flash" },
+      },
+    });
+    expect(put.statusCode).toBe(200);
+
+    const forUser = await getChatProviderConfig(storage, "user-1");
+    expect(forUser.main).toEqual({ provider: "gateway", model: "anthropic/claude-sonnet-5" });
+    expect(forUser.fast).toEqual({ provider: "gateway", model: "google/gemini-flash" });
+    expect(forUser.apiKeys.deepseek).toBe(""); // stored user key is never used
+  });
+
+  it("rejects API keys and providers without an env key", async () => {
+    const withKey = await app.inject({
+      method: "PUT",
+      url: "/api/settings/chat-provider",
+      payload: { apiKeys: { gateway: "sk-x" } },
+    });
+    expect(withKey.statusCode).toBe(400);
+
+    const noKey = await app.inject({
+      method: "PUT",
+      url: "/api/settings/chat-provider",
+      payload: { main: { provider: "deepseek", model: "deepseek-v4-pro" } },
+    });
+    expect(noKey.statusCode).toBe(400);
+    expect(noKey.json().error).toContain("DEEPSEEK_API_KEY");
   });
 });
 

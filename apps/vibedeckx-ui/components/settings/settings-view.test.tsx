@@ -18,8 +18,16 @@ vi.mock("@/hooks/use-app-config", () => ({
   useAppConfig: () => ({ config: appConfigState.config, loading: false }),
 }));
 
+const accessState = vi.hoisted(() => ({ editable: false, calls: 0 }));
+
 vi.mock("@/lib/api", () => ({
   getPersistedConfig: () => persistedState.config,
+  api: {
+    getChatProviderAccess: async () => {
+      accessState.calls += 1;
+      return { scope: "platform", editable: accessState.editable };
+    },
+  },
 }));
 
 vi.mock("@/components/layout", () => ({
@@ -79,6 +87,8 @@ let root: Root;
 beforeEach(() => {
   appConfigState.config = null;
   persistedState.config = null;
+  accessState.editable = false;
+  accessState.calls = 0;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -128,5 +138,36 @@ describe("SettingsView proxy visibility", () => {
     expect(container.querySelector('[data-nav="proxy"]')).not.toBeNull();
     expect(container.querySelector('[data-section="proxy"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="proxy-settings"]')).not.toBeNull();
+  });
+});
+
+function aiChatMounted(): boolean {
+  return (
+    container.querySelector('[data-nav="ai-chat"]') !== null ||
+    container.querySelector('[data-section="ai-chat"]') !== null
+  );
+}
+
+describe("SettingsView AI Chat visibility", () => {
+  it("hides AI Chat from non-admins in SaaS mode", async () => {
+    persistedState.config = { authEnabled: true, clerkPublishableKey: "pk_test" };
+    await act(async () => root.render(<SettingsView />));
+    expect(accessState.calls).toBe(1);
+    expect(aiChatMounted()).toBe(false);
+  });
+
+  it("shows AI Chat to admins in SaaS mode once access resolves", async () => {
+    accessState.editable = true;
+    persistedState.config = { authEnabled: true, clerkPublishableKey: "pk_test" };
+    await act(async () => root.render(<SettingsView />));
+    expect(aiChatMounted()).toBe(true);
+  });
+
+  it("always shows AI Chat in local/no-auth mode without asking the server", async () => {
+    persistedState.config = { authEnabled: false };
+    appConfigState.config = { authEnabled: false };
+    await act(async () => root.render(<SettingsView />));
+    expect(aiChatMounted()).toBe(true);
+    expect(accessState.calls).toBe(0);
   });
 });

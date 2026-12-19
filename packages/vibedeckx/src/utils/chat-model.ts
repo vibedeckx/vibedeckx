@@ -163,11 +163,86 @@ export function parseChatProviderConfig(raw: string | undefined): ChatProviderCo
 }
 
 /**
- * Load one user's chat provider config. `userId` is the Clerk user id, or
- * the "local" sentinel in no-auth solo mode (see `resolveUserId`) — the
- * config (including API keys) is per-user in SaaS deployments.
+ * Whose chat model config applies.
+ * - "user": solo/no-auth (and workers) — each user (the "local" sentinel) picks
+ *   provider, model and may store their own API keys.
+ * - "platform": hosted `--auth` hub — the operator picks one main/fast model in
+ *   a global setting that every user runs on; keys come only from the server's
+ *   env vars, never from the DB, and per-user configs are ignored.
+ * Set once at server start (`createServer`).
+ */
+export type ChatModelScope = "user" | "platform";
+
+let chatModelScope: ChatModelScope = "user";
+
+export function setChatModelScope(scope: ChatModelScope): void {
+  chatModelScope = scope;
+}
+
+export function getChatModelScope(): ChatModelScope {
+  return chatModelScope;
+}
+
+/** Global settings key holding the platform `{ main, fast }` choice. */
+export const PLATFORM_CHAT_MODEL_KEY = "platform_chat_model";
+
+/** Providers whose API key is present in the server environment. */
+export function envKeyProviders(): ProviderId[] {
+  return PROVIDER_IDS.filter((id) => Boolean(process.env[PROVIDERS[id].envKey]));
+}
+
+/** Parse a `provider:model` env value (model ids may themselves contain `/` or `:`). */
+export function parseModelChoiceEnv(raw: string | undefined): ModelChoice | null {
+  if (!raw) return null;
+  const sep = raw.indexOf(":");
+  const provider = (sep === -1 ? raw : raw.slice(0, sep)).trim();
+  if (!isProviderId(provider)) return null;
+  const model = sep === -1 ? "" : raw.slice(sep + 1).trim();
+  return { provider, model: normalizeModel(provider, model) };
+}
+
+/**
+ * Platform defaults when the operator hasn't saved a choice yet:
+ * VIBEDECKX_CHAT_MODEL / VIBEDECKX_FAST_CHAT_MODEL (`provider:model`), else the
+ * first provider that has an env key, else the registry default.
+ */
+function platformDefaults(): { main: ModelChoice; fast: ModelChoice } {
+  const firstKeyed = envKeyProviders()[0];
+  const main =
+    parseModelChoiceEnv(process.env.VIBEDECKX_CHAT_MODEL) ??
+    (firstKeyed ? { provider: firstKeyed, model: PROVIDERS[firstKeyed].defaultModel } : defaultChoice());
+  const fast = parseModelChoiceEnv(process.env.VIBEDECKX_FAST_CHAT_MODEL) ?? { ...main };
+  return { main, fast };
+}
+
+/** Parse the stored platform choice. API keys are always empty: env only. */
+export function parsePlatformChatConfig(raw: string | undefined): ChatProviderConfig {
+  const defaults = platformDefaults();
+  let main = defaults.main;
+  let fast = defaults.fast;
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        main = normalizeChoice(parsed.main, defaults.main);
+        fast = normalizeChoice(parsed.fast, defaults.fast);
+      }
+    } catch {
+      // fall through to defaults
+    }
+  }
+  return { apiKeys: defaultApiKeys(), main, fast };
+}
+
+/**
+ * Load the chat provider config that applies to one user. In "user" scope
+ * that is the user's own row (`userId` = Clerk id or the "local" sentinel);
+ * in "platform" scope every user gets the operator's global choice.
  */
 export async function getChatProviderConfig(storage: Storage, userId: string): Promise<ChatProviderConfig> {
+  if (chatModelScope === "platform") {
+    return parsePlatformChatConfig(await storage.settings.get(PLATFORM_CHAT_MODEL_KEY));
+  }
   const raw = await storage.userSettings.get(userId, "chat_provider");
   return parseChatProviderConfig(raw);
 }

@@ -239,6 +239,25 @@ For protecting the instance itself, use `--auth` or an authenticating proxy in
 front. To keep someone who discovers your origin IP from bypassing that proxy,
 use Authenticated Origin Pulls (`--client-ca`, above).
 
+#### Hosted-mode AI Chat model
+
+With `--auth`, the AI Chat model (Main Chat, translate, session titles) is one
+operator-wide choice. Every user runs on it, and users can't pick their own
+model or enter API keys. On startup, per-user AI Chat settings left over from
+before, including any API keys users entered, are deleted from the database.
+The daily startup backups in `<data-dir>/backups/` (seven kept) are taken
+before that cleanup, so older copies of those keys stay there until the
+backups rotate out. Delete them by hand if they must go sooner.
+
+| Variable | Purpose |
+|---|---|
+| `AI_GATEWAY_API_KEY` / `DEEPSEEK_API_KEY` / `OPENROUTER_API_KEY` | Provider keys. Only providers with a key here can be chosen. |
+| `VIBEDECKX_ADMIN_USER_IDS` | Comma-separated Clerk user ids who see **Settings → AI Chat** and can change the main and fast models there. Everyone else doesn't see the section. |
+| `VIBEDECKX_CHAT_MODEL` / `VIBEDECKX_FAST_CHAT_MODEL` | Optional `provider:model` defaults (e.g. `gateway:anthropic/claude-sonnet-5`) until an admin saves a choice. Without them, the first provider that has a key is used with its default model. |
+
+In solo mode (no `--auth`) none of this applies: you pick the provider, model,
+and keys yourself in Settings → AI Chat.
+
 ### `vibedeckx connect`
 
 Runs in reverse-connect mode: starts a local server bound to `127.0.0.1` and tunnels it to a remote vibedeckx instance. Useful when the remote machine can't be reached directly (e.g. behind NAT) but can dial out.

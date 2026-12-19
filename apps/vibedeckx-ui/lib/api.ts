@@ -1422,6 +1422,21 @@ export interface ChatProviderConfig {
   apiKeys: Record<ProviderId, string>;
   main: ModelChoice;
   fast: ModelChoice;
+  /**
+   * "user": solo mode, the user's own keys + models. "platform": hosted mode,
+   * one admin-chosen model for every user; keys come from server env only.
+   */
+  scope?: ChatModelScope;
+  /** Platform scope: providers whose API key is set in the server env. */
+  envKeyProviders?: ProviderId[];
+}
+
+export type ChatModelScope = 'user' | 'platform';
+
+export interface ChatProviderAccess {
+  scope: ChatModelScope;
+  /** Whether this user may see/edit AI Chat settings (hosted: admins only). */
+  editable: boolean;
 }
 
 export function defaultModelChoice(provider: ProviderId = 'deepseek'): ModelChoice {
@@ -3958,9 +3973,15 @@ export const api = {
   // Chat Provider Settings
   async getChatProviderSettings(): Promise<ChatProviderConfig> {
     const res = await authFetch(`${getApiBase()}/api/settings/chat-provider`);
-    if (!res.ok) {
-      return defaultChatProviderConfig();
-    }
+    // Throw rather than fall back to defaults: a scope-less default would
+    // render the solo key form and let a Save overwrite the platform model.
+    if (!res.ok) throw new Error(await responseErrorMessage(res, "Failed to load AI Chat settings"));
+    return res.json();
+  },
+
+  async getChatProviderAccess(): Promise<ChatProviderAccess> {
+    const res = await authFetch(`${getApiBase()}/api/settings/chat-provider/access`);
+    if (!res.ok) return { scope: 'platform', editable: false };
     return res.json();
   },
 

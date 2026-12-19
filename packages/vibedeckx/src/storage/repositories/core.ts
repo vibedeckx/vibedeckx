@@ -259,5 +259,10 @@ export const createCoreRepos = (
         return next;
       });
     },
+
+    deleteKeyForAllUsers: async (key) => {
+      const result = await kdb.deleteFrom("user_settings").where("key", "=", key).executeTakeFirst();
+      return Number(result.numDeletedRows);
+    },
   },
 });

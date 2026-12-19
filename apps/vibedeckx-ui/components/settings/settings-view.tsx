@@ -1,11 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Archive, Bot, Info, Network, Palette, Sparkles, TerminalSquare, Volume2 } from "lucide-react";
 import { PageHeader } from "@/components/layout";
 import { useAppConfig } from "@/hooks/use-app-config";
 import { useConnectionStatus } from "@/hooks/global-event-stream";
-import { getPersistedConfig } from "@/lib/api";
+import { api, getPersistedConfig } from "@/lib/api";
 import { AboutSettings } from "./about-settings";
 import { AppearanceSettings } from "./appearance-settings";
 import { ChatProviderSettings } from "./chat-provider-settings";
@@ -50,14 +50,32 @@ export function SettingsView() {
   // mode resolves to `authEnabled === false` and shows Proxy without a flash.
   const { config } = useAppConfig();
   const [seededConfig] = useState(getPersistedConfig);
-  const proxyHidden = (config ?? seededConfig)?.authEnabled !== false;
+  const authEnabled = (config ?? seededConfig)?.authEnabled;
+  const proxyHidden = authEnabled !== false;
+  // Hosted mode runs every user on one admin-chosen AI Chat model, so the
+  // section is shown only to admins (the server decides). Hidden until known.
+  const [chatEditable, setChatEditable] = useState(false);
+  useEffect(() => {
+    if (authEnabled !== true) return;
+    let cancelled = false;
+    api
+      .getChatProviderAccess()
+      .then((access) => {
+        if (!cancelled) setChatEditable(access.editable);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authEnabled]);
+  const aiChatHidden = authEnabled === false ? false : !chatEditable;
   const { updateAvailable } = useConnectionStatus();
   const nav = useMemo(
     () =>
-      NAV.filter((item) => !(proxyHidden && item.id === "proxy")).map((item) =>
-        item.id === "about" && updateAvailable ? { ...item, badge: "Update" } : item,
-      ),
-    [proxyHidden, updateAvailable],
+      NAV.filter(
+        (item) => !(proxyHidden && item.id === "proxy") && !(aiChatHidden && item.id === "ai-chat"),
+      ).map((item) => (item.id === "about" && updateAvailable ? { ...item, badge: "Update" } : item)),
+    [proxyHidden, aiChatHidden, updateAvailable],
   );
 
   return (
@@ -86,14 +104,20 @@ export function SettingsView() {
           <TerminalSettingsSection />
         </SettingsSection>
 
-        <SettingsSection
-          id="ai-chat"
-          Icon={ICONS["ai-chat"]}
-          label="AI Chat"
-          description="Provider, credentials, and default model used for the orchestrator chat."
-        >
-          <ChatProviderSettings />
-        </SettingsSection>
+        {!aiChatHidden && (
+          <SettingsSection
+            id="ai-chat"
+            Icon={ICONS["ai-chat"]}
+            label="AI Chat"
+            description={
+              authEnabled
+                ? "Model every user's orchestrator chat runs on. Only administrators see this."
+                : "Provider, credentials, and default model used for the orchestrator chat."
+            }
+          >
+            <ChatProviderSettings />
+          </SettingsSection>
+        )}
 
         <SettingsSection
           id="speech"

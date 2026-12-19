@@ -2083,6 +2083,8 @@ export interface Storage {
      * to abort without writing.
      */
     update: (userId: string, key: string, mergeFn: (current: string | undefined) => string) => Promise<string>;
+    /** Delete `key` for every user; returns how many rows were removed. */
+    deleteKeyForAllUsers: (key: string) => Promise<number>;
   };
   projectChatThreads: {
     create: (opts: { id: string; project_id: string; user_id: string; title: string | null }) => Promise<ProjectChatThread>;
