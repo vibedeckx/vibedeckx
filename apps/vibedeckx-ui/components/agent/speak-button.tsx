@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { Loader2, Volume2, VolumeX } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { getPersistedConfig } from "@/lib/api";
 import { hasSpeakableContent } from "@/lib/tts/speakable-text";
 import { ttsPlayer, useTtsState } from "@/lib/tts/tts-player";
 
@@ -43,7 +44,10 @@ export function SpeakButton({ ownerKey, text, className }: { ownerKey: string; t
     lastToasted.current = error;
     if (error.code === "not_configured") {
       toast.error("Text-to-speech is not configured", {
-        description: "Add a speech provider key in Settings → Speech.",
+        // Hosted servers take speech credentials from env only; users can't add one.
+        description: getPersistedConfig()?.authEnabled
+          ? "Speech isn't set up on this server yet. Ask your administrator to enable it."
+          : "Add a speech provider key in Settings → Speech.",
       });
     } else {
       toast.error("Could not read this message aloud", { description: error.message });

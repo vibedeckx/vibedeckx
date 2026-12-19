@@ -1,5 +1,6 @@
 import fastify from "fastify";
-import { setChatModelScope } from "./utils/chat-model.js";
+import { setHostedMode } from "./utils/hosted-mode.js";
+import { stripStoredTtsCredentials } from "./tts/config.js";
 import type { FastifyRequest, FastifyReply, FastifyBaseLogger } from "fastify";
 import { fastifyStatic } from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
@@ -186,13 +187,17 @@ export const createServer = async (opts: {
     }
   }
 
-  // Hosted mode: the AI Chat model is one operator-wide choice (global setting
-  // + env keys); per-user configs no longer apply. Drop the stale per-user rows
-  // so tenants' previously-entered API keys aren't kept around unused.
-  setChatModelScope(authEnabled ? "platform" : "user");
+  // Hosted mode: the operator pays for AI Chat and Speech, so their credentials
+  // come only from env vars. AI Chat runs on one operator-wide model; per-user
+  // configs no longer apply. Drop the stale per-user rows so tenants'
+  // previously-entered API keys aren't kept around unused.
+  setHostedMode(authEnabled);
   if (authEnabled) {
     const removed = await opts.storage.userSettings.deleteKeyForAllUsers("chat_provider");
     if (removed > 0) console.log(`[Settings] Removed ${removed} per-user AI Chat config(s); hosted mode uses the platform model`);
+    // Same for Speech credentials; each user's voice and speed are kept.
+    const ttsStripped = await stripStoredTtsCredentials(opts.storage);
+    if (ttsStripped > 0) console.log(`[Settings] Removed stored Speech credentials for ${ttsStripped} user(s); hosted mode uses the server's`);
   }
 
   const bakedUiRoot = path.join(

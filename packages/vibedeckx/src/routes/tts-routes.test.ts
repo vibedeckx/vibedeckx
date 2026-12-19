@@ -16,6 +16,8 @@ import ttsRoutes from "./tts-routes.js";
 import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
 import { AZURE_VOICES } from "../tts/azure-voices.js";
+import { setHostedMode } from "../utils/hosted-mode.js";
+import { stripStoredTtsCredentials } from "../tts/config.js";
 
 const AUDIO = new Uint8Array([0x49, 0x44, 0x33, 1, 2, 3]);
 
@@ -243,6 +245,89 @@ describe("tts routes", () => {
       expect(res.statusCode).toBe(200);
       expect(res.json().voices.map((v: { id: string }) => v.id)).toEqual(AZURE_VOICES.map((v) => v.id));
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("hosted mode", () => {
+    const voice = AZURE_VOICES[1].id;
+    beforeEach(() => {
+      setHostedMode(true);
+      vi.stubEnv("AZURE_SPEECH_KEY", "env-key-9999");
+      vi.stubEnv("AZURE_SPEECH_REGION", "westus");
+    });
+    afterEach(() => setHostedMode(false));
+
+    it("ignores a user's stored credentials and synthesizes with the server's", async () => {
+      await storage.userSettings.set("user-1", "tts", JSON.stringify({
+        provider: "azure",
+        credentials: { azure: { apiKey: "user-key-1234", region: "eastasia" } },
+        voice,
+        rate: 1.5,
+      }));
+      const get = await app.inject({ method: "GET", url: "/api/settings/tts" });
+      expect(get.json()).toMatchObject({ credentialSource: "server", configured: true, voice, rate: 1.5 });
+      expect(get.json().credentials.azure).toEqual({ apiKey: "", region: "" });
+
+      const res = await app.inject({ method: "POST", url: "/api/tts/synthesize", payload: { text: "hi" } });
+      expect(res.statusCode).toBe(200);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toContain("westus.tts.speech.microsoft.com");
+      expect(init.headers["Ocp-Apim-Subscription-Key"]).toBe("env-key-9999");
+    });
+
+    it("without server credentials a stored user key does not make speech work", async () => {
+      vi.stubEnv("AZURE_SPEECH_KEY", "");
+      vi.stubEnv("AZURE_SPEECH_REGION", "");
+      await storage.userSettings.set("user-1", "tts", JSON.stringify({
+        provider: "azure",
+        credentials: { azure: { apiKey: "user-key-1234", region: "eastasia" } },
+      }));
+      const res = await app.inject({ method: "POST", url: "/api/tts/synthesize", payload: { text: "hi" } });
+      expect(res.statusCode).toBe(409);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects credentials on PUT but saves voice and speed without any", async () => {
+      const bad = await app.inject({
+        method: "PUT",
+        url: "/api/settings/tts",
+        payload: { credentials: { azure: { apiKey: "k" } } },
+      });
+      expect(bad.statusCode).toBe(400);
+
+      const ok = await app.inject({ method: "PUT", url: "/api/settings/tts", payload: { voice, rate: 1.25 } });
+      expect(ok.statusCode).toBe(200);
+      const stored = JSON.parse((await storage.userSettings.get("user-1", "tts"))!);
+      expect(stored).toMatchObject({ voice, rate: 1.25, credentials: {} });
+    });
+
+    it("startup cleanup strips stored credentials and keeps voice and speed", async () => {
+      await storage.userSettings.set("user-1", "tts", JSON.stringify({
+        provider: "azure",
+        credentials: { azure: { apiKey: "user-key-1234", region: "eastasia" } },
+        voice,
+        rate: 1.5,
+      }));
+      await storage.userSettings.set("user-2", "tts", JSON.stringify({ provider: "azure", voice, rate: 1 }));
+      expect(await stripStoredTtsCredentials(storage)).toBe(1);
+      const stored = JSON.parse((await storage.userSettings.get("user-1", "tts"))!);
+      expect(stored).toEqual({ provider: "azure", credentials: {}, voice, rate: 1.5 });
+      expect(await stripStoredTtsCredentials(storage)).toBe(0);
+
+      // A voice no longer in the catalog survives the cleanup untouched.
+      await storage.userSettings.set("user-3", "tts", JSON.stringify({
+        provider: "azure",
+        credentials: { azure: { apiKey: "k" } },
+        voice: "retired-voice",
+        rate: 1.1,
+      }));
+      expect(await stripStoredTtsCredentials(storage)).toBe(1);
+      expect(JSON.parse((await storage.userSettings.get("user-3", "tts"))!)).toEqual({
+        provider: "azure",
+        credentials: {},
+        voice: "retired-voice",
+        rate: 1.1,
+      });
     });
   });
 });

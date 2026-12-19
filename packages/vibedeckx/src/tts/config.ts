@@ -7,6 +7,7 @@ import {
   type TtsProviderId,
 } from "./providers.js";
 import type { TtsCredentials } from "./types.js";
+import { isHostedMode } from "../utils/hosted-mode.js";
 
 export const TTS_SETTING_KEY = "tts";
 export const TTS_RATE_MIN = 0.5;
@@ -75,8 +76,38 @@ export function parseTtsConfig(raw: string | undefined): TtsConfig {
   }
 }
 
+/**
+ * One user's TTS config. In hosted mode stored credentials are dropped, so
+ * synthesis always uses the server's env credentials (the operator pays);
+ * provider, voice and rate stay per-user preferences.
+ */
 export async function getTtsConfig(storage: Storage, userId: string): Promise<TtsConfig> {
-  return parseTtsConfig(await storage.userSettings.get(userId, TTS_SETTING_KEY));
+  const config = parseTtsConfig(await storage.userSettings.get(userId, TTS_SETTING_KEY));
+  return isHostedMode() ? { ...config, credentials: {} } : config;
+}
+
+/**
+ * Hosted-mode startup cleanup: remove every user's stored TTS credentials,
+ * keeping their provider/voice/rate. Returns how many rows were rewritten.
+ */
+export async function stripStoredTtsCredentials(storage: Storage): Promise<number> {
+  let changed = 0;
+  for (const { userId, value } of await storage.userSettings.listByKey(TTS_SETTING_KEY)) {
+    // Edit the raw JSON, not the normalized config: normalizing would replace
+    // a voice that has left the catalog with the default, losing the user's pick.
+    let raw: unknown;
+    try {
+      raw = JSON.parse(value);
+    } catch {
+      continue;
+    }
+    if (!raw || typeof raw !== "object") continue;
+    const { credentials, ...rest } = raw as Record<string, unknown>;
+    if (!credentials || typeof credentials !== "object" || Object.keys(credentials).length === 0) continue;
+    await storage.userSettings.set(userId, TTS_SETTING_KEY, JSON.stringify({ ...rest, credentials: {} }));
+    changed += 1;
+  }
+  return changed;
 }
 
 /** Stored values, falling back to each field's env var. */

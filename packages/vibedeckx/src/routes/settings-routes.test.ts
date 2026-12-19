@@ -20,7 +20,8 @@ vi.mock("../agent-process-downlink.js", async (importOriginal) => ({
 import settingsRoutes from "./settings-routes.js";
 import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
-import { getChatProviderConfig, setChatModelScope } from "../utils/chat-model.js";
+import { getChatProviderConfig } from "../utils/chat-model.js";
+import { setHostedMode } from "../utils/hosted-mode.js";
 
 describe("settings routes: per-user scoping", () => {
   let dir: string;
@@ -146,7 +147,7 @@ describe("settings routes: hosted-mode platform chat model", () => {
   let app: FastifyInstance;
 
   beforeEach(async () => {
-    setChatModelScope("platform");
+    setHostedMode(true);
     vi.stubEnv("VIBEDECKX_ADMIN_USER_IDS", "admin-1, admin-2");
     vi.stubEnv("DEEPSEEK_API_KEY", "");
     vi.stubEnv("OPENROUTER_API_KEY", "");
@@ -164,7 +165,7 @@ describe("settings routes: hosted-mode platform chat model", () => {
   });
 
   afterEach(async () => {
-    setChatModelScope("user");
+    setHostedMode(false);
     vi.unstubAllEnvs();
     await app.close();
     await storage.close();

@@ -258,6 +258,15 @@ backups rotate out. Delete them by hand if they must go sooner.
 In solo mode (no `--auth`) none of this applies: you pick the provider, model,
 and keys yourself in Settings → AI Chat.
 
+#### Hosted-mode Speech credentials
+
+With `--auth`, read-aloud (Settings → Speech) uses only the server's
+`AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`. Users see no credential fields.
+Each user still picks their own voice and speed. On startup, credentials users
+stored earlier are deleted, and their voice and speed are kept. The same
+backup caveat applies as for AI Chat keys. Without these two variables,
+read-aloud is unavailable to everyone.
+
 ### `vibedeckx connect`
 
 Runs in reverse-connect mode: starts a local server bound to `127.0.0.1` and tunnels it to a remote vibedeckx instance. Useful when the remote machine can't be reached directly (e.g. behind NAT) but can dial out.

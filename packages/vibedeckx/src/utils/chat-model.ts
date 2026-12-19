@@ -6,6 +6,7 @@ type AnyLanguageModel = any;
 import type { Storage } from "../storage/types.js";
 import { usageMiddleware } from "../usage/middleware.js";
 import type { LlmFeature } from "../usage/types.js";
+import { isHostedMode } from "./hosted-mode.js";
 
 /**
  * Provider registry — the single place where provider-specific knowledge lives.
@@ -169,18 +170,12 @@ export function parseChatProviderConfig(raw: string | undefined): ChatProviderCo
  * - "platform": hosted `--auth` hub — the operator picks one main/fast model in
  *   a global setting that every user runs on; keys come only from the server's
  *   env vars, never from the DB, and per-user configs are ignored.
- * Set once at server start (`createServer`).
+ * Follows the hosted-mode flag set at server start (`createServer`).
  */
 export type ChatModelScope = "user" | "platform";
 
-let chatModelScope: ChatModelScope = "user";
-
-export function setChatModelScope(scope: ChatModelScope): void {
-  chatModelScope = scope;
-}
-
 export function getChatModelScope(): ChatModelScope {
-  return chatModelScope;
+  return isHostedMode() ? "platform" : "user";
 }
 
 /** Global settings key holding the platform `{ main, fast }` choice. */
@@ -240,7 +235,7 @@ export function parsePlatformChatConfig(raw: string | undefined): ChatProviderCo
  * in "platform" scope every user gets the operator's global choice.
  */
 export async function getChatProviderConfig(storage: Storage, userId: string): Promise<ChatProviderConfig> {
-  if (chatModelScope === "platform") {
+  if (isHostedMode()) {
     return parsePlatformChatConfig(await storage.settings.get(PLATFORM_CHAT_MODEL_KEY));
   }
   const raw = await storage.userSettings.get(userId, "chat_provider");

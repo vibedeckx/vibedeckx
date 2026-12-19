@@ -4,6 +4,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import fp from "fastify-plugin";
 import { requireAuth } from "../server.js";
 import { resolveUserId } from "../utils/resolve-user-id.js";
+import { isHostedMode } from "../utils/hosted-mode.js";
 import {
   TTS_SETTING_KEY,
   TTS_RATE_MAX,
@@ -55,6 +56,9 @@ function serializeConfig(config: TtsConfig) {
     credentials[id] = out;
   }
   return {
+    // "server": hosted mode, credentials come only from env vars and the UI
+    // shows no credential inputs. "user": solo, the user may store their own.
+    credentialSource: isHostedMode() ? ("server" as const) : ("user" as const),
     provider: config.provider,
     voice: config.voice,
     rate: config.rate,
@@ -124,6 +128,12 @@ const routes: FastifyPluginAsync = async (fastify) => {
     try {
       await fastify.storage.userSettings.update(userId, TTS_SETTING_KEY, (current) => {
         const existing = parseTtsConfig(current);
+        if (isHostedMode()) {
+          if (body.credentials !== undefined) {
+            throw new TtsValidationError("Speech credentials come from the server's environment variables in hosted mode");
+          }
+          existing.credentials = {};
+        }
 
         let provider = existing.provider;
         if (body.provider !== undefined) {

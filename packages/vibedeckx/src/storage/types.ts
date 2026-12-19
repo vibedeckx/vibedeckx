@@ -2083,6 +2083,8 @@ export interface Storage {
      * to abort without writing.
      */
     update: (userId: string, key: string, mergeFn: (current: string | undefined) => string) => Promise<string>;
+    /** Every user's value for `key`. */
+    listByKey: (key: string) => Promise<Array<{ userId: string; value: string }>>;
     /** Delete `key` for every user; returns how many rows were removed. */
     deleteKeyForAllUsers: (key: string) => Promise<number>;
   };

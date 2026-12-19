@@ -32,6 +32,9 @@ vi.mock("@/lib/tts/tts-player", async () => {
 const toastError = vi.hoisted(() => vi.fn());
 vi.mock("sonner", () => ({ toast: { error: toastError } }));
 
+const appConfig = vi.hoisted(() => ({ authEnabled: false }));
+vi.mock("@/lib/api", () => ({ getPersistedConfig: () => appConfig }));
+
 import { SpeakButton, speakOwnerKey } from "./speak-button";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -56,6 +59,7 @@ afterEach(() => {
   player.set({ status: "idle" });
   player.toggle.mockReset();
   toastError.mockReset();
+  appConfig.authEnabled = false;
 });
 
 describe("SpeakButton", () => {
@@ -96,6 +100,16 @@ describe("SpeakButton", () => {
     act(() => player.set({ status: "error", ownerKey: "k1", code: "not_configured", message: "x" }));
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(toastError.mock.calls[0][0]).toBe("Text-to-speech is not configured");
+    expect(toastError.mock.calls[0][1].description).toContain("Settings → Speech");
+  });
+
+  it("on a hosted server, points at the administrator instead of Settings", () => {
+    appConfig.authEnabled = true;
+    render(<SpeakButton ownerKey="k1" text="Hello" />);
+    act(() => player.set({ status: "error", ownerKey: "k1", code: "not_configured", message: "x" }));
+    const description = toastError.mock.calls[0][1].description as string;
+    expect(description).toContain("administrator");
+    expect(description).not.toContain("Settings");
   });
 });
 

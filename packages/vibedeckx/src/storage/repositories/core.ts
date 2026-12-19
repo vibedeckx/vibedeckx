@@ -260,6 +260,12 @@ export const createCoreRepos = (
       });
     },
 
+    listByKey: async (key) => {
+      const rows = await kdb.selectFrom("user_settings").select(["user_id", "value"])
+        .where("key", "=", key).execute();
+      return rows.map((row) => ({ userId: row.user_id, value: row.value }));
+    },
+
     deleteKeyForAllUsers: async (key) => {
       const result = await kdb.deleteFrom("user_settings").where("key", "=", key).executeTakeFirst();
       return Number(result.numDeletedRows);

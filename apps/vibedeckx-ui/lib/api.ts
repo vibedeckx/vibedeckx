@@ -1474,6 +1474,8 @@ export interface TtsProviderInfo {
 }
 
 export interface TtsSettings {
+  /** "server": hosted mode, credentials come only from server env vars. */
+  credentialSource?: 'server' | 'user';
   provider: string;
   voice: string;
   rate: number;

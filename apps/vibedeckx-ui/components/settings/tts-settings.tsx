@@ -164,6 +164,8 @@ export function TtsSettings() {
   }
 
   const unsavedCredentials = Object.values(dirty[provider] ?? {}).some(Boolean);
+  // Hosted mode: the server supplies the credentials; users only pick voice/speed.
+  const serverCredentials = settings.credentialSource === "server";
 
   return (
     <SettingsCard title={settings.providers.length > 1 ? "Provider" : providerInfo.label}>
@@ -184,7 +186,11 @@ export function TtsSettings() {
         </SettingsRow>
       )}
 
-      {providerInfo.credentialFields.map((field) => {
+      {serverCredentials && !savedConfigured && (
+        <SettingsBlockNote>Speech isn&apos;t set up on this server yet.</SettingsBlockNote>
+      )}
+
+      {!serverCredentials && providerInfo.credentialFields.map((field) => {
         const value = drafts[provider]?.[field.key] ?? "";
         const isDirty = dirty[provider]?.[field.key] ?? false;
         return (
@@ -217,7 +223,9 @@ export function TtsSettings() {
           voicesError ??
           (savedConfigured
             ? "Every voice speaks multiple languages and switches on its own. HD voices are only available in some Azure regions."
-            : "Save your credentials to load the voice list.")
+            : serverCredentials
+              ? "Available once speech is set up on this server."
+              : "Save your credentials to load the voice list.")
         }
       >
         <VoicePicker value={voice} voices={voices} loading={voicesLoading} disabled={!savedConfigured} onChange={setVoice} />
@@ -285,6 +293,14 @@ export function TtsSettings() {
         </Button>
       </SettingsActions>
     </SettingsCard>
+  );
+}
+
+function SettingsBlockNote({ children }: { children: React.ReactNode }) {
+  return (
+    <SettingsCardBlock className="py-3">
+      <p className="text-[11.5px] leading-relaxed text-muted-foreground">{children}</p>
+    </SettingsCardBlock>
   );
 }
 
