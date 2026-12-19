@@ -667,7 +667,17 @@ const routes: FastifyPluginAsync = async (fastify) => {
         // principals (userId === null) skip this.
         if (principalUserId !== null) {
           const owned = fastify.chatSessionManager.getSession(sessionId);
-          if (!owned || owned.userId !== principalUserId) {
+          // Missing ≠ forbidden: after a hub restart every client still holds
+          // a pre-restart id, and "Session not found" is what tells it to
+          // create-or-get afresh instead of showing a bogus "Forbidden". Ids are
+          // random UUIDs, so distinguishing the two leaks nothing usable.
+          if (!owned) {
+            console.log(`[ChatWS] Session ${sessionId} not found (user=${principalUserId})`);
+            try { socket.send(JSON.stringify({ error: "Session not found" })); } catch { /* socket closed */ }
+            try { socket.close(); } catch { /* already closed */ }
+            return;
+          }
+          if (owned.userId !== principalUserId) {
             console.log(`[ChatWS] Ownership denied for session ${sessionId} (user=${principalUserId})`);
             try { socket.send(JSON.stringify({ error: "Forbidden" })); } catch { /* socket closed */ }
             try { socket.close(); } catch { /* already closed */ }

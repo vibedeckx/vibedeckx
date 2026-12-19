@@ -250,6 +250,8 @@ const MIN_STABLE_CONNECTION_MS = 5000;
 const MAX_RECONNECT_DELAY_MS = 30000;
 const MAX_RECONNECT_ATTEMPTS = 10;
 const MAX_SHORT_LIVED_CONNECTIONS = 3;
+/** Fresh create-or-gets after "Session not found" before giving up; reset on Ready. */
+const MAX_NOT_FOUND_RECOVERIES = 2;
 
 // Zombie-socket watchdog, mirroring use-agent-session. When the device sleeps
 // or the network switches, the TCP connection dies with no close handshake:
@@ -305,6 +307,7 @@ export class ChatStream {
   private tokenRetryAttempt = 0;
   private authRejects = 0;
   private authRejectedSocket: WebSocket | null = null;
+  private notFoundRecoveries = 0;
   /**
    * Count of local session-metadata writes. A background metadata read that
    * started before a write completed is stale by construction (it may have
@@ -556,6 +559,10 @@ export class ChatStream {
         return;
       }
 
+      // A finished stream (e.g. "Session not found" recovery exhausted) must
+      // not be revived by the short-lived detector — that would clear its error.
+      if (this.finished) return;
+
       if (!isVisibilityRecovery && connectionDuration > 0 && connectionDuration < MIN_STABLE_CONNECTION_MS) {
         this.shortLivedConnections++;
         if (this.shortLivedConnections >= MAX_SHORT_LIVED_CONNECTIONS) {
@@ -615,6 +622,7 @@ export class ChatStream {
 
     if ("Ready" in msg) {
       this.replaying = false;
+      this.notFoundRecoveries = 0;
       this.flush();
       // The stream is caught up on everything that replays. Signal the
       // reconciliation point for the state that does NOT replay — pushes like
@@ -650,12 +658,30 @@ export class ChatStream {
         if (this.authRejects >= STREAM_AUTH_REJECTS_BEFORE_ERROR) this.set({ error: STREAM_AUTH_FAILED_MESSAGE });
         return;
       }
-      this.set({ error: msg.error });
       if (msg.error === "Session not found") {
         sessionCache.delete(this.key);
         snapshotCache.delete(this.key);
+        // The hub restarted (chat sessions are in-memory) and forgot the id we
+        // hold: create-or-get a fresh one right away. Bounded — a session
+        // that vanishes again before ever reaching Ready surfaces the error.
+        if (this.notFoundRecoveries < MAX_NOT_FOUND_RECOVERIES) {
+          this.notFoundRecoveries++;
+          // Detach first so this socket's close doesn't feed the short-lived
+          // detector or schedule a reconnect to the dead id.
+          this.ws = null;
+          try { ws.close(1000, "session-not-found"); } catch { /* already gone */ }
+          this.clearTimers();
+          this.connectionStartedAt = null;
+          // Not initialized until the new session lands: the composer stays
+          // disabled, so a send can't clear the draft and then drop the message
+          // for lack of a session id.
+          this.set({ session: null, isConnected: false, isInitialized: false });
+          void this.startSession();
+          return;
+        }
         this.finished = true;
       }
+      this.set({ error: msg.error });
     }
   }
 

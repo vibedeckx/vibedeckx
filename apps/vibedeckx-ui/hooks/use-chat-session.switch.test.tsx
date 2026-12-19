@@ -50,6 +50,11 @@ class FakeWebSocket {
     this.readyState = FakeWebSocket.OPEN;
     this.onopen?.();
   }
+  /** Server drops the connection: the client sees a real close event. */
+  serverClose(code = 1006) {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code } as CloseEvent);
+  }
   frame(msg: unknown) {
     this.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent);
   }
@@ -300,6 +305,105 @@ describe("Main Chat workspace switch", () => {
     renders = [];
     await render("main");
     expect(renders[0].session?.eventListeningEnabled).toBe(true);
+  });
+
+  it("re-creates the session at once when the hub restarted and forgot the cached id", async () => {
+    await render("main");
+    await act(async () => { FakeWebSocket.instances[0].open(); FakeWebSocket.instances[0].replay(["before restart"]); });
+    await render("dev");
+
+    // Hub restarts: create-or-get now hands out a new id for main.
+    fetchMock.mockImplementation(async (_url, init) => {
+      const branch = JSON.parse(String(init?.body ?? "{}")).branch as string;
+      return {
+        ok: true,
+        json: async () => ({
+          session: { id: `chat-${branch}-new`, projectId: "p1", branch, status: "stopped", eventListeningEnabled: false },
+          messages: [],
+        }),
+      } as unknown as Response;
+    });
+    await render("main");
+    const stale = FakeWebSocket.instances[2];
+    expect(stale.url).toBe("ws://test/api/chat-sessions/chat-main/stream");
+
+    await act(async () => {
+      stale.open();
+      stale.frame({ error: "Session not found" });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // No error shown, no waiting on the short-lived-connection detector: the
+    // very next socket targets the fresh session.
+    expect(latest().error).toBeNull();
+    expect(latest().session?.id).toBe("chat-main-new");
+    const fresh = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    expect(fresh.url).toBe("ws://test/api/chat-sessions/chat-main-new/stream");
+    await act(async () => { fresh.open(); fresh.replay([]); });
+    expect(latest().isConnected).toBe(true);
+    expect(latest().messages).toEqual([]);
+  });
+
+  it("keeps the composer disabled while the replacement session is being created", async () => {
+    await render("main");
+    const stale = FakeWebSocket.instances[0];
+    await act(async () => { stale.open(); stale.replay(["before restart"]); });
+    expect(latest().isInitialized).toBe(true);
+
+    let resolveCreate: (r: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveCreate = resolve; }));
+    await act(async () => {
+      stale.frame({ error: "Session not found" });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // Composer gates on isInitialized: a send now can't silently drop the draft.
+    expect(latest().session).toBeNull();
+    expect(latest().isInitialized).toBe(false);
+    await act(async () => { latest().setDraft("typed during recovery"); });
+
+    await act(async () => {
+      resolveCreate({
+        ok: true,
+        json: async () => ({
+          session: { id: "chat-main-new", projectId: "p1", branch: "main", status: "stopped", eventListeningEnabled: false },
+          messages: [],
+        }),
+      } as unknown as Response);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(latest().session?.id).toBe("chat-main-new");
+    expect(latest().isInitialized).toBe(true);
+    expect(latest().draft).toBe("typed during recovery");
+  });
+
+  it("gives up after two re-creates even when earlier short-lived drops primed the detector", async () => {
+    await render("main");
+    const last = () => FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+
+    // Two short-lived server drops: one short of the detector's threshold.
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        last().open();
+        await vi.advanceTimersByTimeAsync(10);
+        last().serverClose();
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+    }
+    const createsBefore = fetchMock.mock.calls.length;
+
+    // Session vanishes three times in a row; each socket is then closed by the server.
+    for (let i = 0; i < 3; i++) {
+      const sock = last();
+      await act(async () => {
+        sock.open();
+        await vi.advanceTimersByTimeAsync(10);
+        sock.frame({ error: "Session not found" });
+        sock.serverClose();
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+    }
+    // Exactly two recovery create-or-gets, then the error stays visible.
+    expect(fetchMock.mock.calls.length - createsBefore).toBe(2);
+    expect(latest().error).toBe("Session not found");
   });
 
   it("ignores frames from the socket of a workspace the user left", async () => {
