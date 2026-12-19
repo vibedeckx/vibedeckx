@@ -197,82 +197,53 @@
   100% { transform: scale(2.2); opacity: 0; }
 }
 
-/* Custom scrollbar styling — a hairline that widens on intent.
-   The scrollbar keeps its 6px gutter (so nothing reflows), but a transparent
-   border + content-box clip shows only a 3px thumb. Three colour steps:
-     - pointer elsewhere:             faint
-     - pointer inside the scroll area: normal  (`scroll-hover` class)
-     - scrolling / thumb hovered / dragged: deep, and thumb hover/drag also
-       drops the border so the full 6px shows.
-   Colours are opaque (not translucent) so every scroll area renders the same
-   RGB whatever sits behind it. ScrollActivity adds `scrolling` to the element
-   actually being scrolled and `scroll-hover` to the scroll areas under the
-   pointer (a plain `:hover` rule matches but Chromium doesn't repaint the
-   scrollbar until the next scroll). Colour rules use `background-color`, never the
-   `background` shorthand, which would reset background-clip. Chromium does not
-   animate scrollbar pseudo-elements, so the steps switch instantly; the
-   sidebar's ThinScrollArea is the animated variant. */
+/* Custom scrollbar styling */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
+::-webkit-scrollbar-track {
   background: transparent;
 }
 
+/* Thumb is a solid light gray at rest and deepens to a darker gray only while
+   scrolling. The resting color is opaque (not translucent) so it renders the
+   same RGB regardless of the background behind it — every scroll area looks
+   identical. ScrollActivity adds the `scrolling` class to the element actually
+   being scrolled, so only that container's scrollbar deepens. */
 ::-webkit-scrollbar-thumb {
-  background-color: rgb(222, 223, 224);
-  background-clip: content-box;
-  border: 1.5px solid transparent;
+  background: rgb(201, 202, 203);
   border-radius: 3px;
+  transition: background 150ms ease;
 }
 
-/* Dark mode: greys that sit just above the dark background. */
+/* Dark mode: the resting light gray would glare against the dark background, so
+   use a subtle gray that sits just above the background. Also opaque, so it
+   renders the same RGB across every scroll area. */
 .dark ::-webkit-scrollbar-thumb {
-  background-color: rgb(60, 60, 60);
+  background: rgb(82, 82, 82);
 }
 
-.scroll-hover::-webkit-scrollbar-thumb {
-  background-color: rgb(201, 202, 203);
-}
-
-.dark .scroll-hover::-webkit-scrollbar-thumb {
-  background-color: rgb(82, 82, 82);
-}
-
-.scrolling::-webkit-scrollbar-thumb,
-.dark .scrolling::-webkit-scrollbar-thumb,
-::-webkit-scrollbar-thumb:hover,
-.dark ::-webkit-scrollbar-thumb:hover,
-::-webkit-scrollbar-thumb:active,
-.dark ::-webkit-scrollbar-thumb:active {
-  background-color: rgb(127, 127, 127);
-}
-
-::-webkit-scrollbar-thumb:hover,
-::-webkit-scrollbar-thumb:active {
-  border-width: 0;
+.scrolling::-webkit-scrollbar-thumb {
+  background: rgb(127, 127, 127);
 }
 
 /* Scroll areas that sit flush against the window edge (e.g. the agent session
-   panel): the OS window-resize hotzone overlaps an edge-hugging scrollbar,
-   making it nearly impossible to grab. Widen the hit target to 14px while the
-   transparent border keeps the visible thumb at 3px (6px on hover/drag),
-   inset from the edge and clear of the resize zone. */
+   panel): the OS window-resize hotzone overlaps a 6px edge-hugging scrollbar,
+   making it nearly impossible to grab. Widen the hit target to 14px while a
+   transparent border + content-box clip keeps the visible thumb at the same
+   6px, inset 4px from the edge and clear of the resize zone. Must stay AFTER
+   the `.scrolling` rule above: its `background` shorthand resets
+   background-clip, and at equal specificity the later rule wins. */
 .edge-scrollbar::-webkit-scrollbar {
   width: 14px;
 }
 
 .edge-scrollbar::-webkit-scrollbar-thumb {
-  border: 5.5px solid transparent;
+  border: 4px solid transparent;
   border-radius: 7px;
-}
-
-.edge-scrollbar::-webkit-scrollbar-thumb:hover,
-.edge-scrollbar::-webkit-scrollbar-thumb:active {
-  border-width: 4px;
+  background-clip: content-box;
 }
 
 /* Capped tool-output blocks in the agent conversation: hide the scrollbar but
@@ -286,66 +257,57 @@
   display: none;
 }
 
-/* ThinScrollArea (components/ui/thin-scroll-area.tsx): the native scrollbar is
-   hidden and a hairline thumb is drawn instead. Must stay AFTER the global
-   ::-webkit-scrollbar rules so `display: none` wins at equal specificity. */
-.thin-scroll-viewport {
-  scrollbar-width: none;
-}
-
-.thin-scroll-viewport::-webkit-scrollbar {
-  display: none;
-}
-
-/* The drawn track is for mouse/trackpad only; touch users get no bar. */
-@media not (pointer: fine) {
-  .thin-scroll-track {
-    display: none;
-  }
-}
-
-/* Edge fade: the top/bottom edge fades out only while there is more to scroll
-   that way. ThinScrollArea sets data-fade-top / data-fade-bottom; the
-   registered properties let the mask animate instead of popping. */
-@property --thin-fade-top {
+/* FadeScrollArea (components/ui/fade-scroll-area.tsx): the top/bottom edge
+   fades out only while there is more to scroll that way. The component sets
+   data-fade-top / data-fade-bottom; the registered properties let the mask
+   animate instead of popping. A second mask layer keeps the right-hand
+   scrollbar gutter fully opaque, so the thumb itself never fades. */
+@property --fade-top {
   syntax: "<length>";
   inherits: false;
   initial-value: 0px;
 }
 
-@property --thin-fade-bottom {
+@property --fade-bottom {
   syntax: "<length>";
   inherits: false;
   initial-value: 0px;
 }
 
-.thin-scroll-fade {
-  --thin-fade-size: 20px;
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    black var(--thin-fade-top),
-    black calc(100% - var(--thin-fade-bottom)),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    black var(--thin-fade-top),
-    black calc(100% - var(--thin-fade-bottom)),
-    transparent 100%
-  );
+.fade-scroll {
+  --fade-size: 20px;
+  --fade-gutter: 6px; /* matches ::-webkit-scrollbar width */
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      black var(--fade-top),
+      black calc(100% - var(--fade-bottom)),
+      transparent 100%
+    ),
+    linear-gradient(to left, black var(--fade-gutter), transparent var(--fade-gutter));
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      black var(--fade-top),
+      black calc(100% - var(--fade-bottom)),
+      transparent 100%
+    ),
+    linear-gradient(to left, black var(--fade-gutter), transparent var(--fade-gutter));
+  -webkit-mask-composite: source-over;
+  mask-composite: add;
   transition:
-    --thin-fade-top 150ms,
-    --thin-fade-bottom 150ms;
+    --fade-top 150ms,
+    --fade-bottom 150ms;
 }
 
-.thin-scroll-fade[data-fade-top="true"] {
-  --thin-fade-top: var(--thin-fade-size);
+.fade-scroll[data-fade-top="true"] {
+  --fade-top: var(--fade-size);
 }
 
-.thin-scroll-fade[data-fade-bottom="true"] {
-  --thin-fade-bottom: var(--thin-fade-size);
+.fade-scroll[data-fade-bottom="true"] {
+  --fade-bottom: var(--fade-size);
 }
 
 /* Transient highlight applied to a Shiki line when a symbol jump scrolls to it.

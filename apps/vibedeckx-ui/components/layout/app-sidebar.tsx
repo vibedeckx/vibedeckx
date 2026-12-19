@@ -17,7 +17,7 @@ import type { Worktree, Project, Schedule, Task } from "@/lib/api";
 import type { WorkspaceStatus } from "@/app/page";
 import type { ResidentSidebarSession } from "@/hooks/use-resident-sessions";
 import { useMaxVisibleRows } from "@/hooks/use-max-visible-rows";
-import { ThinScrollArea } from "@/components/ui/thin-scroll-area";
+import { FadeScrollArea } from "@/components/ui/fade-scroll-area";
 import { effectiveTarget, type BranchMergeInfo } from "@/hooks/use-merge-status";
 import { coverageTooltipLead, machinesFromTargets, workspaceCoverage } from "@/lib/worktree-target-results";
 
@@ -369,7 +369,7 @@ export function AppSidebar({
         </SectionLabel>
         {projects && projects.length > 0 ? (
           <TooltipProvider delayDuration={300}>
-            <ThinScrollArea viewportRef={projectListRef} className="mt-0.5" viewportClassName="flex flex-col gap-0.5">
+            <FadeScrollArea ref={projectListRef} className="flex flex-col gap-0.5 mt-0.5">
               {projects.map((project) => {
                 const isSelected = currentProject?.id === project.id;
                 const isActiveInfo = isSelected && (activeView === "project-info" || activeView === "project-chat");
@@ -400,7 +400,7 @@ export function AppSidebar({
                   </Tooltip>
                 );
               })}
-            </ThinScrollArea>
+            </FadeScrollArea>
           </TooltipProvider>
         ) : (
           <span className="block px-2 mt-1 text-[11.5px] text-muted-foreground/60">No projects yet</span>
@@ -428,7 +428,7 @@ export function AppSidebar({
           Tasks
         </SectionLabel>
         {hasProject && inProgressTasks.length > 0 && (
-          <ThinScrollArea viewportRef={taskListRef} viewportClassName="flex flex-col gap-px">
+          <FadeScrollArea ref={taskListRef} className="flex flex-col gap-px">
             {inProgressTasks.map((t) => {
               const isActive = activeView === "tasks" && selectedTaskId === t.id;
               return (
@@ -455,7 +455,7 @@ export function AppSidebar({
                 </button>
               );
             })}
-          </ThinScrollArea>
+          </FadeScrollArea>
         )}
         <button
           onClick={() => {
@@ -498,7 +498,7 @@ export function AppSidebar({
           Schedule
         </SectionLabel>
         {currentProject && schedules && schedules.length > 0 && (
-          <ThinScrollArea viewportRef={scheduleListRef} viewportClassName="flex flex-col gap-px">
+          <FadeScrollArea ref={scheduleListRef} className="flex flex-col gap-px">
             {schedules.map((s) => {
               const isActive = activeView === "schedules" && selectedScheduleId === s.id;
               return (
@@ -518,7 +518,7 @@ export function AppSidebar({
                 </button>
               );
             })}
-          </ThinScrollArea>
+          </FadeScrollArea>
         )}
         {currentProject && schedules && schedules.length === 0 && (
           <span className="block px-2 mt-1 text-[11.5px] text-muted-foreground/60">No scheduled tasks</span>
@@ -545,7 +545,7 @@ export function AppSidebar({
           Workspace
         </SectionLabel>
 
-        <ThinScrollArea className="flex-1 flex flex-col" viewportClassName="flex-1 min-h-0">
+        <FadeScrollArea className="flex-1 min-h-0">
         {/* What the server said about the list: not an error, the list is
             still the hub's record, but the user should know whose Git it
             is not. */}
@@ -810,7 +810,7 @@ export function AppSidebar({
             />
           </div>
         )}
-        </ThinScrollArea>
+        </FadeScrollArea>
       </SidebarSection>
 
       {/* Bottom Section */}
