@@ -8,6 +8,9 @@ import {
   isStreamAuthError,
   parseProjectChatOperationMessage,
   responseErrorMessage,
+  errorBody,
+  workerOfflineErrorFrom,
+  WorkerOfflineError,
   setAuthToken,
   setTokenGetter,
   startAgentSession,
@@ -475,9 +478,9 @@ describe("manual schedule run", () => {
 
   it("preserves a conflict status so the retry identity can be rotated", async () => {
     const originalFetch = global.fetch;
-    global.fetch = vi.fn().mockResolvedValue({
-      ok: false, status: 409, json: async () => ({ error: "payload mismatch" }),
-    } as Response);
+    global.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: "payload mismatch" }), { status: 409 }),
+    );
     try {
       await expect(api.runScheduleNow("schedule-1", { requestId: "request-1", runId: "run-1" }))
         .rejects.toMatchObject({ message: "payload mismatch", status: 409 });
@@ -824,5 +827,53 @@ describe("responseErrorMessage", () => {
     const msg = await responseErrorMessage(res, "Failed to browse directory");
     expect(msg).toBe("Failed to browse directory: the machine did not respond (HTTP 502)");
     expect(msg).not.toContain("Unexpected token");
+  });
+});
+
+describe("errorBody", () => {
+  it("keeps the structured fields of a JSON error body", async () => {
+    const res = new Response(JSON.stringify({ error: "boom", results: { a: 1 } }), { status: 500 });
+    expect(await errorBody(res, "Failed to create worktree")).toEqual({ error: "boom", results: { a: 1 } });
+  });
+
+  it("gives a usable message for a non-JSON body instead of throwing", async () => {
+    const res = new Response("<!DOCTYPE html>", { status: 504 });
+    expect(await errorBody(res, "Failed to create worktree")).toEqual({
+      error: "Failed to create worktree: the machine did not respond (HTTP 504)",
+    });
+  });
+});
+
+describe("workerOfflineErrorFrom", () => {
+  const offline = () => new Response(
+    JSON.stringify({ error: "Remote server is not connected", errorCode: "worker_offline", remoteServerId: "srv-1" }),
+    { status: 503 },
+  );
+
+  it("recognises the hub's worker-offline answer and leaves the body readable", async () => {
+    const res = offline();
+    const err = await workerOfflineErrorFrom(res);
+    expect(err).toBeInstanceOf(WorkerOfflineError);
+    expect(err?.remoteServerId).toBe("srv-1");
+    expect(await responseErrorMessage(res, "x")).toBe("Remote server is not connected");
+  });
+
+  it("is null for any other failure, including an HTML 503", async () => {
+    expect(await workerOfflineErrorFrom(new Response("<!DOCTYPE html>", { status: 503 }))).toBeNull();
+    expect(await workerOfflineErrorFrom(new Response(JSON.stringify({ error: "x" }), { status: 503 }))).toBeNull();
+    expect(await workerOfflineErrorFrom(new Response(JSON.stringify({ errorCode: "worker_offline", remoteServerId: "s" }), { status: 502 }))).toBeNull();
+  });
+});
+
+describe("setProjectRemotePrimary", () => {
+  it("does not leak a JSON parse error when an edge proxy returns an HTML page", async () => {
+    const originalFetch = global.fetch;
+    global.fetch = vi.fn().mockResolvedValue(new Response("<!DOCTYPE html>", { status: 502 }));
+    try {
+      await expect(api.setProjectRemotePrimary("p1", "r1"))
+        .rejects.toThrow("Failed to set primary remote: the machine did not respond (HTTP 502)");
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 });

@@ -30,8 +30,12 @@ describe("proxyToRemoteAuto (reverse-connect only)", () => {
     expect(result.ok).toBe(false);
     expect(result.status).toBe(0);
     expect(result.errorCode).toBe("network_error");
-    // status 0 must coerce to a gateway error, never a success
-    expect(proxyStatus(result)).toBe(502);
+    expect(result.data).toEqual({ error: "Remote server is not connected", errorCode: "worker_offline", remoteServerId: "srv-1" });
+    // status 0 must coerce to an error, never a success — and a request that
+    // never left the hub is 503 (an edge proxy keeps a 503 body, not a 502's)
+    expect(proxyStatus(result)).toBe(503);
+    expect(proxyStatus({ status: 0 })).toBe(502);
+    expect(proxyStatus({ status: 0 }, 504)).toBe(504);
   });
 
   it("resolves to a network_error result when no manager is provided at all", async () => {

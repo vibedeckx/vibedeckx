@@ -24,9 +24,15 @@ export interface ProxyResult {
  * status === 0 means the request never reached the remote (network error,
  * timeout, abort) — coerce to `fallback` (default 502) so callers can't
  * accidentally mask a connection failure as success via `status || 200`.
+ *
+ * A request that was never sent (no open tunnel: the worker is offline) is a
+ * 503 instead. Besides being the accurate status, it keeps our JSON body: an
+ * edge proxy such as Cloudflare replaces 502/504 bodies with its own HTML
+ * error page, which the UI can neither parse nor recognise as "offline".
  */
-export function proxyStatus(result: { status: number }, fallback: number = 502): number {
-  return result.status > 0 ? result.status : fallback;
+export function proxyStatus(result: { status: number; notSent?: true }, fallback: number = 502): number {
+  if (result.status > 0) return result.status;
+  return result.notSent ? 503 : fallback;
 }
 
 export interface ProxyOptions {
@@ -64,7 +70,9 @@ export async function proxyToRemoteAuto(
   return {
     ok: false,
     status: 0,
-    data: { error: "Remote server is not connected" },
+    // `worker_offline` + the machine id let the UI say "offline" and retry
+    // once that machine reconnects, instead of showing a generic failure.
+    data: { error: "Remote server is not connected", errorCode: "worker_offline", remoteServerId },
     errorCode: "network_error",
     notSent: true,
     requestId: options?.requestId,

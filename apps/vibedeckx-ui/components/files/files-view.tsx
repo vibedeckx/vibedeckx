@@ -52,6 +52,7 @@ export function FilesView({ projectId, selectedBranch, navRequest, sessionId, ac
     fileContent,
     fileLoading,
     rootLoading,
+    offline,
     loadingDirs,
     uploadingDirs,
     deletingPaths,
@@ -295,6 +296,7 @@ export function FilesView({ projectId, selectedBranch, navRequest, sessionId, ac
                   revealNonce={revealNonce}
                   uploadingDirs={uploadingDirs}
                   rootLoading={rootLoading}
+                  offline={offline}
                   deletingPaths={deletingPaths}
                   onToggleDirectory={toggleDirectory}
                   onSelectFile={navigate}

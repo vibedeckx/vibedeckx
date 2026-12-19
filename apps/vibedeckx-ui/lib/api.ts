@@ -365,17 +365,56 @@ export async function authFetch(
  * "Unexpected token '<'" at the user.
  */
 export async function responseErrorMessage(res: Response, fallback: string): Promise<string> {
-  const text = await res.text().catch(() => "");
+  return (await errorBody(res, fallback)).error;
+}
+
+/**
+ * The workspace's machine has no worker connected, so nothing on it can be
+ * read. Carries the machine id so callers can retry once it reconnects.
+ */
+export class WorkerOfflineError extends Error {
+  constructor(message: string, readonly remoteServerId: string) {
+    super(message);
+    this.name = "WorkerOfflineError";
+  }
+}
+
+/**
+ * The hub's "worker not connected" answer (503 + `errorCode: worker_offline`)
+ * as a WorkerOfflineError; null for any other response. Leaves the body
+ * unread, so a caller can still take its message from it.
+ */
+export async function workerOfflineErrorFrom(res: Response): Promise<WorkerOfflineError | null> {
+  if (res.status !== 503) return null;
   try {
-    const data = JSON.parse(text) as { error?: unknown };
-    if (typeof data?.error === "string" && data.error) return data.error;
+    const body = await res.clone().json() as { errorCode?: string; error?: string; remoteServerId?: string };
+    if (body.errorCode !== "worker_offline" || typeof body.remoteServerId !== "string") return null;
+    return new WorkerOfflineError(body.error || "The machine running this workspace is offline.", body.remoteServerId);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The JSON body of a failed response, for callers that need more than the
+ * message (per-target results, error codes). Never throws on a non-JSON body,
+ * and `error` is always a usable message — see `responseErrorMessage`.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- error bodies are route-specific
+export async function errorBody(res: Response, fallback: string): Promise<Record<string, any> & { error: string }> {
+  const text = await res.text().catch(() => "");
+  let data: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
   } catch {
     // Not JSON — fall through to a status-based message.
   }
-  if (res.status === 502 || res.status === 503 || res.status === 504) {
-    return `${fallback}: the machine did not respond (HTTP ${res.status})`;
-  }
-  return `${fallback} (HTTP ${res.status})`;
+  if (typeof data.error === "string" && data.error) return { ...data, error: data.error };
+  const error = res.status === 502 || res.status === 503 || res.status === 504
+    ? `${fallback}: the machine did not respond (HTTP ${res.status})`
+    : `${fallback} (HTTP ${res.status})`;
+  return { ...data, error };
 }
 
 export function getWebSocketUrl(path: string, token?: string | null): string {
@@ -2664,6 +2703,9 @@ export const api = {
 
   async getProject(id: string): Promise<Project> {
     const res = await authFetch(`${getApiBase()}/api/projects/${id}`);
+    if (!res.ok) {
+      throw new Error(await responseErrorMessage(res, "Failed to load project"));
+    }
     const data = await res.json();
     return data.project;
   },
@@ -2680,8 +2722,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to create project"));
     }
     const data = await res.json();
     return data.project;
@@ -2702,8 +2743,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update project"));
     }
     const data = await res.json();
     return data.project;
@@ -2733,8 +2773,7 @@ export const api = {
   async getProjectFiles(id: string): Promise<DirectoryEntry[]> {
     const res = await authFetch(`${getApiBase()}/api/projects/${id}/files`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get project files"));
     }
     const data = await res.json();
     return data.files;
@@ -2905,7 +2944,7 @@ export const api = {
     });
     // Accept 207 as partial success
     if (!res.ok && res.status !== 207) {
-      const error = await res.json();
+      const error = await errorBody(res, "Failed to create worktree");
       // An all-targets failure carries the per-target reasons; keep them.
       throw new Error(appendTargetFailures(error.error, error.results));
     }
@@ -2925,7 +2964,7 @@ export const api = {
     });
     // Accept 207 as partial success
     if (!res.ok && res.status !== 207) {
-      const error = await res.json();
+      const error = await errorBody(res, "Failed to delete worktree");
       throw new Error(appendTargetFailures(error.error, error.results));
     }
     const data = await res.json();
@@ -2946,8 +2985,7 @@ export const api = {
     const query = params.toString() ? `?${params.toString()}` : "";
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/executors${query}`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get executors"));
     }
     const data = await res.json();
     return data.executors;
@@ -2963,8 +3001,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to create executor"));
     }
     const data = await res.json();
     return data.executor;
@@ -2980,8 +3017,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update executor"));
     }
     const data = await res.json();
     return data.executor;
@@ -2992,8 +3028,7 @@ export const api = {
       method: "DELETE",
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to delete executor"));
     }
   },
 
@@ -3004,8 +3039,7 @@ export const api = {
       body: JSON.stringify({ orderedIds, branch }),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to reorder executors"));
     }
   },
 
@@ -3045,8 +3079,7 @@ export const api = {
   async getRunningProcesses(): Promise<ExecutorProcess[]> {
     const res = await authFetch(`${getApiBase()}/api/executor-processes/running`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get running processes"));
     }
     const data = await res.json();
     return data.processes;
@@ -3070,8 +3103,7 @@ export const api = {
     const query = params.toString() ? `?${params.toString()}` : '';
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/diff${query}`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get diff"));
     }
     return res.json();
   },
@@ -3137,8 +3169,7 @@ export const api = {
     const qs = opts?.includeArchived ? "?includeArchived=true" : "";
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/tasks${qs}`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get tasks"));
     }
     const data = await res.json();
     return data.tasks;
@@ -3163,8 +3194,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to create task"));
     }
     const data = await res.json();
     return data.task;
@@ -3231,8 +3261,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update task"));
     }
     const data = await res.json();
     return data.task;
@@ -3243,16 +3272,14 @@ export const api = {
       method: "DELETE",
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to delete task"));
     }
   },
 
   async archiveTask(id: string): Promise<Task> {
     const res = await authFetch(`${getApiBase()}/api/tasks/${id}/archive`, { method: "POST" });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to archive task"));
     }
     const data = await res.json();
     return data.task;
@@ -3261,8 +3288,7 @@ export const api = {
   async unarchiveTask(id: string): Promise<Task> {
     const res = await authFetch(`${getApiBase()}/api/tasks/${id}/unarchive`, { method: "POST" });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to unarchive task"));
     }
     const data = await res.json();
     return data.task;
@@ -3275,8 +3301,7 @@ export const api = {
       body: JSON.stringify({ orderedIds }),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to reorder tasks"));
     }
   },
 
@@ -3286,8 +3311,7 @@ export const api = {
     const qs = params.toString();
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/rules${qs ? `?${qs}` : ""}`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get rules"));
     }
     const data = await res.json();
     return data.rules;
@@ -3303,8 +3327,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to create rule"));
     }
     const data = await res.json();
     return data.rule;
@@ -3320,8 +3343,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update rule"));
     }
     const data = await res.json();
     return data.rule;
@@ -3332,8 +3354,7 @@ export const api = {
       method: "DELETE",
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to delete rule"));
     }
   },
 
@@ -3343,8 +3364,7 @@ export const api = {
     const qs = params.toString();
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/commands${qs ? `?${qs}` : ""}`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get commands"));
     }
     const data = await res.json();
     return data.commands;
@@ -3360,8 +3380,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to create command"));
     }
     const data = await res.json();
     return data.command;
@@ -3377,8 +3396,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update command"));
     }
     const data = await res.json();
     return data.command;
@@ -3389,16 +3407,14 @@ export const api = {
       method: "DELETE",
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to delete command"));
     }
   },
 
   async getSchedules(projectId: string): Promise<Schedule[]> {
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/schedules`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get schedules"));
     }
     const data = await res.json();
     return data.schedules;
@@ -3411,8 +3427,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to create schedule"));
     }
     const data = await res.json();
     return data.schedule;
@@ -3425,8 +3440,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update schedule"));
     }
     const data = await res.json();
     return data.schedule;
@@ -3435,8 +3449,7 @@ export const api = {
   async deleteSchedule(id: string): Promise<void> {
     const res = await authFetch(`${getApiBase()}/api/schedules/${id}`, { method: "DELETE" });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to delete schedule"));
     }
   },
 
@@ -3450,7 +3463,7 @@ export const api = {
       body: JSON.stringify(request),
     });
     if (!res.ok) {
-      const error = await res.json();
+      const error = await errorBody(res, "Failed to run schedule now");
       throw Object.assign(new Error(error.error), {
         status: res.status,
         durable: error.durable === true,
@@ -3464,8 +3477,7 @@ export const api = {
   async getScheduleRuns(id: string): Promise<ScheduleRun[]> {
     const res = await authFetch(`${getApiBase()}/api/schedules/${id}/runs`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get schedule runs"));
     }
     const data = await res.json();
     return data.runs;
@@ -3474,8 +3486,7 @@ export const api = {
   async getScheduleRun(runId: string): Promise<ScheduleRun> {
     const res = await authFetch(`${getApiBase()}/api/schedule-runs/${runId}`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get schedule run"));
     }
     const data = await res.json();
     return data.run;
@@ -3687,8 +3698,7 @@ export const api = {
     const query = params.toString() ? `?${params.toString()}` : "";
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/browse${query}`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw (await workerOfflineErrorFrom(res)) ?? new Error(await responseErrorMessage(res, "Failed to browse files"));
     }
     return res.json();
   },
@@ -3702,8 +3712,7 @@ export const api = {
     const query = params.toString() ? `?${params.toString()}` : "";
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/list-files${query}`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to list project files"));
     }
     return res.json();
   },
@@ -3719,8 +3728,7 @@ export const api = {
     if (sessionId) params.set("sessionId", sessionId);
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/file-content?${params.toString()}`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get file content"));
     }
     return res.json();
   },
@@ -3872,8 +3880,7 @@ export const api = {
       body: JSON.stringify({ branch, remote_server_id: remoteServerId }),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to create terminal"));
     }
     const data = await res.json();
     return data.terminal;
@@ -3931,8 +3938,7 @@ export const api = {
       body: JSON.stringify(config),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update proxy settings"));
     }
     return res.json();
   },
@@ -3944,8 +3950,7 @@ export const api = {
       body: JSON.stringify(config),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to test proxy connection"));
     }
     return res.json();
   },
@@ -3966,8 +3971,7 @@ export const api = {
       body: JSON.stringify(config),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update chat provider settings"));
     }
     return res.json();
   },
@@ -4031,8 +4035,7 @@ export const api = {
       body: JSON.stringify(config),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update terminal settings"));
     }
     return res.json();
   },
@@ -4068,8 +4071,7 @@ export const api = {
   async getRemoteServers(): Promise<RemoteServer[]> {
     const res = await authFetch(`${getApiBase()}/api/remote-servers`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get remote servers"));
     }
     const data = await res.json();
     return data;
@@ -4082,8 +4084,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to create remote server"));
     }
     // The POST handler replies with the sanitized server object directly, not { server }.
     return (await res.json()) as RemoteServer;
@@ -4096,8 +4097,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update remote server"));
     }
     // The PUT handler replies with the sanitized server object directly, not { server }.
     return (await res.json()) as RemoteServer;
@@ -4108,8 +4108,7 @@ export const api = {
       method: "DELETE",
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to delete remote server"));
     }
   },
 
@@ -4118,8 +4117,7 @@ export const api = {
       method: "POST",
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to test remote server"));
     }
     return res.json();
   },
@@ -4130,8 +4128,7 @@ export const api = {
       method: "POST",
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get remote server connect token"));
     }
     return res.json();
   },
@@ -4142,8 +4139,7 @@ export const api = {
       method: "POST",
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to rotate remote server connect token"));
     }
     return res.json();
   },
@@ -4153,8 +4149,7 @@ export const api = {
       method: "DELETE",
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to revoke remote server connect token"));
     }
     return res.json();
   },
@@ -4181,8 +4176,7 @@ export const api = {
   async getProjectRemotes(projectId: string): Promise<ProjectRemote[]> {
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/remotes`);
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to get project remotes"));
     }
     const data = await res.json();
     return data;
@@ -4199,8 +4193,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to add project remote"));
     }
     const data = await res.json();
     return data.remote;
@@ -4216,8 +4209,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error);
+      throw new Error(await responseErrorMessage(res, "Failed to update project remote"));
     }
     const data = await res.json();
     return data.remote;
@@ -4229,8 +4221,7 @@ export const api = {
       { method: "POST" },
     );
     if (!res.ok) {
-      const body = await res.json();
-      throw new Error(body.error ?? "Failed to set primary remote");
+      throw new Error(await responseErrorMessage(res, "Failed to set primary remote"));
     }
   },
 

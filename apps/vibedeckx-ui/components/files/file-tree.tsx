@@ -323,6 +323,8 @@ interface FileTreeProps {
   revealNonce: number;
   uploadingDirs: Set<string>;
   rootLoading: boolean;
+  /** The workspace's machine is offline — say so instead of "No files found". */
+  offline?: boolean;
   deletingPaths: Set<string>;
   onToggleDirectory: (path: string) => void;
   onSelectFile: (path: string) => void;
@@ -339,6 +341,7 @@ export function FileTree({
   revealNonce,
   uploadingDirs,
   rootLoading,
+  offline = false,
   deletingPaths,
   onToggleDirectory,
   onSelectFile,
@@ -394,9 +397,18 @@ export function FileTree({
               Uploading…
             </div>
           )}
+          {offline && entries.length > 0 && (
+            <div className="mx-2 my-1 rounded border border-border/60 bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground">
+              This machine is offline. Folders can&apos;t be opened until its worker reconnects.
+            </div>
+          )}
           {rootLoading && entries.length === 0 ? (
             <div className="flex items-center justify-center py-12 text-muted-foreground text-sm">
               Loading files...
+            </div>
+          ) : entries.length === 0 && offline ? (
+            <div className="px-4 py-8 text-center text-muted-foreground text-sm">
+              This machine is offline. Files will load once its worker reconnects.
             </div>
           ) : entries.length === 0 ? (
             <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">

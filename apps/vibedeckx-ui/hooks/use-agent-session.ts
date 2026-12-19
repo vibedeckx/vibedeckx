@@ -7,7 +7,7 @@ import {
   getWebSocketUrl, getFreshToken, authFetch, createNewAgentSession, ResidentLimitError,
   hasUsableStreamToken, isStreamAuthError, STREAM_AUTH_FAILED_MESSAGE, STREAM_AUTH_REJECTS_BEFORE_ERROR,
   startAgentSession, prepareAgentSession, activateAgentSession, cancelPreparedAgentSession, lifecycleSessionReady,
-  type RunningResidentSession, type LifecycleResponse, api,
+  type RunningResidentSession, type LifecycleResponse, api, WorkerOfflineError, workerOfflineErrorFrom,
 } from "@/lib/api";
 import {
   clearPendingSubmission, readPendingSubmission, sameSubmissionContent, writePendingSubmission,
@@ -252,33 +252,14 @@ async function loadExistingSession(
   });
 
   if (!response.ok) {
-    throw (await workerOfflineError(response)) ?? new Error("Failed to load session");
+    throw (await workerOfflineErrorFrom(response)) ?? new Error("Failed to load session");
   }
 
   return response.json();
 }
 
-/**
- * The workspace's machine has no worker connected, so its sessions can't be
- * read. Carries the machine id so the hook can retry once it reconnects.
- */
-export class WorkerOfflineError extends Error {
-  constructor(message: string, readonly remoteServerId: string) {
-    super(message);
-    this.name = "WorkerOfflineError";
-  }
-}
-
-async function workerOfflineError(response: Response): Promise<WorkerOfflineError | null> {
-  if (response.status !== 503) return null;
-  try {
-    const body = await response.clone().json() as { errorCode?: string; error?: string; remoteServerId?: string };
-    if (body.errorCode !== "worker_offline" || typeof body.remoteServerId !== "string") return null;
-    return new WorkerOfflineError(body.error || "The machine running this workspace is offline.", body.remoteServerId);
-  } catch {
-    return null;
-  }
-}
+// Lives in lib/api so the other workspace readers (Files) share it.
+export { WorkerOfflineError };
 
 // No response doesn't mean the server never got the POST, and a resend from the
 // composer is a new message (new key) — so don't promise it was lost or invite
@@ -680,7 +661,7 @@ async function getHistoryWindow(
   if (before !== undefined && before !== null) params.set("before", String(before));
   if (from !== undefined && from !== null) params.set("from", String(from));
   const response = await authFetch(`${getApiBase()}/api/agent-sessions/${sessionId}/history-window?${params}`, signal ? { signal } : undefined);
-  if (!response.ok) throw (await workerOfflineError(response)) ?? sessionLoadError(sessionId, response.status);
+  if (!response.ok) throw (await workerOfflineErrorFrom(response)) ?? sessionLoadError(sessionId, response.status);
   const data = await response.json() as Partial<SessionHistoryWindow> & {
     messages?: AgentMessage[];
     session?: AgentSession;
