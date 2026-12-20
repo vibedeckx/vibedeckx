@@ -167,7 +167,7 @@ export function ExecutorProposalCard({ sessionId, approvalId, proposal, resolved
               size="sm"
             >
               {pending === "approve" ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5 mr-1" />}
-              Create executor
+              Create
             </Button>
             <Button
               onClick={() => decide(false)}
@@ -177,7 +177,7 @@ export function ExecutorProposalCard({ sessionId, approvalId, proposal, resolved
               size="sm"
             >
               {pending === "deny" ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <XCircle className="h-3.5 w-3.5 mr-1" />}
-              Don&apos;t create
+              Cancel
             </Button>
           </div>
         )}

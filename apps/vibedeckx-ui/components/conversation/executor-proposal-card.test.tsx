@@ -58,7 +58,7 @@ describe("executor proposal card", () => {
     renderCard();
     type(container.querySelector("textarea")!, "uv run pytest -q");
     await click(container.querySelector('[role="checkbox"]')!);
-    await click(button(/Create executor/)!);
+    await click(button(/^Create$/)!);
     expect(chatToolApproval).toHaveBeenCalledWith("s1", "a1", true, {
       name: "Test", command: "uv run pytest -q", cwd: null, lifecycle: "service",
     });
@@ -66,20 +66,20 @@ describe("executor proposal card", () => {
 
   it("declines without sending fields", async () => {
     renderCard();
-    await click(button(/Don't create/)!);
+    await click(button(/^Cancel$/)!);
     expect(chatToolApproval).toHaveBeenCalledWith("s1", "a1", false, undefined);
   });
 
   it("cannot confirm an executor with no command", () => {
     renderCard();
     type(container.querySelector("textarea")!, "   ");
-    expect(button(/Create executor/)!.disabled).toBe(true);
+    expect(button(/^Create$/)!.disabled).toBe(true);
   });
 
   it("shows why the hub refused the confirmation", async () => {
     chatToolApproval.mockRejectedValueOnce(new Error("An executor needs a name."));
     renderCard();
-    await click(button(/Create executor/)!);
+    await click(button(/^Create$/)!);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("An executor needs a name.");
   });
 
