@@ -58,7 +58,7 @@ export function ToolApprovalCard({
       : "Send to the coding agent";
 
   const message = tool === "openTerminal"
-    ? `Main Chat wants to open a shell in this workspace on ${terminalMachine}, to run commands in it.`
+    ? `Commander wants to open a shell in this workspace on ${terminalMachine}, to run commands in it.`
     : extractMessage(input);
 
   const decide = async (approved: boolean) => {

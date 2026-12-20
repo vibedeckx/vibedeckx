@@ -72,7 +72,7 @@ export function AgentDefaultsSettingsSection() {
           settings.mode === "last" ? (
             <span>
               The agent of the session you last started or switched by hand — reviews,
-              loops and Main Chat don&apos;t count. Now:{" "}
+              loops and sessions Commander starts don&apos;t count. Now:{" "}
               <span className="text-foreground/70">{nameOf(resolveDefaultAgentType(settings))}</span>
             </span>
           ) : (

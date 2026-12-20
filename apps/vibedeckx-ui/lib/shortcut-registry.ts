@@ -35,7 +35,7 @@ export function shortcutGroups(isMac: boolean): ShortcutGroup[] {
         { hints: [metaShift(isMac, 'O')], description: 'New agent conversation' },
         {
           hints: [comboShortcutHint(isMac, MAIN_CHAT_SHORTCUT_CODE)],
-          description: 'Show / hide Main Chat',
+          description: 'Show / hide Commander',
         },
         {
           // Shares the tab shortcuts' modifier pair, not ⌘/Ctrl — see

@@ -340,7 +340,7 @@ export default function Home() {
   // Server snapshot (static export, no `navigator`) is false; re-read on the
   // client so hydration stays clean — same as the right panel's tooltips.
   const isMac = useSyncExternalStore(noopSubscribe, isMacPlatform, () => false);
-  const mainChatToggleLabel = `${mainChatCollapsed ? 'Show' : 'Hide'} Main Chat`;
+  const mainChatToggleLabel = `${mainChatCollapsed ? 'Show' : 'Hide'} Commander`;
 
   // Placeholder set (per-workspace "user hit New Conversation, no DB session
   // yet") layered on top of the SSE-backed activity map. Without this

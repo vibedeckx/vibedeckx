@@ -273,7 +273,7 @@ export function ExecutorForm({
               <div className="space-y-0.5">
                 <label className="text-sm font-medium">Long-running service</label>
                 <p className="text-xs text-muted-foreground">
-                  For dev servers and watchers: Main Chat treats it as done once it starts, instead of waiting for it to exit
+                  For dev servers and watchers: Commander treats it as done once it starts, instead of waiting for it to exit
                 </p>
               </div>
               <button

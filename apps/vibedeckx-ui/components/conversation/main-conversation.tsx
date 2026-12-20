@@ -30,6 +30,7 @@ import { useFocusRegion } from "@/components/locate/focus-region";
 import { CommandsMenu } from "@/components/commands/commands-menu";
 import { MessageSquare, Loader2, Square, Search, Radio, SquarePen, TriangleAlert, Hourglass, CircleSlash } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/ui/hint";
 import { api, ExecutorProcessRequestError, type ExecutorDelivery, type WorkflowRun } from "@/lib/api";
 import { useExecutorDeliveries } from "@/hooks/use-executor-deliveries";
 import { ExecutorDeliveryNotice } from "@/components/executor/executor-delivery-notice";
@@ -251,14 +252,16 @@ export const MainConversation = forwardRef<MainConversationHandle, MainConversat
           switch: no hover, no click. Its underline follows the focus region
           the same way the right panel's does. */}
       <div className="flex-shrink-0 flex items-center px-3 gap-4 border-b border-border">
-        <span
-          className={`flex items-center gap-0.5 py-2.5 text-xs font-medium border-b-2 text-foreground ${
-            focusRegion === "default" ? "border-primary" : "border-foreground/25"
-          }`}
-        >
-          <MessageSquare className="h-3.5 w-3.5" />
-          Main Chat
-        </span>
+        <Hint label="Give it a goal — it plans the work and dispatches agents to carry it out">
+          <span
+            className={`flex items-center gap-0.5 py-2.5 text-xs font-medium border-b-2 text-foreground ${
+              focusRegion === "default" ? "border-primary" : "border-foreground/25"
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            Commander
+          </span>
+        </Hint>
       </div>
 
       {/* Toolbar — matches the h-10 toolbar every right-panel tab carries */}

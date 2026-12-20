@@ -372,7 +372,7 @@ export function LandingPage({ onSignIn }: { onSignIn: () => void }) {
               <em>It runs the rest.</em>
             </h2>
             <p>
-              Main Chat isn&rsquo;t just another agent — it&rsquo;s the commander. Hand
+              Commander isn&rsquo;t just another agent — it directs the others. Hand
               it a goal and it breaks the work into a plan you approve, then dispatches
               and drives a fleet of agents to carry it out — looping you in only when a
               call is yours to make.
@@ -384,7 +384,7 @@ export function LandingPage({ onSignIn }: { onSignIn: () => void }) {
             <div className="cmd-deck-head">
               <Logo size={16} live={false} stripes="off" />
               <span>
-                main chat · <span className="star">commander</span>
+                workspace · <span className="star">commander</span>
               </span>
               <span className="right">
                 <span className="bdot green" /> plan approved · running
