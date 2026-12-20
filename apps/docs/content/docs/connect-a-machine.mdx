@@ -133,6 +133,8 @@ On Windows the worker's logs are in `%USERPROFILE%\.vibedeckx\logs`: `vibedeckx.
 
 A worker installed as a service (`connect install`) can upgrade itself when the Vibedeckx server rolls out a new version to it. It downloads and checks the new version in the background while it keeps working. It switches over only when the machine is idle: no agent is in the middle of a turn, no executor or terminal is running, and no agent install or sign-in is in progress. Then it restarts on the new version. Agents that were idle between turns pick up where they left off on your next message. During the few seconds of the restart, requests that would start work (a new message, session, executor or terminal) are refused with a "try again" error; viewing stays available until the worker goes down. A worker started by hand, or in Docker, never upgrades itself. To turn self-upgrades off on one machine, set `VIBEDECKX_NO_SELF_UPGRADE=1` in the worker's environment.
 
+**Settings → Remote Servers** shows each machine's version and update progress. A machine that can upgrade itself has an **Auto-update** switch, on by default. Turn it off for a machine that runs something you don't want restarted. Then it shows `v0.3.69 → v0.3.70` with an **Update** button, and upgrades only when you click it. If an update is ready but the machine stays busy, **Restart now** switches over right away; it stops any agent mid-turn and any executor or terminal running there. After a rollback, **Retry** tries the failed version again. Machines that can't upgrade themselves show the command to run instead.
+
 To upgrade by hand, for example when `vibedeckx connect status --check-update` reports an update, run:
 
 ```bash

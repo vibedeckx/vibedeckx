@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { toast } from "sonner";
 import { api, ExecutorProcessRequestError, getAuthToken, type Executor, type ExecutorType, type PromptProvider, type ExecutorProcess, type ExecutorLifecycle } from "@/lib/api";
 import { useGlobalEventStream } from "@/hooks/global-event-stream";
+import { openRemoteServerRow } from "@/lib/remote-server-focus";
 
 function getApiBase(): string {
   if (typeof window === "undefined") return "";
@@ -415,7 +416,14 @@ export function useExecutors(
         toast.info("Already settled", { description: error.message });
       } else if (error instanceof ExecutorProcessRequestError
         && (error.body.code === "starting" || error.body.code === "start_unknown" || error.body.code === "delivery_gave_up")) {
-        toast.error("Executor not started", { description: error.message });
+        // A worker too old to dedupe starts gets no retries: point at its update.
+        const updateServerId = error.body.workerUpdateServerId;
+        toast.error("Executor not started", {
+          description: error.message,
+          ...(updateServerId
+            ? { action: { label: "Update worker", onClick: () => openRemoteServerRow(updateServerId) } }
+            : {}),
+        });
       }
       return null;
     }

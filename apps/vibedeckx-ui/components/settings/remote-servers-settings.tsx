@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -27,7 +27,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { api, type RemoteServer, type CrossRemoteAccess } from '@/lib/api';
+import { api, type RemoteServer, type CrossRemoteAccess, type WorkerUpgradeAction } from '@/lib/api';
+import { onRemoteServerFocusRequest, takePendingRemoteServerFocus } from '@/lib/remote-server-focus';
+import { WorkerUpdateStatus, workerUpdateView } from './worker-update-status';
 import { useGlobalEventStream } from '@/hooks/global-event-stream';
 import { publishRemoteServerNames } from '@/hooks/use-remote-server-names';
 import {
@@ -77,6 +79,15 @@ export function RemoteServersSettings() {
   // Token dialog
   const [tokenDialogServer, setTokenDialogServer] = useState<RemoteServer | null>(null);
 
+  // Worker updates: the request in flight per machine, and Restart now's confirmation.
+  const [upgradeBusy, setUpgradeBusy] = useState<Record<string, boolean>>({});
+  const [upgradeErrors, setUpgradeErrors] = useState<Record<string, string>>({});
+  const [restartTarget, setRestartTarget] = useState<RemoteServer | null>(null);
+
+  // The row another screen sent the user to ("update this worker").
+  const [focusedServerId, setFocusedServerId] = useState<string | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
+
   const loadServers = useCallback(async () => {
     try {
       const data = await api.getRemoteServers();
@@ -114,6 +125,37 @@ export function RemoteServersSettings() {
       window.removeEventListener('focus', onFocus);
     };
   }, [loadServers]);
+
+  // An upgrade in progress changes state within seconds and its status frames
+  // raise no list event: follow it closely until it settles.
+  const upgradeInFlight = servers.some((server) => {
+    const kind = workerUpdateView(server).kind;
+    return kind === 'staging' || kind === 'ready' || kind === 'restarting' || kind === 'update-available';
+  });
+  useEffect(() => {
+    if (!upgradeInFlight) return;
+    const interval = setInterval(loadServers, 5000);
+    return () => clearInterval(interval);
+  }, [upgradeInFlight, loadServers]);
+
+  useEffect(() => {
+    const take = () => {
+      const id = takePendingRemoteServerFocus();
+      if (id) setFocusedServerId(id);
+    };
+    take();
+    return onRemoteServerFocusRequest(take);
+  }, []);
+
+  // Scroll once the row exists (the list may still be loading), then let the
+  // highlight fade.
+  const focusedRowReady = focusedServerId !== null && servers.some((server) => server.id === focusedServerId);
+  useEffect(() => {
+    if (!focusedServerId || !focusedRowReady) return;
+    rowRefs.current.get(focusedServerId)?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    const timer = setTimeout(() => setFocusedServerId(null), 4000);
+    return () => clearTimeout(timer);
+  }, [focusedServerId, focusedRowReady]);
 
   // --- Add / Edit ---
 
@@ -250,37 +292,46 @@ export function RemoteServersSettings() {
     }
   };
 
-  const upgradeHint =
-    'Update the vibedeckx package on the worker machine, then restart `vibedeckx connect`.';
+  // --- Worker updates ---
 
-  // Phase 3 upgrade nudge: advisory only, nothing is blocked. A server that
-  // has never connected has nothing to report yet — no chip, no badge.
-  const renderWorkerVersion = (server: RemoteServer) => {
-    if (!server.worker_version) {
-      if (!server.last_connected_at) return null;
-      return (
-        <div className="mt-0.5 text-[11px] text-muted-foreground" title={upgradeHint}>
-          version unknown · upgrade recommended
-        </div>
-      );
+  const withUpgradeBusy = async (server: RemoteServer, work: () => Promise<void>) => {
+    setUpgradeBusy((prev) => ({ ...prev, [server.id]: true }));
+    setUpgradeErrors((prev) => {
+      const next = { ...prev };
+      delete next[server.id];
+      return next;
+    });
+    try {
+      await work();
+    } catch (err) {
+      setUpgradeErrors((prev) => ({
+        ...prev,
+        [server.id]: err instanceof Error ? err.message : 'Failed to update the worker',
+      }));
+    } finally {
+      setUpgradeBusy((prev) => ({ ...prev, [server.id]: false }));
     }
-    const badge =
-      server.worker_update_status === 'behind-min' ? (
-        <span className="text-red-500" title={upgradeHint}>
-          upgrade required
-        </span>
-      ) : server.worker_update_status === 'behind-latest' ? (
-        <span className="text-amber-500" title={upgradeHint}>
-          update available → v{server.latest_worker_version}
-        </span>
-      ) : null;
-    return (
-      <div className="mt-0.5 text-[11px]">
-        <span className="text-muted-foreground">v{server.worker_version}</span>
-        {badge && <span className="ml-1.5">{badge}</span>}
-      </div>
-    );
   };
+
+  const runUpgradeAction = (server: RemoteServer, action: WorkerUpgradeAction) =>
+    withUpgradeBusy(server, async () => {
+      await api.upgradeRemoteServer(server.id, action);
+      await loadServers();
+    });
+
+  const handleUpgradeAction = (server: RemoteServer, action: WorkerUpgradeAction) => {
+    // Restarting interrupts work on that machine: ask first.
+    if (action === 'restart-now') setRestartTarget(server);
+    else void runUpgradeAction(server, action);
+  };
+
+  const handleAutoUpgradeChange = (server: RemoteServer, on: boolean) =>
+    withUpgradeBusy(server, async () => {
+      const updated = await api.updateRemoteServer(server.id, { autoUpgrade: on });
+      setServers((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
+      // The upgrade target and state are list-time fields.
+      await loadServers();
+    });
 
   const renderStatusDot = (server: RemoteServer) => {
     const isOnline = server.status === 'online';
@@ -364,7 +415,16 @@ export function RemoteServersSettings() {
           </TableHeader>
           <TableBody>
             {servers.map((server) => (
-              <TableRow key={server.id}>
+              <TableRow
+                key={server.id}
+                ref={(el) => {
+                  if (el) rowRefs.current.set(server.id, el);
+                  else rowRefs.current.delete(server.id);
+                }}
+                data-server-id={server.id}
+                data-focused={focusedServerId === server.id || undefined}
+                className={focusedServerId === server.id ? 'bg-primary/10 transition-colors duration-700' : 'transition-colors duration-700'}
+              >
                 <TableCell className="font-medium">
                   <div className="flex items-center">
                     {renderStatusDot(server)}
@@ -374,9 +434,17 @@ export function RemoteServersSettings() {
                     )}
                   </div>
                 </TableCell>
-                <TableCell className="font-mono text-xs text-muted-foreground">
+                <TableCell className="min-w-[190px] whitespace-normal font-mono text-xs text-muted-foreground">
                   <div>{server.status === 'online' ? 'Connected' : 'Waiting for connection...'}</div>
-                  {renderWorkerVersion(server)}
+                  <WorkerUpdateStatus
+                    server={server}
+                    busy={upgradeBusy[server.id]}
+                    onAction={(action) => handleUpgradeAction(server, action)}
+                    onAutoUpgradeChange={(on) => void handleAutoUpgradeChange(server, on)}
+                  />
+                  {upgradeErrors[server.id] && (
+                    <p className="mt-1 font-sans text-[11px] text-red-500">{upgradeErrors[server.id]}</p>
+                  )}
                 </TableCell>
                 <TableCell>
                   <Select
@@ -492,6 +560,41 @@ export function RemoteServersSettings() {
             <Button onClick={handleFormSubmit} disabled={saving}>
               {saving && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
               {editingServer ? 'Save Changes' : 'Add Server'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Restart now confirmation */}
+      <Dialog
+        open={restartTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRestartTarget(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Restart {restartTarget?.name} now?</DialogTitle>
+            <DialogDescription>
+              The update is ready, but the machine is busy. Restarting now stops
+              any agent in the middle of a turn and any executor or terminal
+              running there. Idle agents pick up where they left off on your
+              next message.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRestartTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const server = restartTarget;
+                setRestartTarget(null);
+                if (server) void runUpgradeAction(server, 'restart-now');
+              }}
+            >
+              Restart now
             </Button>
           </DialogFooter>
         </DialogContent>

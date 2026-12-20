@@ -485,7 +485,29 @@ export interface RemoteServer {
   builtin?: boolean;
   /** Hub's hostname, present only on the built-in worker (which runs on the hub). */
   hostname?: string;
+  /** How the worker says it was installed; absent = a worker that predates the report. */
+  worker_install_mode?: WorkerInstallMode;
+  /** The worker's last upgrade report; absent = never reported. */
+  worker_upgrade_state?: WorkerUpgradeReport;
+  /** Per-machine auto-update switch (default on); acted on only when `self_upgrade_supported`. */
+  auto_upgrade?: boolean;
+  /** A native-service worker that can update itself (`self-upgrade:v1`). List-time only. */
+  self_upgrade_supported?: boolean;
+  /** The version this machine's rollout would take it to now; absent = nothing to install. List-time only. */
+  upgrade_target_version?: string;
 }
+
+export type WorkerInstallMode = "native-service" | "docker" | "manual";
+
+export interface WorkerUpgradeReport {
+  state: "idle" | "staging" | "staged" | "waiting-idle" | "activating" | "failed" | "rolled-back";
+  /** The version being prepared, waited on, or that failed / was rolled back from. */
+  targetVersion?: string;
+  error?: string;
+  badVersions?: string[];
+}
+
+export type WorkerUpgradeAction = "update" | "retry" | "restart-now";
 
 export interface ProjectRemote {
   id: string;
@@ -538,6 +560,8 @@ export interface ExecutorProcessErrorBody {
   processId?: string;
   /** `start_unknown`: the hub keeps re-delivering the start on its own. */
   retrying?: boolean;
+  /** `start_unknown` without retries: the machine whose worker is too old to retry safely. */
+  workerUpdateServerId?: string;
 }
 
 /**
@@ -4135,7 +4159,10 @@ export const api = {
     return (await res.json()) as RemoteServer;
   },
 
-  async updateRemoteServer(id: string, opts: { name?: string; crossRemoteAccess?: CrossRemoteAccess }): Promise<RemoteServer> {
+  async updateRemoteServer(
+    id: string,
+    opts: { name?: string; crossRemoteAccess?: CrossRemoteAccess; autoUpgrade?: boolean },
+  ): Promise<RemoteServer> {
     const res = await authFetch(`${getApiBase()}/api/remote-servers/${id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -4155,6 +4182,19 @@ export const api = {
     if (!res.ok) {
       throw new Error(await responseErrorMessage(res, "Failed to delete remote server"));
     }
+  },
+
+  /** Update / Retry / Restart now (.dev/worker-auto-upgrade-design.md §7). The target is the hub's, never the caller's. */
+  async upgradeRemoteServer(id: string, action: WorkerUpgradeAction): Promise<{ targetVersion: string; delivered: boolean }> {
+    const res = await authFetch(`${getApiBase()}/api/remote-servers/${id}/upgrade`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    if (!res.ok) {
+      throw new Error(await responseErrorMessage(res, "Failed to update the worker"));
+    }
+    return res.json();
   },
 
   async testRemoteServer(id: string): Promise<{ success: boolean; status?: string }> {

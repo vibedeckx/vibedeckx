@@ -328,6 +328,20 @@ export interface SettingsWorkerIssue {
   id: string;
   name: string;
   message: string;
+  /** A way to fix it elsewhere (e.g. the machine's Remote Servers row). */
+  link?: { label: string; onClick: () => void };
+}
+
+function WorkerIssueLink({ link }: { link: NonNullable<SettingsWorkerIssue["link"]> }) {
+  return (
+    <button
+      type="button"
+      onClick={link.onClick}
+      className="rounded-sm font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+    >
+      {link.label}
+    </button>
+  );
 }
 
 export function SettingsWorkerIssues({
@@ -342,7 +356,7 @@ export function SettingsWorkerIssues({
   if (issues.length === 1) {
     const [issue] = issues;
     return (
-      <SettingsStatus icon={icon}>
+      <SettingsStatus icon={icon} trailing={issue.link && <WorkerIssueLink link={issue.link} />}>
         {issue.name}: {issue.message}
       </SettingsStatus>
     );
@@ -367,6 +381,7 @@ export function SettingsWorkerIssues({
                 {issues.map((issue) => (
                   <li key={issue.id}>
                     <span className="font-medium">{issue.name}</span>: {issue.message}
+                    {issue.link && <> · <WorkerIssueLink link={issue.link} /></>}
                   </li>
                 ))}
               </ul>

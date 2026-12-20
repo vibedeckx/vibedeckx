@@ -1532,7 +1532,7 @@ export default function Home() {
               <div className="h-full flex flex-col overflow-auto">
                 <PageHeader title="Remote Servers" />
                 <div className="flex-1 px-6 py-5 flex justify-center">
-                  <div className="w-full max-w-2xl">
+                  <div className="w-full max-w-4xl">
                     <RemoteServersSettings />
                   </div>
                 </div>

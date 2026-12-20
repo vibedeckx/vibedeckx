@@ -19,6 +19,7 @@ import {
   SettingsToggle,
   SettingsWorkerIssues,
 } from "./settings-shell";
+import { openRemoteServerRow } from "@/lib/remote-server-focus";
 
 const TOAST_ID = "settings-retention";
 
@@ -186,6 +187,9 @@ export function SessionRetentionSettingsSection() {
                     : worker.status === "unreachable"
                       ? "offline — it will pick this up when it reconnects"
                       : worker.detail ?? "could not apply the retention window",
+                ...(worker.status === "needs_upgrade"
+                  ? { link: { label: "Update worker", onClick: () => openRemoteServerRow(worker.remoteServerId) } }
+                  : {}),
               }))}
               summary={summarizeProblemWorkers(problemWorkers)}
             />

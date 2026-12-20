@@ -179,9 +179,12 @@ const routes: FastifyPluginAsync = async (fastify) => {
         return reply.code(503).send({
           error: outcome.retrying
             ? `Could not reach the remote (${outcome.error}). Retrying automatically; it will not run twice.`
-            : `Start result unknown (${outcome.error}). Starting again once the remote is back is safe.`,
+            : `Start result unknown (${outcome.error}). Starting again once the remote is back is safe; updating this machine's worker lets such starts retry on their own.`,
           code: "start_unknown",
           retrying: outcome.retrying,
+          // No retries only because the worker predates deduped starts: the
+          // UI links to that machine's row on the Remote Servers page.
+          ...(outcome.retrying ? {} : { workerUpdateServerId: executorMode }),
         });
       case "retry_ended":
         return reply.code(409).send({
