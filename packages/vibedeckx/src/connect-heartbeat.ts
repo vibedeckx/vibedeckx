@@ -32,6 +32,11 @@ export interface WorkerStatus {
   fix?: string;
   supervisor?: string;
   installMode: string;
+  /**
+   * The runtime build dir this worker runs from (its VIBEDECKX_RUNTIME_DIR),
+   * absent when not started through the launcher. Runtime pruning keeps it.
+   */
+  runtimeDir?: string;
 }
 
 export const HEARTBEAT_INTERVAL_MS = 5_000;
@@ -81,6 +86,8 @@ export interface HeartbeatInit {
   connectTo: string;
   supervisor?: string;
   installMode: string;
+  /** Defaults to process.env.VIBEDECKX_RUNTIME_DIR. */
+  runtimeDir?: string;
   intervalMs?: number;
   now?: () => Date;
 }
@@ -105,6 +112,7 @@ export class HeartbeatWriter {
       state: "starting",
       supervisor: init.supervisor,
       installMode: init.installMode,
+      runtimeDir: init.runtimeDir ?? (process.env.VIBEDECKX_RUNTIME_DIR || undefined),
     };
   }
 

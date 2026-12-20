@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readWorkerStatus } from "./connect-heartbeat.js";
 import { fsyncDirectory, writeFileAtomic } from "./utils/atomic-file.js";
 
 /**
@@ -458,15 +459,58 @@ function stageRuntime(
   fsyncTree(staging);
 }
 
-/** Remove version dirs other than `keep` (current + rollback fallback). */
+/**
+ * Build dirs under runtime/ that a live process may still execute from. The
+ * launcher resolves `current` only at start, so a worker that has not
+ * restarted since an install keeps running an older build — and node-pty
+ * execs its spawn-helper from that build's directory for every terminal.
+ *
+ * Two sources: this process's own VIBEDECKX_RUNTIME_DIR (set when it was
+ * started through the launcher, e.g. `connect install` run via the shim), and
+ * the worker service's, which it records in run/status.json. The status file
+ * is not pid-checked: a crashed worker's leftover only keeps one extra build
+ * until the next install, while a wrong deletion breaks a running worker.
+ */
+export function runtimeBuildsInUse(
+  dataDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const root = realpathOrSelf(runtimeRoot(dataDir));
+  const builds = new Set<string>();
+  for (const runtimeDir of [env.VIBEDECKX_RUNTIME_DIR, readWorkerStatus(dataDir)?.runtimeDir]) {
+    if (!runtimeDir) continue;
+    const resolved = realpathOrSelf(path.resolve(runtimeDir));
+    // Another data dir's build of the same name is not ours to protect.
+    if (realpathOrSelf(path.dirname(resolved)) !== root) continue;
+    const name = path.basename(resolved);
+    if (VERSION_PATTERN.test(name)) builds.add(name);
+  }
+  return [...builds];
+}
+
+function realpathOrSelf(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return target;
+  }
+}
+
+/**
+ * Remove version dirs not in the keep set: `keep` (the caller's, e.g. the
+ * new build + rollback fallback), `current`, and every build a live process
+ * still runs from (runtimeBuildsInUse).
+ */
 export function pruneRuntimeVersions(
   dataDir: string,
   keep: Array<string | undefined>,
+  env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const root = runtimeRoot(dataDir);
   const keepSet = new Set(keep.filter((value): value is string => Boolean(value)));
   const current = readCurrentVersion(dataDir);
   if (current) keepSet.add(current);
+  for (const build of runtimeBuildsInUse(dataDir, env)) keepSet.add(build);
   const removed: string[] = [];
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;

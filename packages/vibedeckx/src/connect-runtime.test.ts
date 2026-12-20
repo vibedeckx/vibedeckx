@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { HeartbeatWriter } from "./connect-heartbeat.js";
 import {
   installRuntime,
   launcherPath,
@@ -25,6 +26,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   fs.rmSync(workDir, { recursive: true, force: true });
 });
 
@@ -179,6 +181,7 @@ describe("installRuntime", () => {
   });
 
   it("keeps the previous build for rollback and prunes older ones", () => {
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", "");
     const a = installRuntime(dataDir, fakeRelease("1.0.0"));
     const b = installRuntime(dataDir, fakeRelease("1.1.0"));
     const c = installRuntime(dataDir, fakeRelease("1.2.0"));
@@ -188,6 +191,60 @@ describe("installRuntime", () => {
     expect(c.pruned).toEqual([a.buildId]);
     expect(fs.readFileSync(path.join(runtimeRoot(dataDir), "previous"), "utf8").trim()).toBe(b.buildId);
     expect(versionDirs()).toEqual([b.buildId, c.buildId].sort());
+  });
+
+  it("keeps the build the worker service runs from across installs without a restart", () => {
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", "");
+    try {
+      const a = installRuntime(dataDir, fakeRelease("1.0.0"));
+      // The worker started from A and records it in run/status.json.
+      const heartbeat = new HeartbeatWriter({
+        dataDir,
+        version: "1.0.0",
+        connectTo: "https://hub.example",
+        installMode: "native-service",
+        runtimeDir: a.versionDir,
+        intervalMs: 60_000,
+      });
+      heartbeat.start();
+      onTestFinished(() => heartbeat.stop());
+
+      const b = installRuntime(dataDir, fakeRelease("1.1.0")); // restart failed: still on A
+      const c = installRuntime(dataDir, fakeRelease("1.2.0"));
+
+      expect(readCurrentVersion(dataDir)).toBe(c.buildId);
+      expect(c.previous).toBe(b.buildId);
+      expect(c.pruned).toEqual([]);
+      expect(versionDirs()).toEqual([a.buildId, b.buildId, c.buildId].sort());
+      expect(verifyRuntimeVersion(a.versionDir)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps the build the installing process itself runs from", () => {
+    const a = installRuntime(dataDir, fakeRelease("1.0.0"));
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", a.versionDir);
+    try {
+      installRuntime(dataDir, fakeRelease("1.1.0"));
+      const c = installRuntime(dataDir, fakeRelease("1.2.0"));
+      expect(c.pruned).toEqual([]);
+      expect(versionDirs()).toContain(a.buildId);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("ignores a runtime dir that belongs to another data dir", () => {
+    const a = installRuntime(dataDir, fakeRelease("1.0.0"));
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", path.join(workDir, "elsewhere", "runtime", a.buildId));
+    try {
+      installRuntime(dataDir, fakeRelease("1.1.0"));
+      const c = installRuntime(dataDir, fakeRelease("1.2.0"));
+      expect(c.pruned).toEqual([a.buildId]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("leaves current on the old build when installing the new one fails", () => {
