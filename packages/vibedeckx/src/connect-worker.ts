@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createSqliteStorage } from "./storage/sqlite.js";
+import { createSqliteStorage, DatabaseTooNewError } from "./storage/sqlite.js";
+import { markRuntimeVerified, takePreUpgradeBackup } from "./connect-rollback.js";
 import { createServer } from "./server.js";
 import { ReverseConnectClient } from "./reverse-connect-client.js";
 import { setupLogging, shutdownLogging } from "./logger.js";
@@ -194,6 +195,13 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
       );
     }
 
+    // An unverified build (the first start after an upgrade) snapshots the
+    // database before its migrations run, so a rollback can put it back
+    // (worker-auto-upgrade-design §6.4). When a backup is needed and fails,
+    // do not migrate: this start fails, the launcher counts it, and after
+    // enough of them rolls back to the old build with the database untouched.
+    const backup = takePreUpgradeBackup(dataDir, env);
+    if (backup.kind === "created") console.log(`Backed up the database before first start of ${backup.build} to ${backup.dir}`);
     storage = await createSqliteStorage(path.join(dataDir, "data.sqlite"));
     // Reverse-connect mode is inherently a remote-provider role: the inbound
     // server proxies requests through the tunnel into this instance, so the
@@ -204,6 +212,14 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
     // Localhost only; port 0 lets the OS pick.
     const { instance, port: localPort } = await server.startLocal(options.port ?? 0);
     console.log(`Local server running on 127.0.0.1:${localPort}`);
+    // Storage open, migrations done, HTTP listening: this build works (§6.1).
+    // Reaching the hub is not part of it — an outage must not roll back. The
+    // marker must be on disk before the tunnel opens: a build that serves
+    // users without it would later be "rolled back" over their new data.
+    const verified = markRuntimeVerified(dataDir, env);
+    if (verified?.cleanupError) {
+      console.warn(`Could not remove the pre-upgrade backup: ${verified.cleanupError}`);
+    }
     // The upstream server generates session titles and PATCHes them back;
     // generating here too would waste tokens and duplicate traces.
     instance.agentSessionManager.suppressTitleGeneration = true;
@@ -234,7 +250,11 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
     const cleanupMessages = cleanupErrors.map(
       (cleanupError) => `cleanup failed: ${redactErrorSecret(cleanupError, secret())}`,
     );
-    throw new Error([safeMessage, ...cleanupMessages].join("; "));
+    const failure = new Error([safeMessage, ...cleanupMessages].join("; "));
+    // The caller exits with it, so a service manager's log tells a database
+    // from a newer build apart from a crash.
+    if (error instanceof DatabaseTooNewError) Object.assign(failure, { exitCode: error.exitCode });
+    throw failure;
   }
 
 }

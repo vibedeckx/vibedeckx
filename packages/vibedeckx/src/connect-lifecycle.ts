@@ -1,3 +1,11 @@
+import {
+  adoptVerifiedStart,
+  buildVersion,
+  clearBadVersion,
+  isRuntimeVerified,
+  readBadVersions,
+  readRollbackRecord,
+} from "./connect-rollback.js";
 import fs from "node:fs";
 import { AGENT_TYPES } from "./agent-types.js";
 import { getInstallSpec } from "./protocol/install-specs.js";
@@ -46,6 +54,7 @@ import {
 } from "./connect-service.js";
 import {
   activateRuntime,
+  MAX_UNVERIFIED_STARTS,
   detectRuntimeSource,
   installRuntime,
   launcherPath,
@@ -300,6 +309,8 @@ export async function describeWorker(
       if (service) lines.push(service);
       else lines.push(`Supervisor: ${supervisor ?? "none (manual)"}`);
       lines.push(`Logs: ${path.join(dataDir, "logs", "vibedeckx.log")}`);
+      const rollback = describeRollback(dataDir);
+      if (rollback) lines.push(rollback);
 
       let exitCode = liveness && !liveness.live ? 1 : 0;
       if (options.requireConnected) {
@@ -311,18 +322,35 @@ export async function describeWorker(
     case "missing": {
       const lines = ["Vibedeckx connect is not running"];
       if (service) lines.push(service);
+      const rollback = describeRollback(dataDir);
+      if (rollback) lines.push(rollback);
       return failed(lines.join("\n"));
     }
-    case "stale":
+    case "stale": {
+      const rollback = describeRollback(dataDir);
       return failed(
         [
           `Vibedeckx connect has stale daemon state for PID ${inspection.state.pid}`,
           ...(service ? [service] : []),
+          ...(rollback ? [rollback] : []),
         ].join("\n"),
       );
+    }
     case "invalid":
       return failed(`Invalid daemon state at ${inspection.path}: ${inspection.reason}`);
   }
+}
+
+/** The last automatic rollback, while that version is still marked bad. */
+function describeRollback(dataDir: string): string | undefined {
+  const record = readRollbackRecord(dataDir);
+  if (!record || !readBadVersions(dataDir).includes(buildVersion(record.from))) return undefined;
+  return (
+    `Last upgrade: ${buildVersion(record.from)} failed to start; rolled back to ${buildVersion(record.to)} ` +
+    `at ${record.at.toISOString()}` +
+    (record.restoredDatabase ? " and restored the pre-upgrade database" : " (no database backup was restored)") +
+    `. Retry with \`vibedeckx connect upgrade --version ${buildVersion(record.from)}\`.`
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -528,6 +556,14 @@ function findOnPath(command: string, pathEnv: string, env: NodeJS.ProcessEnv): s
   return undefined;
 }
 
+/** The status of the service process started at or after notBeforeMs, if it is alive. */
+function liveServiceStatus(dataDir: string, notBeforeMs: number): WorkerStatus | undefined {
+  const inspection = inspectDaemonState(dataDir);
+  const status = readWorkerStatus(dataDir);
+  if (inspection.kind !== "running" || !status || status.pid !== inspection.state.pid) return undefined;
+  return Date.parse(status.startedAt) >= notBeforeMs - 1000 ? status : undefined;
+}
+
 async function waitForServiceHeartbeat(
   dataDir: string,
   notBeforeMs: number,
@@ -616,6 +652,8 @@ export async function installService(options: InstallServiceOptions): Promise<Da
   try {
     const source = options.runtimeSource ?? detectRuntimeSource();
     const runtime = installRuntime(dataDir, source);
+    // Installing a version that was rolled back is a deliberate retry (§6.5).
+    clearBadVersion(dataDir, runtime.version);
     launcher = runtime.launcher;
     runtimeVersion = runtime.version;
     runtimeChanged = runtime.buildId !== runtimeBefore || readIfExists(launcher) !== launcherBefore;
@@ -939,6 +977,12 @@ export async function upgradeService(options: UpgradeServiceOptions): Promise<Da
     return failed(`Upgrade failed; ${currentVersion} keeps running: ${errorMessage(error)}`);
   }
   log(`Runtime ${staged.version} ${staged.copied ? "staged" : "already staged"} at ${staged.versionDir}`);
+  // A manual upgrade to a version that was rolled back is a deliberate retry
+  // (worker-auto-upgrade-design §6.5). Only now: a failed download keeps the
+  // record of the earlier rollback.
+  if (clearBadVersion(dataDir, release.version)) {
+    log(`${release.version} was rolled back on this machine before; trying it again.`);
+  }
 
   const wasActive = await (async () => {
     try {
@@ -967,10 +1011,28 @@ export async function upgradeService(options: UpgradeServiceOptions): Promise<Da
   } catch (error) {
     return failed(`Switched to ${staged.version}, but starting ${adapter.name} failed: ${errorMessage(error)}.${rollbackHint}`);
   }
-  const status = await waitForServiceHeartbeat(dataDir, startedAt, options.verifyTimeoutMs ?? 30_000, sleep);
+  const verifyTimeoutMs = options.verifyTimeoutMs ?? 30_000;
+  // One budget for the heartbeat and the verified start together.
+  const deadline = Date.now() + verifyTimeoutMs;
+  let status = await waitForServiceHeartbeat(dataDir, startedAt, verifyTimeoutMs, sleep);
+  const rolledBackMessage = (): string | undefined => {
+    const record = readRollbackRecord(dataDir);
+    if (record?.from !== staged.buildId) return undefined;
+    return (
+      `${staged.version} failed to start, so the worker rolled back to ${record.to}` +
+      (record.restoredDatabase
+        ? " and restored the database it had before the upgrade"
+        : `; no pre-upgrade database backup was restored, so the database may hold changes made by ${staged.version}`) +
+      ` (${logHint(adapter)}).`
+    );
+  };
+  const notYetConfirmed =
+    `If it keeps failing to start, it rolls back to ${previous ?? "the previous build"} on its own after ${MAX_UNVERIFIED_STARTS} attempts.${rollbackHint}`;
+  const early = rolledBackMessage();
+  if (early) return failed(early);
   if (!status) {
     return failed(
-      `Switched to ${staged.version}, but the service did not report a heartbeat in time (${logHint(adapter)}).${rollbackHint}`,
+      `Switched to ${staged.version}, but the service did not report a heartbeat in time (${logHint(adapter)}). ${notYetConfirmed}`,
     );
   }
   if (status.version !== staged.version) {
@@ -978,6 +1040,31 @@ export async function upgradeService(options: UpgradeServiceOptions): Promise<Da
       `${adapter.name} restarted but reports version ${status.version}, not ${staged.version} (${logHint(adapter)}).${rollbackHint}`,
     );
   }
+  // A heartbeat comes before the database is backed up and migrated; the
+  // upgrade has worked only once the build marked itself verified (§6.1).
+  while (!isRuntimeVerified(dataDir, staged.buildId)) {
+    const rolledBack = rolledBackMessage();
+    if (rolledBack) return failed(rolledBack);
+    // A release from before the rollback guard (`--version` to an older one)
+    // never writes .verified. Its heartbeat leaves "starting" only once
+    // storage is open and the local server listens — the same point — so
+    // vouch for it here; otherwise the guard would roll it back after a few
+    // ordinary restarts.
+    const live = liveServiceStatus(dataDir, startedAt);
+    if (live && live.version === staged.version && live.state !== "starting") {
+      adoptVerifiedStart(dataDir, staged.buildId);
+      break;
+    }
+    if (Date.now() >= deadline) {
+      return failed(
+        `${adapter.name} restarted on ${staged.version}, but it has not confirmed a complete start yet ` +
+          `(database open, local server up; ${logHint(adapter)}). ${notYetConfirmed}`,
+      );
+    }
+    await sleep(250);
+  }
+  // The heartbeat read before the wait may be stale by now.
+  status = liveServiceStatus(dataDir, startedAt) ?? status;
   const unhealthy = connectionFailure(status);
   if (unhealthy) return unhealthy;
   return ok(

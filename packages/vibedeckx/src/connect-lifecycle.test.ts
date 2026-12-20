@@ -31,6 +31,7 @@ import {
 } from "./connect-config.js";
 import { workerStatusPath, type WorkerStatus } from "./connect-heartbeat.js";
 import { readServiceRecord, serviceRecordPath, type Exec, type ExecResult } from "./connect-service.js";
+import { guardRuntimeStart } from "./connect-rollback.js";
 import { readCurrentVersion, readStagedVersion, runtimeRoot, serviceEnvPath, validateRuntimeSource } from "./connect-runtime.js";
 
 let workDir: string;
@@ -300,6 +301,10 @@ function fakeSystemd(
     /** The service is already running. */
     active?: boolean;
     status?: Partial<WorkerStatus>;
+    /** The started build never marks itself verified (default: it does). */
+    unverified?: boolean;
+    /** Runs after a start, e.g. to play the launcher rolling back. */
+    afterStart?: () => void;
   } = {},
 ): {
   exec: Exec;
@@ -322,7 +327,12 @@ function fakeSystemd(
           startedAt: new Date(Date.now() + 5).toISOString(),
           ...options.status,
         });
+        const current = readCurrentVersion(dataDir);
+        if (!options.unverified && current && fs.existsSync(path.join(runtimeRoot(dataDir), current))) {
+          fs.writeFileSync(path.join(runtimeRoot(dataDir), current, ".verified"), "x\n");
+        }
       }
+      options.afterStart?.();
     }
     return ok;
   };
@@ -735,6 +745,66 @@ describe.runIf(process.platform === "linux")("upgradeService", () => {
     const result = await upgrade(exec, { "3.1.0": buildTgz(platformPackageEntries("3.1.0")) });
     expect(result.exitCode).toBe(1);
     expect(result.message).toMatch(/reports version 3\.0\.0, not 3\.1\.0/);
+  });
+
+  it("does not report success while the new build has not verified its start", async () => {
+    const { exec } = fakeSystemd({ active: true, status: { version: "3.1.0", state: "starting" }, unverified: true });
+    const result = await upgrade(exec, { "3.1.0": buildTgz(platformPackageEntries("3.1.0")) }, { verifyTimeoutMs: 50 });
+    expect(result.exitCode).toBe(1);
+    expect(result.message).toMatch(/has not confirmed a complete start yet/);
+    expect(result.message).toMatch(/rolls back to .* on its own after 3 attempts/);
+  });
+
+  it("vouches for a release that predates .verified once it gets past starting", async () => {
+    const { exec } = fakeSystemd({ active: true, status: { version: "3.1.0", state: "connecting" }, unverified: true });
+    const result = await upgrade(exec, { "3.1.0": buildTgz(platformPackageEntries("3.1.0")) });
+    expect(result.exitCode).toBe(0);
+    expect(result.message).toMatch(/Upgraded .* to 3\.1\.0/);
+    const build = readCurrentVersion(dataDir)!;
+    expect(fs.existsSync(path.join(runtimeRoot(dataDir), build, ".verified"))).toBe(true);
+    // Ordinary restarts later never count towards a rollback.
+    for (let i = 0; i < 5; i += 1) expect(guardRuntimeStart(dataDir)).toEqual({ action: "verified", build });
+  });
+
+  const playRollback = (restored: boolean) => () => {
+    const bad = readCurrentVersion(dataDir)!;
+    const previous = fs.readFileSync(path.join(runtimeRoot(dataDir), "previous"), "utf8").trim();
+    fs.writeFileSync(path.join(runtimeRoot(dataDir), "bad-versions"), `${bad}\n`);
+    fs.writeFileSync(path.join(runtimeRoot(dataDir), "rollback"), `${bad} ${previous} 1700000000 ${restored ? 1 : 0}\n`);
+    fs.writeFileSync(path.join(runtimeRoot(dataDir), "current"), `${previous}\n`);
+    fs.rmSync(path.join(runtimeRoot(dataDir), "previous"));
+    writeStatus({ version: "3.0.0" });
+  };
+
+  it("reports a rollback that happens while it waits, and whether the database came back", async () => {
+    const tgz = buildTgz(platformPackageEntries("3.1.0"));
+    const restored = await upgrade(
+      fakeSystemd({ active: true, status: { version: "3.1.0" }, unverified: true, afterStart: playRollback(true) }).exec,
+      { "3.1.0": tgz },
+    );
+    expect(restored.exitCode).toBe(1);
+    expect(restored.message).toMatch(/3\.1\.0 failed to start, so the worker rolled back to 3\.0\.0\+\S+ and restored the database/);
+
+    const notRestored = await upgrade(
+      fakeSystemd({ active: true, status: { version: "3.1.0" }, unverified: true, afterStart: playRollback(false) }).exec,
+      { "3.1.0": tgz },
+    );
+    expect(notRestored.exitCode).toBe(1);
+    expect(notRestored.message).toMatch(/no pre-upgrade database backup was restored/);
+    expect(notRestored.message).not.toMatch(/restored the database/);
+  });
+
+  it("keeps the record of a rollback when the retry's download fails", async () => {
+    fs.writeFileSync(path.join(runtimeRoot(dataDir), "bad-versions"), "3.1.0+aaa\n");
+    const { exec } = fakeSystemd({ active: true, status: { version: "3.1.0" } });
+    const result = await upgrade(
+      exec,
+      { "3.1.0": buildTgz(platformPackageEntries("3.1.0")) },
+      {},
+      { integrity: () => sriSha512(Buffer.from("other")) },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(fs.readFileSync(path.join(runtimeRoot(dataDir), "bad-versions"), "utf8")).toBe("3.1.0+aaa\n");
   });
 
   it("refuses in Docker and points at docker pull", async () => {

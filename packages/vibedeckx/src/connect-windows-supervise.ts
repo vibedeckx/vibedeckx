@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { connectConfigDir, INSTALL_MODE_ENV, SUPERVISOR_ENV } from "./connect-config.js";
 import { readCurrentVersion, runtimeNodePath, runtimeRoot } from "./connect-runtime.js";
+import { guardRuntimeStart } from "./connect-rollback.js";
+import { EXIT_DATABASE_TOO_NEW } from "./storage/schema-generation.js";
 import { writeFileAtomic } from "./utils/atomic-file.js";
 import { killProcessTree, treeSpawnOptions } from "./utils/process-tree.js";
 
@@ -244,6 +246,30 @@ export async function runSupervise(options: SuperviseOptions): Promise<number> {
   const startWorker = (): void => {
     restartTimer = null;
     if (stopping) return;
+    // What the POSIX launcher does in sh (worker-auto-upgrade-design §6.2):
+    // count starts of an unverified build, roll back after too many.
+    try {
+      const guard = guardRuntimeStart(dataDir);
+      if (guard.action === "counted") log(`runtime ${guard.build} not verified yet; start ${guard.attempt}`);
+      if (guard.action === "rolled-back") {
+        log(
+          `runtime ${guard.from} failed to start repeatedly; rolled back to ${guard.to}` +
+            (guard.restoredDatabase ? " and restored the database backed up before the upgrade" : ""),
+        );
+      }
+    } catch (error) {
+      // Never start the worker past a half-done rollback: `current` may still
+      // name the bad build, or the database may be partly restored. Every
+      // guard step is idempotent, so the next attempt finishes the job.
+      const delay = (options.backoff ?? nextBackoffMs)(failures);
+      failures += 1;
+      log(
+        `rollback guard failed: ${error instanceof Error ? error.message : String(error)}; ` +
+          `not starting the worker, retrying in ${delay / 1000}s`,
+      );
+      restartTimer = setTimeout(startWorker, delay);
+      return;
+    }
     const target = options.resolveWorker?.() ?? resolveWorkerCommand(dataDir);
     const consoleFd = openLog(path.join(logsDir, "worker-console.log"));
     const startedAt = Date.now();
@@ -271,7 +297,10 @@ export async function runSupervise(options: SuperviseOptions): Promise<number> {
       if (worker === child) worker = null;
       if (stopping) return;
       if (Date.now() - startedAt >= STABLE_AFTER_MS) failures = 0;
-      const delay = (options.backoff ?? nextBackoffMs)(failures);
+      // A database from a newer build stays that way until someone upgrades
+      // (which restarts us): retry at the slowest pace.
+      const tooNew = child.exitCode === EXIT_DATABASE_TOO_NEW;
+      const delay = tooNew ? BACKOFF_MAX_MS : (options.backoff ?? nextBackoffMs)(failures);
       failures += 1;
       log(`worker ${how}; restarting in ${delay / 1000}s`);
       restartTimer = setTimeout(startWorker, delay);

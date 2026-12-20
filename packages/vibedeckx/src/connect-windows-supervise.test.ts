@@ -147,6 +147,37 @@ describe("runSupervise", () => {
     expect(await sendSuperviseCommand(dataDir, "ping")).toBeUndefined();
   });
 
+  it("does not start the worker while the rollback guard fails, and starts it once the guard succeeds", async () => {
+    // An unverified current build whose counter cannot be written: the guard throws.
+    const build = "1.1.0+bbbb";
+    const buildDir = path.join(dataDir, "runtime", build);
+    fs.mkdirSync(path.join(buildDir, "package", "dist"), { recursive: true });
+    fs.writeFileSync(path.join(buildDir, process.platform === "win32" ? "node.exe" : "node"), "");
+    fs.writeFileSync(path.join(buildDir, "package", "dist", "bin.js"), "");
+    fs.writeFileSync(path.join(dataDir, "runtime", "current"), `${build}\n`);
+    const blocker = path.join(dataDir, "runtime", "attempts");
+    fs.mkdirSync(path.join(blocker, "not-empty"), { recursive: true });
+
+    const supervised = runSupervise({ dataDir, resolveWorker: fakeWorker, backoff: () => 50 });
+    const log = (): string => {
+      try {
+        return fs.readFileSync(path.join(dataDir, "logs", "supervise.log"), "utf8");
+      } catch {
+        return "";
+      }
+    };
+    await waitFor(() => (log().match(/rollback guard failed/g) ?? []).length >= 2);
+    expect(log()).toMatch(/not starting the worker/);
+    expect(events()).toEqual([]);
+
+    fs.rmSync(blocker, { recursive: true });
+    await waitFor(() => events().some((line) => line.startsWith("start")));
+    expect(fs.readFileSync(blocker, "utf8")).toBe(`${build} 1\n`);
+
+    expect(await sendSuperviseCommand(dataDir, "quit")).toBe("ok");
+    expect(await supervised).toBe(0);
+  });
+
   it("kills a worker that ignores the graceful stop", async () => {
     fs.writeFileSync(path.join(dataDir, "ignore-eof"), "");
     const supervised = runSupervise({ dataDir, resolveWorker: fakeWorker, stopGraceMs: 200 });

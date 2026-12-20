@@ -139,6 +139,8 @@ vibedeckx connect upgrade
 
 This downloads the latest release from npm, checks it against the checksum npm publishes, and installs it beside the running version. Only then does it switch to the new version and restart the worker. If the download or check fails, or the disk is too full, nothing changes and the current version keeps running. To install a specific release, add `--version 0.3.70`. The new version keeps using the worker's installed Node; if a release needs a newer Node, the command says so and you upgrade with `npx` as shown below. Docker workers are upgraded by pulling a new image instead (see [Upgrading](#upgrading)).
 
+If the new version fails to start three times in a row, the worker rolls back on its own: it restores the database and settings it had before the upgrade and runs the previous version again. `vibedeckx connect status` then shows which version failed. The worker counts a version as started once its local server is up, whether or not it can reach the server, so a network outage does not cause a rollback. Running `connect upgrade` for that version again retries it. If a worker finds that a newer version has already changed its database, it does not start and asks you to upgrade instead.
+
 Workers installed before `connect upgrade` existed, or a machine without the `vibedeckx` command, can upgrade by running the install command again:
 
 ```bash

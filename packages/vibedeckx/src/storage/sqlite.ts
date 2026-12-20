@@ -13,6 +13,9 @@ import {
   restoreLatestHeadBackup,
 } from "./head-backup.js";
 import { sqliteHelpers } from "./dialect.js";
+import { DatabaseTooNewError, SCHEMA_GENERATION } from "./schema-generation.js";
+
+export { DatabaseTooNewError, EXIT_DATABASE_TOO_NEW, SCHEMA_GENERATION } from "./schema-generation.js";
 import { registerContentMatchFunction } from "../session-content-search.js";
 import { sessionUrlAlias } from "../remote-ids.js";
 import { createScheduledRepos } from "./repositories/scheduled.js";
@@ -213,10 +216,19 @@ const tightenWorkspaceCheckoutForeignKeys = (db: BetterSqlite3Database): void =>
   console.log("[Storage] workspace_checkout foreign keys are now enforced.");
 };
 
+export const readSchemaGeneration = (db: BetterSqlite3Database): number =>
+  db.pragma("user_version", { simple: true }) as number;
+
 const createDatabase = (dbPath: string): BetterSqlite3Database => {
   const db = new Database(dbPath);
   try {
+    // Before any migration touches it.
+    const generation = readSchemaGeneration(db);
+    if (generation > SCHEMA_GENERATION) {
+      throw new DatabaseTooNewError(dbPath, generation, SCHEMA_GENERATION);
+    }
     initializeSchema(db);
+    if (generation < SCHEMA_GENERATION) db.pragma(`user_version = ${SCHEMA_GENERATION}`);
     return db;
   } catch (err) {
     // Close before rethrowing so the corruption self-heal in

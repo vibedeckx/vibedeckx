@@ -500,16 +500,24 @@ const connectCommand = buildCommand({
       return;
     }
 
-    await runConnectWorker({
-      dataDir,
-      connectToFlag: flags["connect-to"],
-      tokenFlag: flags.token,
-      tokenFileFlag: flags["token-file"],
-      daemonChild: childContext,
-      force: flags.force ?? false,
-      port: flags.port,
-      logLevel: flags["log-level"],
-    });
+    try {
+      await runConnectWorker({
+        dataDir,
+        connectToFlag: flags["connect-to"],
+        tokenFlag: flags.token,
+        tokenFileFlag: flags["token-file"],
+        daemonChild: childContext,
+        force: flags.force ?? false,
+        port: flags.port,
+        logLevel: flags["log-level"],
+      });
+    } catch (error) {
+      // Already logged by the worker; only the exit code is left to set
+      // (a database from a newer build: worker-auto-upgrade-design §6.3).
+      const exitCode = (error as { exitCode?: unknown }).exitCode;
+      if (typeof exitCode !== "number") throw error;
+      process.exit(exitCode);
+    }
   },
   docs: {
     brief: "Connect to a remote Vibedeckx server as an inbound node",
