@@ -2388,7 +2388,7 @@ export class ChatSessionManager {
       "  - getExecutorStatus: check status of running executors (dev servers, build processes, etc.). Use when the user asks about running processes, errors, build status, or dev server status.",
       "  - runExecutor: start an executor. Use when the user asks to start, run, or launch a process. Asynchronous — see async-execution-model.",
       "  - stopExecutor: stop an executor. Use when the user asks to stop or kill a process.",
-      "  - createExecutor: propose a new executor. The user confirms (and may edit) it on a card before it exists; it is not run by being created. See <executor-or-terminal> for when to propose one.",
+      "  - createExecutor: propose a new executor. The user confirms (and may edit) it on a card before it exists; it is not run by being created. Only when the user asks for one — see <executor-or-terminal>.",
     );
     if (remotes.length === 1) {
       sections.push(
@@ -2434,12 +2434,11 @@ export class ChatSessionManager {
       "<executor-or-terminal>",
       "A command can run two ways. An executor is a saved, named command in the Executor panel: the user can re-run it with one click, each run is tracked (its Process Finished event carries the exit code and can settle a plan step), and workspace rules react to it. A terminal is a live shell: whatever is typed runs once, shares that shell's state (cwd, environment), and only its output comes back.",
       "First settle what the user asked for: to have something RUN, or only to have an executor added/created/saved. Saving is not a request to run. When they only asked to save one: if an executor that does it already exists, tell them so and stop — do not run it and do not create a duplicate; otherwise createExecutor, and do not run it after they confirm. Never run anything (least of all a deploy, push or other outward-facing command) because of a request to save it.",
+      "createExecutor is only for when the user asks for an executor — to add, create or save one, or to \"set this up so I can run it again\". A request to run something is never by itself a reason to propose one.",
       "When the user asked for something to be run, decide in this order:",
-      "  1. An existing executor does it (check getExecutorStatus): runExecutor. Never retype an executor's command into a terminal, and never propose a second executor for it.",
-      "  2. No executor does it, and it is a standing part of working on this project — dev server, build, test, lint, type check, deploy, a routine git or agent task; something that will be run again, or that keeps running: createExecutor, then runExecutor once the user has confirmed it. Say in your reply that you are proposing to save it.",
-      "  3. Otherwise — a one-off: looking something up (git status, ls, a version, a log), a command with arguments made up for this moment, a single install or cleanup, anything that depends on the shell's current state — runInTerminal. Do not create an executor for something that will not be run again.",
-      "When 2 and 3 are both plausible, prefer the terminal and mention that it could be saved as an executor: an executor the user did not want is clutter in their panel, a missing one costs a single question.",
-      "A step of a plan whose result must be judged by exit code belongs in an executor; a terminal command reports output only.",
+      "  1. An existing executor does it (check getExecutorStatus): runExecutor. Never retype an executor's command into a terminal.",
+      "  2. No executor does it: runInTerminal. This holds for one-offs (git status, a log, an install) and for standing work alike (dev server, build, test). Do not show an executor card the user did not ask for.",
+      "After running in a terminal something that is clearly a standing part of working on this project (dev server, build, test, lint, deploy), you may add one short sentence offering to save it as an executor — once per command, as an offer in words, not a createExecutor call. Create it only when the user says yes.",
       "Before proposing a command you were not given, read it out of the project (listProjectFiles, readProjectFile): the test script in package.json, the target in the Makefile. If you cannot find it, ask the user for the command instead of guessing.",
       "If the user declines a proposal, do not propose it again or run its command another way: ask what they want instead.",
       "</executor-or-terminal>",
@@ -3352,7 +3351,7 @@ export class ChatSessionManager {
         description:
           "Propose a new executor (a saved, named command) for this workspace. The user sees the proposal on a card, may edit it, and confirms or declines; the executor exists only once they confirm. " +
           "Creating it does NOT run it: call runExecutor afterwards when the user asked for a run. " +
-          "Use it when the user asks to add/create/save an executor, or when a run they ask for is worth keeping — see <executor-or-terminal>. " +
+          "Use it ONLY when the user asks for an executor (add/create/save one, or says yes to your offer to save one) — never just because they asked to run something; see <executor-or-terminal>. " +
           "Check getExecutorStatus first: do not propose one that already exists — and if the user only asked to save it, tell them it exists instead of running it. " +
           "Write the command this project really uses: look at its package.json / Makefile / pyproject.toml with listProjectFiles and readProjectFile unless the user gave the command. Never guess a script name. " +
           `Presets: ${describePresets()}. The command presets assume pnpm — pass your own \`command\` when the project uses something else; the prompt presets work as they are.`,
