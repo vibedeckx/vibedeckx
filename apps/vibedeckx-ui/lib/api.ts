@@ -758,6 +758,17 @@ export const PROMPT_PROVIDER_LABELS: Record<PromptProvider, string> = { claude: 
 /** `service`: a dev server — the Main Chat treats it as done once started instead of waiting for it to exit. */
 export type ExecutorLifecycle = 'oneshot' | 'service';
 
+/** A ready-made executor from GET /api/executor-presets. */
+export interface ExecutorPreset {
+  id: string;
+  name: string;
+  command: string;
+  executor_type: ExecutorType;
+  pty: boolean;
+  lifecycle: ExecutorLifecycle;
+  description: string;
+}
+
 export interface Executor {
   id: string;
   project_id: string;
@@ -3008,6 +3019,16 @@ export const api = {
     return data.executors;
   },
 
+  /** The ready-made executors offered by "Select from presets". */
+  async getExecutorPresets(): Promise<ExecutorPreset[]> {
+    const res = await authFetch(`${getApiBase()}/api/executor-presets`);
+    if (!res.ok) {
+      throw new Error(await responseErrorMessage(res, "Failed to load presets"));
+    }
+    const data = await res.json();
+    return data.presets;
+  },
+
   async createExecutor(
     projectId: string,
     opts: { name: string; command: string; executor_type?: ExecutorType; prompt_provider?: PromptProvider | null; cwd?: string; pty?: boolean; lifecycle?: ExecutorLifecycle; branch: string }
@@ -3930,13 +3951,14 @@ export const api = {
   },
 
   // Chat Tool Approval
-  async chatToolApproval(sessionId: string, approvalId: string, approved: boolean): Promise<void> {
+  // `edits`: what the user changed on an executor proposal before confirming it.
+  async chatToolApproval(sessionId: string, approvalId: string, approved: boolean, edits?: Record<string, unknown>): Promise<void> {
     const res = await authFetch(`${getApiBase()}/api/chat-sessions/${sessionId}/tool-approval`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ approvalId, approved }),
+      body: JSON.stringify({ approvalId, approved, ...(edits ? { edits } : {}) }),
     });
-    if (!res.ok) throw new Error("Tool approval failed");
+    if (!res.ok) throw new Error(await responseErrorMessage(res, "Tool approval failed"));
   },
 
   // Settings API

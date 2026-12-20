@@ -17,6 +17,11 @@ export type GlobalEvent =
   // that delivery ended (refused, given up; a delivered one is executor:started).
   // Drives the "retrying" state the Executor tab and Main Chat show.
   | { type: "executor:delivery"; projectId: string; delivery: import("./remote-executor-starts.js").ExecutorDelivery }
+  // Commander created an executor (its createExecutor tool, after the user
+  // confirmed the card). The Executor panel owns its list and applies its own
+  // edits locally, so only a change made elsewhere needs announcing: the panel
+  // refetches on it. `branch` is the workspace the executor belongs to.
+  | { type: "executor:changed"; projectId: string; branch: string | null; executorId: string; change: "created" }
   | { type: "merge-target:updated"; projectId: string; branch: string }
   // The Files tab wrote to a workspace's working tree. No commit is involved,
   // so nothing else announces it — surfaces that show working-tree state (the

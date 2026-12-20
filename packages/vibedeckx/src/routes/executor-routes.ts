@@ -4,6 +4,7 @@ import fp from "fastify-plugin";
 import { randomUUID } from "crypto";
 import type { Executor, ExecutorLifecycle, ExecutorType } from "../storage/types.js";
 import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
+import { EXECUTOR_PRESETS } from "../executor-presets.js";
 import "../server-types.js";
 
 // SQLite's CURRENT_TIMESTAMP returns "YYYY-MM-DD HH:MM:SS" in UTC with no
@@ -90,6 +91,14 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(200).send({ executors: augmented });
     }
   );
+
+  // The ready-made executors the Add Executor dialog offers (and Commander's
+  // createExecutor tool takes by id) — one list for both.
+  fastify.get("/api/executor-presets", async (req, reply) => {
+    const userId = requireAuth(req, reply);
+    if (userId === null) return;
+    return reply.code(200).send({ presets: EXECUTOR_PRESETS });
+  });
 
   // Create Executor
   fastify.post<{

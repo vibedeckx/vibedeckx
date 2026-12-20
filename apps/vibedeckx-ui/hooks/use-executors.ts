@@ -232,6 +232,13 @@ export function useExecutors(
       console.log(`[useExecutors] SSE received: ${data.type} executor=${data.executorId} process=${data.processId} target=${data.target ?? ""} project=${data.projectId}`);
     }
 
+    // Commander created an executor in this project: the list here does not
+    // know it yet, and would drop the started/stopped events of its first run.
+    if (data.type === "executor:changed") {
+      if (projectId && data.projectId === projectId) fetchExecutors();
+      return;
+    }
+
     // No projectId (or a mismatch) means this event isn't ours.
     if (!projectId || data.projectId !== projectId) {
       if (data.type === "executor:started" || data.type === "executor:stopped") {

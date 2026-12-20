@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { TaskPlanCard, parseTaskPlan } from "./task-plan-card";
+import { ExecutorProposalCard, parseExecutorProposal } from "./executor-proposal-card";
 import { api } from "@/lib/api";
 import { useOptionalProjectRemotesContext } from "@/hooks/project-remotes-context";
 import { Button } from "@/components/ui/button";
@@ -50,6 +51,19 @@ export function ToolApprovalCard({
 
   const remotes = useOptionalProjectRemotesContext()?.remotes;
   const terminalMachine = tool === "openTerminal" ? machineLabel(input, remotes) : null;
+
+  const executorProposal = tool === "createExecutor" ? parseExecutorProposal(input) : null;
+  if (executorProposal) {
+    return (
+      <ExecutorProposalCard
+        sessionId={sessionId}
+        approvalId={approvalId}
+        proposal={executorProposal}
+        resolved={resolved}
+        embedded={embedded}
+      />
+    );
+  }
 
   const label =
     tool === "setPlan" ? "Review task plan"

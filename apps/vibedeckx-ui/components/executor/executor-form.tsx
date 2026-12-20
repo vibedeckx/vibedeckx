@@ -17,31 +17,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { PROMPT_PROVIDERS, PROMPT_PROVIDER_LABELS, type Executor, type ExecutorLifecycle, type ExecutorType, type PromptProvider } from "@/lib/api";
+import { api, PROMPT_PROVIDERS, PROMPT_PROVIDER_LABELS, type Executor, type ExecutorLifecycle, type ExecutorPreset, type ExecutorType, type PromptProvider } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Terminal, MessageSquare, ChevronDown, ChevronRight } from "lucide-react";
-
-interface ExecutorPreset {
-  name: string;
-  command: string;
-  executor_type: "command" | "prompt";
-  pty: boolean;
-  lifecycle?: ExecutorLifecycle;
-  description?: string;
-}
-
-const EXECUTOR_PRESETS: ExecutorPreset[] = [
-  { name: "Dev Server", command: "pnpm dev", executor_type: "command", pty: true, lifecycle: "service", description: "Start the development server with hot reload" },
-  { name: "Build", command: "pnpm build", executor_type: "command", pty: true, description: "Build the project for production" },
-  { name: "Lint", command: "pnpm lint", executor_type: "command", pty: true, description: "Run the linter to check code quality" },
-  { name: "Type Check", command: "npx tsc --noEmit", executor_type: "command", pty: true, description: "Run TypeScript type checking without emitting files" },
-  { name: "Test", command: "pnpm test", executor_type: "command", pty: true, description: "Run the test suite" },
-  { name: "Rebase on and merge into main", command: "Our goal is to sync the current local branch with the local branch/worktree `main`. The two branches may have diverged.\n\nPlease do the following in order. Only proceed to the next step if the previous step succeeds:\n\n1. Rebase the current local branch onto the local branch `main`, and resolve any conflicts if needed.\n2. If, after the rebase, `main` does not yet contain the current branch's commits, switch to the `main` branch/worktree and merge the current branch into `main` using `git merge`. Do not use `git branch -f`.\n3. If the current branch is already fully contained in `main`, and `main` has newer commits, update the current branch so it includes the latest commits from `main`.\n4. Push both the current local branch and the local branch `main` to the remote.", executor_type: "prompt", pty: false, description: "Rebase current branch onto main, merge into main, and push both branches" },
-  { name: "Reset to main", command: "git reset --hard main", executor_type: "command", pty: true, description: "Hard reset the current branch to match main" },
-  { name: "Push to remote", command: "git push --force-with-lease", executor_type: "command", pty: true, description: "Force push to remote with lease safety check" },
-  { name: "Git commit", command: "Inspect the modified and untracked and deleted files in the current repository, generate an appropriate commit message, and commit all relevant files.\n\nCommit message rules:\n- Use Conventional Commits format (feat:, fix:, chore:, refactor:, docs:, test:, ci:, build:, perf:, style:, etc.)\n- Choose the type that best matches the main purpose of the changes\n- Make the message specific to the actual changes\n- Keep it within 50 characters if possible\n- Use lowercase\n- Do not end with a period\n- Do not wrap the message in quotes, backticks, or markdown\n\nCommit requirements:\n- Include all relevant modified and untracked files\n- Do not include unrelated files\n- If there are no meaningful changes to commit, do not create a commit\n- Do not run tests, builds, type checks, or linters; only inspect the changes and commit\n\nWhen finished, output only the final commit message.", executor_type: "prompt", pty: false, description: "Inspect changes, generate a conventional commit message, and commit" },
-  { name: "Tag and push", command: "Find the latest SemVer tag in the repository, increase the patch number by 1, create the new tag from the current commit, and push it to origin.", executor_type: "prompt", pty: false, description: "Bump the patch version tag and push it to origin" },
-];
 
 interface ExecutorFormProps {
   open: boolean;
@@ -68,6 +46,20 @@ export function ExecutorForm({
   const [selectedPreset, setSelectedPreset] = useState<ExecutorPreset | null>(null);
   const [expandedPreset, setExpandedPreset] = useState<string | null>(null);
   const [presetFilter, setPresetFilter] = useState("");
+  // The hub owns the preset list (Commander's createExecutor uses it too);
+  // null = not loaded yet.
+  const [presets, setPresets] = useState<ExecutorPreset[] | null>(null);
+  const [presetsError, setPresetsError] = useState(false);
+
+  useEffect(() => {
+    if (!showPresets || presets !== null) return;
+    let cancelled = false;
+    setPresetsError(false);
+    api.getExecutorPresets()
+      .then((list) => { if (!cancelled) setPresets(list); })
+      .catch(() => { if (!cancelled) setPresetsError(true); });
+    return () => { cancelled = true; };
+  }, [showPresets, presets]);
 
   const isEdit = !!executor;
 
@@ -327,7 +319,12 @@ export function ExecutorForm({
               autoFocus
             />
             <div className="flex-1 overflow-y-auto min-h-0 space-y-1">
-              {EXECUTOR_PRESETS.filter((preset) => {
+              {presets === null && (
+                <p className="px-3 py-2 text-sm text-muted-foreground">
+                  {presetsError ? "Could not load presets." : "Loading presets…"}
+                </p>
+              )}
+              {(presets ?? []).filter((preset) => {
                 if (!presetFilter.trim()) return true;
                 const q = presetFilter.toLowerCase();
                 return (

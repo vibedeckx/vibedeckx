@@ -6,6 +6,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import fp from "fastify-plugin";
 import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
 import { resolveUserId } from "../utils/resolve-user-id.js";
+import { ApprovalEditsError } from "../chat-session-manager.js";
 import "../server-types.js";
 
 const routes: FastifyPluginAsync = async (fastify) => {
@@ -89,10 +90,10 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // Decide a parked tool-approval-request (event-driven outbound send)
   fastify.post<{
     Params: { sessionId: string };
-    Body: { approvalId: string; approved: boolean };
+    Body: { approvalId: string; approved: boolean; edits?: unknown };
   }>("/api/chat-sessions/:sessionId/tool-approval", async (req, reply) => {
     const { sessionId } = req.params;
-    const { approvalId, approved } = req.body;
+    const { approvalId, approved, edits } = req.body;
 
     const session = getAuthorizedSession(req, reply, sessionId);
     if (!session) return;
@@ -101,7 +102,14 @@ const routes: FastifyPluginAsync = async (fastify) => {
       return reply.code(400).send({ error: "approvalId (string) and approved (boolean) are required" });
     }
 
-    const ok = fastify.chatSessionManager.resolveToolApproval(sessionId, approvalId, approved);
+    // `edits`: what the user changed on an executor proposal before confirming.
+    let ok: boolean;
+    try {
+      ok = fastify.chatSessionManager.resolveToolApproval(sessionId, approvalId, approved, edits);
+    } catch (err) {
+      if (err instanceof ApprovalEditsError) return reply.code(400).send({ error: err.message });
+      throw err;
+    }
     if (!ok) {
       return reply.code(404).send({ error: "No matching pending approval" });
     }
