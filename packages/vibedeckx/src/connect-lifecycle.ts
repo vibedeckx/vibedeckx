@@ -45,6 +45,7 @@ import {
   type ServiceAdapter,
 } from "./connect-service.js";
 import {
+  activateRuntime,
   detectRuntimeSource,
   installRuntime,
   launcherPath,
@@ -52,7 +53,8 @@ import {
   writeServiceEnv,
   type RuntimeSource,
 } from "./connect-runtime.js";
-import { compareUpdateStatus, fetchLatestPublishedVersion } from "./update-check.js";
+import { installCommand, platformPackageName, resolveRelease, stageRelease } from "./connect-upgrade.js";
+import { compareUpdateStatus, compareVersionStrings, fetchLatestPublishedVersion } from "./update-check.js";
 import { describeShim, installShim, removeShim } from "./connect-shim.js";
 
 /**
@@ -836,6 +838,155 @@ async function lifecycleStartManualBestEffort(options: InstallServiceOptions): P
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// upgrade
+// ---------------------------------------------------------------------------
+
+export const DOCKER_UPGRADE_HINT =
+  "This worker runs in Docker and does not upgrade itself. Upgrade it from the host: " +
+  "`docker pull ghcr.io/vibedeckx/worker`, then recreate the container.";
+
+export interface UpgradeServiceOptions {
+  dataDir: string;
+  /** Exact version to install; defaults to npm `latest`. */
+  version?: string;
+  env?: NodeJS.ProcessEnv;
+  exec?: Exec;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  fetchImpl?: typeof fetch;
+  registry?: string;
+  /** Tests: skip running the runtime's Node to read its version. */
+  nodeVersion?: string;
+  freeBytes?: (dir: string) => number | undefined;
+  verifyTimeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  log?: (line: string) => void;
+}
+
+/**
+ * `vibedeckx connect upgrade` (worker-auto-upgrade-design §8): stage a
+ * release from npm beside the running build → activate it → restart the
+ * service → wait for it to come back on the new version. Unlike
+ * `connect install` it needs no npx and keeps the service definition and
+ * config as they are.
+ */
+export async function upgradeService(options: UpgradeServiceOptions): Promise<DaemonCommandResult> {
+  const env = options.env ?? process.env;
+  if (resolveInstallMode(env) === "docker") return failed(DOCKER_UPGRADE_HINT);
+  const log = options.log ?? ((line: string) => console.log(line));
+  const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const { dataDir } = options;
+
+  const record = readServiceRecord(dataDir);
+  const currentBuild = readCurrentVersion(dataDir);
+  if (!record || !currentBuild) {
+    return failed(
+      "`connect upgrade` upgrades a worker installed as a service, and none is installed for " +
+        `${dataDir}. Install one with \`${installCommand(options.version ?? "latest", dataDir)}\`.`,
+    );
+  }
+  const adapter = adapterForRecord(dataDir, record, { exec: options.exec, env });
+  const currentVersion = currentBuild.split("+")[0]!;
+
+  let packageName: string;
+  try {
+    packageName = platformPackageName(options.platform, options.arch);
+  } catch (error) {
+    return failed(errorMessage(error));
+  }
+
+  let release: Awaited<ReturnType<typeof resolveRelease>>;
+  try {
+    release = await resolveRelease(packageName, options.version, {
+      fetchImpl: options.fetchImpl,
+      registry: options.registry,
+    });
+  } catch (error) {
+    return failed(`Upgrade failed: ${errorMessage(error)}`);
+  }
+  const running = readWorkerStatus(dataDir);
+  const workerOnCurrent = !running || running.version === currentVersion;
+  if (release.version === currentVersion && workerOnCurrent) {
+    return ok(`Already on ${currentVersion}; nothing to upgrade.`);
+  }
+  // Same version but the worker still runs another build (an earlier upgrade
+  // switched `current` and was interrupted before the restart): carry on and
+  // finish the restart.
+  if (!options.version && (compareVersionStrings(release.version, currentVersion) ?? 1) < 0) {
+    return ok(
+      `The installed runtime (${currentVersion}) is not older than npm latest (${release.version}); nothing to upgrade. ` +
+        "Pass `--version` to install a specific version.",
+    );
+  }
+
+  // 1. Stage. A failure here leaves current, previous and the running worker as they were.
+  let staged: Awaited<ReturnType<typeof stageRelease>>;
+  try {
+    staged = await stageRelease({
+      dataDir,
+      release,
+      env,
+      fetchImpl: options.fetchImpl,
+      registry: options.registry,
+      nodeVersion: options.nodeVersion,
+      freeBytes: options.freeBytes,
+      log,
+    });
+  } catch (error) {
+    return failed(`Upgrade failed; ${currentVersion} keeps running: ${errorMessage(error)}`);
+  }
+  log(`Runtime ${staged.version} ${staged.copied ? "staged" : "already staged"} at ${staged.versionDir}`);
+
+  const wasActive = await (async () => {
+    try {
+      return await adapter.isActive();
+    } catch {
+      return false;
+    }
+  })();
+
+  // 2. Activate: only now, right before the restart, does current move.
+  let previous: string | undefined;
+  try {
+    previous = activateRuntime(dataDir, staged.buildId, env, { keepPreviousWhenUnknown: true }).previous;
+  } catch (error) {
+    return failed(`Upgrade failed; ${currentVersion} keeps running: ${errorMessage(error)}`);
+  }
+  const rollbackHint = previous
+    ? ` The previous build (${previous}) is kept; to go back, run \`${installCommand(previous.split("+")[0]!, dataDir)}\`.`
+    : "";
+
+  // 3. Controlled restart from outside the service, then verify.
+  const startedAt = Date.now();
+  try {
+    if (wasActive) await adapter.restart();
+    else await adapter.start();
+  } catch (error) {
+    return failed(`Switched to ${staged.version}, but starting ${adapter.name} failed: ${errorMessage(error)}.${rollbackHint}`);
+  }
+  const status = await waitForServiceHeartbeat(dataDir, startedAt, options.verifyTimeoutMs ?? 30_000, sleep);
+  if (!status) {
+    return failed(
+      `Switched to ${staged.version}, but the service did not report a heartbeat in time (${logHint(adapter)}).${rollbackHint}`,
+    );
+  }
+  if (status.version !== staged.version) {
+    return failed(
+      `${adapter.name} restarted but reports version ${status.version}, not ${staged.version} (${logHint(adapter)}).${rollbackHint}`,
+    );
+  }
+  const unhealthy = connectionFailure(status);
+  if (unhealthy) return unhealthy;
+  return ok(
+    [
+      `Upgraded ${adapter.name} from ${currentVersion} to ${staged.version} (PID ${status.pid}, connection: ${status.state}).`,
+      ...(previous ? [`Previous build kept for rollback: ${previous}`] : []),
+      "Check it with `vibedeckx connect status`.",
+    ].join("\n"),
+  );
 }
 
 export async function uninstallService(options: LifecycleOptions): Promise<DaemonCommandResult> {

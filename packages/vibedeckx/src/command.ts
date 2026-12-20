@@ -38,6 +38,7 @@ import {
   promptHidden,
   runSetup,
   uninstallService,
+  upgradeService,
 } from "./connect-lifecycle.js";
 import { runConnectWorker } from "./connect-worker.js";
 import {
@@ -612,6 +613,32 @@ const connectInstallServiceCommand = buildCommand({
   },
 });
 
+const connectUpgradeCommand = buildCommand({
+  parameters: {
+    flags: {
+      "data-dir": dataDirFlag,
+      version: {
+        kind: "parsed",
+        parse: (value: string) => {
+          if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(value)) {
+            throw new Error(`Not an exact version: ${value}`);
+          }
+          return value;
+        },
+        brief: "Version to install (default: the latest release on npm)",
+        optional: true,
+      },
+    },
+  },
+  func: async (flags: { "data-dir": string | undefined; version: string | undefined }) =>
+    reportDaemonCommandResult(
+      await upgradeService({ dataDir: resolveDataDir(flags["data-dir"]), version: flags.version }),
+    ),
+  docs: {
+    brief: "Upgrade the installed worker service to a release from npm and restart it",
+  },
+});
+
 // Started by the Windows scheduled task (worker-supervision-design §4.3); not for users.
 const connectSuperviseCommand = buildCommand({
   parameters: { flags: connectManagementFlags },
@@ -635,6 +662,7 @@ const connectRoutes = buildRouteMap({
     enable: connectEnableCommand,
     disable: connectDisableCommand,
     install: connectInstallServiceCommand,
+    upgrade: connectUpgradeCommand,
     uninstall: connectUninstallServiceCommand,
     supervise: connectSuperviseCommand,
   },

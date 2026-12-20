@@ -131,13 +131,23 @@ On Windows the worker's logs are in `%USERPROFILE%\.vibedeckx\logs`: `vibedeckx.
 
 ### Upgrading the worker
 
-The worker does not upgrade itself. When `vibedeckx connect status --check-update` reports an update, run the install command again with the new version:
+The worker does not upgrade itself. When `vibedeckx connect status --check-update` reports an update, run:
+
+```bash
+vibedeckx connect upgrade
+```
+
+This downloads the latest release from npm, checks it against the checksum npm publishes, and installs it beside the running version. Only then does it switch to the new version and restart the worker. If the download or check fails, or the disk is too full, nothing changes and the current version keeps running. To install a specific release, add `--version 0.3.70`. The new version keeps using the worker's installed Node; if a release needs a newer Node, the command says so and you upgrade with `npx` as shown below. Docker workers are upgraded by pulling a new image instead (see [Upgrading](#upgrading)).
+
+Workers installed before `connect upgrade` existed, or a machine without the `vibedeckx` command, can upgrade by running the install command again:
 
 ```bash
 npx vibedeckx@latest connect install
 ```
 
-The token and server URL saved by the first install are reused, so you don't need to pass them again. The new version is installed beside the old one and the worker restarts on it; if the command is interrupted, the previous version keeps running. The restart stops any agent that is running on this machine, so upgrade when it is idle. Afterwards, `vibedeckx connect status --check-update` should show `up to date`.
+The token and server URL saved by the first install are reused, so you don't need to pass them again. The new version is installed beside the old one and the worker restarts on it; if the command is interrupted, the previous version keeps running.
+
+Either way, the restart stops any agent that is running on this machine, so upgrade when it is idle. Afterwards, `vibedeckx connect status --check-update` should show `up to date`.
 
 ### Changing the token
 

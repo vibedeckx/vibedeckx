@@ -5,7 +5,10 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { HeartbeatWriter } from "./connect-heartbeat.js";
 import {
+  activateRuntime,
   installRuntime,
+  readStagedVersion,
+  stageRuntime,
   launcherPath,
   readCurrentVersion,
   renderLauncher,
@@ -213,9 +216,11 @@ describe("installRuntime", () => {
       const c = installRuntime(dataDir, fakeRelease("1.2.0"));
 
       expect(readCurrentVersion(dataDir)).toBe(c.buildId);
-      expect(c.previous).toBe(b.buildId);
-      expect(c.pruned).toEqual([]);
-      expect(versionDirs()).toEqual([a.buildId, b.buildId, c.buildId].sort());
+      // The rollback target is A, the build known to start, not B, which never ran.
+      expect(b.previous).toBe(a.buildId);
+      expect(c.previous).toBe(a.buildId);
+      expect(c.pruned).toEqual([b.buildId]);
+      expect(versionDirs()).toEqual([a.buildId, c.buildId].sort());
       expect(verifyRuntimeVersion(a.versionDir)).toBe(true);
     } finally {
       vi.unstubAllEnvs();
@@ -274,6 +279,110 @@ describe("installRuntime", () => {
       status = (error as { status?: number }).status;
     }
     expect(status).toBe(78);
+  });
+});
+
+describe("stageRuntime / activateRuntime", () => {
+  const read = (name: string): string | undefined => {
+    try {
+      return fs.readFileSync(path.join(runtimeRoot(dataDir), name), "utf8").trim();
+    } catch {
+      return undefined;
+    }
+  };
+
+  it("stages a build without touching current or previous", () => {
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", "");
+    installRuntime(dataDir, fakeRelease("1.0.0"));
+    const b = installRuntime(dataDir, fakeRelease("1.1.0"));
+    const before = { current: read("current"), previous: read("previous"), launcher: read("launcher") };
+
+    const staged = stageRuntime(dataDir, fakeRelease("1.2.0"));
+
+    expect({ current: read("current"), previous: read("previous"), launcher: read("launcher") }).toEqual(before);
+    expect(readCurrentVersion(dataDir)).toBe(b.buildId);
+    expect(readStagedVersion(dataDir)).toBe(staged.buildId);
+    expect(verifyRuntimeVersion(staged.versionDir)).toBe(true);
+  });
+
+  it("keeps a staged build through prunes until it is activated", () => {
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", "");
+    installRuntime(dataDir, fakeRelease("1.0.0"));
+    const staged = stageRuntime(dataDir, fakeRelease("2.0.0"));
+    // Unrelated installs in the meantime must not delete the staged build.
+    installRuntime(dataDir, fakeRelease("1.1.0"));
+    installRuntime(dataDir, fakeRelease("1.2.0"));
+    expect(versionDirs()).toContain(staged.buildId);
+
+    const activated = activateRuntime(dataDir, staged.buildId);
+    expect(readCurrentVersion(dataDir)).toBe(staged.buildId);
+    expect(readStagedVersion(dataDir)).toBeUndefined();
+    expect(activated.previous).toMatch(/^1\.2\.0\+/);
+  });
+
+  it("makes the build the worker runs the rollback target", () => {
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", "");
+    const a = installRuntime(dataDir, fakeRelease("1.0.0"));
+    const heartbeat = new HeartbeatWriter({
+      dataDir,
+      version: "1.0.0",
+      connectTo: "https://hub.example",
+      installMode: "native-service",
+      runtimeDir: a.versionDir,
+      intervalMs: 60_000,
+    });
+    heartbeat.start();
+    onTestFinished(() => heartbeat.stop());
+
+    const staged = stageRuntime(dataDir, fakeRelease("1.1.0"));
+    const { previous } = activateRuntime(dataDir, staged.buildId);
+    expect(previous).toBe(a.buildId);
+    expect(read("previous")).toBe(a.buildId);
+  });
+
+  it("keeps the last build that ran as the rollback target across repeated failed starts", () => {
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", "");
+    const a = installRuntime(dataDir, fakeRelease("1.0.0"));
+    const heartbeat = new HeartbeatWriter({
+      dataDir,
+      version: "1.0.0",
+      connectTo: "https://hub.example",
+      installMode: "native-service",
+      runtimeDir: a.versionDir,
+      intervalMs: 60_000,
+    });
+    heartbeat.start();
+    const upgradeTo = (version: string) =>
+      activateRuntime(dataDir, stageRuntime(dataDir, fakeRelease(version)).buildId, process.env, {
+        keepPreviousWhenUnknown: true,
+      });
+    expect(upgradeTo("1.1.0").previous).toBe(a.buildId);
+    // A stops (its status file goes with it); B, C and D each fail before their first heartbeat.
+    heartbeat.stop();
+
+    for (const version of ["1.2.0", "1.3.0"]) {
+      const activated = upgradeTo(version);
+      expect(activated.previous).toBe(a.buildId);
+      expect(read("previous")).toBe(a.buildId);
+      expect(readCurrentVersion(dataDir)).toMatch(new RegExp(`^${version.replace(/\./g, "\\.")}\\+`));
+    }
+    expect(verifyRuntimeVersion(a.versionDir)).toBe(true);
+    // A (rollback target), the build current moved off (may have run), and the new one.
+    expect(versionDirs().map((id) => id.split("+")[0])).toEqual(["1.0.0", "1.2.0", "1.3.0"]);
+  });
+
+  it("connect install keeps previous ← current when no worker is running", () => {
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", "");
+    installRuntime(dataDir, fakeRelease("1.0.0"));
+    const b = installRuntime(dataDir, fakeRelease("1.1.0"));
+    expect(installRuntime(dataDir, fakeRelease("1.2.0")).previous).toBe(b.buildId);
+  });
+
+  it("refuses to activate a build that is not installed", () => {
+    installRuntime(dataDir, fakeRelease("1.0.0"));
+    const current = readCurrentVersion(dataDir);
+    expect(() => activateRuntime(dataDir, "9.9.9+000000000000")).toThrow(/not installed/);
+    expect(readCurrentVersion(dataDir)).toBe(current);
   });
 });
 

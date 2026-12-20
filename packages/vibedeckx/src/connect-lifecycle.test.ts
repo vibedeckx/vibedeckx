@@ -13,7 +13,9 @@ import {
   runSetup,
   sanitizeServicePath,
   uninstallService,
+  upgradeService,
 } from "./connect-lifecycle.js";
+import { buildTgz, fakeRegistry, platformPackageEntries, sriSha512 } from "./__fixtures__/npm-tarball.js";
 import {
   daemonStatePath,
   type ConnectDaemonState,
@@ -29,7 +31,7 @@ import {
 } from "./connect-config.js";
 import { workerStatusPath, type WorkerStatus } from "./connect-heartbeat.js";
 import { readServiceRecord, serviceRecordPath, type Exec, type ExecResult } from "./connect-service.js";
-import { readCurrentVersion, serviceEnvPath, validateRuntimeSource } from "./connect-runtime.js";
+import { readCurrentVersion, readStagedVersion, runtimeRoot, serviceEnvPath, validateRuntimeSource } from "./connect-runtime.js";
 
 let workDir: string;
 let dataDir: string;
@@ -591,5 +593,163 @@ describe.runIf(process.platform === "linux")("installService", () => {
     expect(result.exitCode).toBe(1);
     expect(result.message).toMatch(/systemd was not found/);
     expect(fs.readdirSync(dataDir)).toEqual([]);
+  });
+});
+
+describe.runIf(process.platform === "linux")("upgradeService", () => {
+  const env = () => ({ XDG_CONFIG_HOME: path.join(workDir, "config"), PATH: "/usr/bin:/bin", HOME: workDir });
+  const restartCalls = (calls: string[]) => calls.filter((call) => / (start|restart) vibedeckx/.test(call));
+  const readPrevious = () => fs.readFileSync(path.join(runtimeRoot(dataDir), "previous"), "utf8").trim();
+
+  beforeEach(async () => {
+    writeSavedConfig(dataDir, "https://hub.example");
+    writeSavedToken(dataDir, "tok");
+    const installed = await installService({
+      dataDir,
+      env: env(),
+      exec: fakeSystemd().exec,
+      platform: "linux",
+      runtimeSource: fakeRelease("3.0.0"),
+      sleep: async () => {},
+      log: () => {},
+      verifyTimeoutMs: 1_000,
+    });
+    expect(installed.exitCode).toBe(0);
+  });
+
+  function upgrade(
+    exec: Exec,
+    releases: Record<string, Buffer>,
+    overrides: Partial<Parameters<typeof upgradeService>[0]> = {},
+    registry: Parameters<typeof fakeRegistry>[2] = {},
+  ) {
+    const { fetchImpl } = fakeRegistry("@vibedeckx/linux-x64", releases, registry);
+    return upgradeService({
+      dataDir,
+      env: env(),
+      exec,
+      platform: "linux",
+      arch: "x64",
+      fetchImpl,
+      nodeVersion: "v22.12.0",
+      sleep: async () => {},
+      log: () => {},
+      verifyTimeoutMs: 1_000,
+      ...overrides,
+    });
+  }
+
+  it("stages npm latest, switches to it, restarts the service and waits for the new version", async () => {
+    const before = readCurrentVersion(dataDir)!;
+    const { exec, calls } = fakeSystemd({ active: true, status: { version: "3.1.0" } });
+
+    const result = await upgrade(exec, { "3.1.0": buildTgz(platformPackageEntries("3.1.0")) });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.message).toMatch(/Upgraded .* from 3\.0\.0 to 3\.1\.0/);
+    expect(readCurrentVersion(dataDir)).toMatch(/^3\.1\.0\+/);
+    expect(readPrevious()).toBe(before);
+    expect(readStagedVersion(dataDir)).toBeUndefined();
+    expect(restartCalls(calls)).toEqual([expect.stringMatching(/ restart /)]);
+  });
+
+  it("installs an exact --version", async () => {
+    const { exec } = fakeSystemd({ active: true, status: { version: "3.0.5" } });
+    const result = await upgrade(
+      exec,
+      { "3.0.5": buildTgz(platformPackageEntries("3.0.5")), "3.1.0": buildTgz(platformPackageEntries("3.1.0")) },
+      { version: "3.0.5" },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(readCurrentVersion(dataDir)).toMatch(/^3\.0\.5\+/);
+  });
+
+  it("does nothing when already on npm latest", async () => {
+    writeStatus({ version: "3.0.0" });
+    const { exec, calls } = fakeSystemd({ active: true });
+    const before = readCurrentVersion(dataDir);
+    const result = await upgrade(exec, { "3.0.0": buildTgz(platformPackageEntries("3.0.0")) });
+    expect(result.exitCode).toBe(0);
+    expect(result.message).toMatch(/Already on 3\.0\.0/);
+    expect(readCurrentVersion(dataDir)).toBe(before);
+    expect(restartCalls(calls)).toEqual([]);
+  });
+
+  it("finishes an upgrade that switched current but was interrupted before the restart", async () => {
+    // First attempt: staged + activated 3.1.0, then died before restarting.
+    const { exec: noRestart } = fakeSystemd({ active: true, startFails: true });
+    const tgz = buildTgz(platformPackageEntries("3.1.0"));
+    expect((await upgrade(noRestart, { "3.1.0": tgz })).exitCode).toBe(1);
+    expect(readCurrentVersion(dataDir)).toMatch(/^3\.1\.0\+/);
+    writeStatus({ version: "3.0.0" }); // the worker still runs the old build
+
+    const { exec, calls } = fakeSystemd({ active: true, status: { version: "3.1.0" } });
+    const result = await upgrade(exec, { "3.1.0": tgz });
+    expect(result.exitCode).toBe(0);
+    expect(result.message).toMatch(/to 3\.1\.0/);
+    expect(restartCalls(calls)).toEqual([expect.stringMatching(/ restart /)]);
+  });
+
+  it("points the rollback command at the last build that ran after repeated failed starts", async () => {
+    const before = readCurrentVersion(dataDir)!; // 3.0.0, running per the install's status file
+    const tgz = (v: string) => buildTgz(platformPackageEntries(v));
+    // 3.1.0 never heartbeats: the old worker is gone and its status file with it.
+    const { exec: dead } = fakeSystemd({ active: true, neverHeartbeats: true });
+    fs.rmSync(workerStatusPath(dataDir));
+    writeStatus({ version: "3.0.0", runtimeDir: path.join(runtimeRoot(dataDir), before) });
+    const first = await upgrade(dead, { "3.1.0": tgz("3.1.0") });
+    expect(first.exitCode).toBe(1);
+    fs.rmSync(workerStatusPath(dataDir));
+
+    const second = await upgrade(dead, { "3.1.0": tgz("3.1.0"), "3.2.0": tgz("3.2.0") });
+    expect(second.exitCode).toBe(1);
+    expect(second.message).toContain(`The previous build (${before}) is kept`);
+    expect(second.message).toContain(`npx vibedeckx@3.0.0 connect install --data-dir ${dataDir}`);
+    expect(readPrevious()).toBe(before);
+  });
+
+  it("names the data dir in recovery commands", async () => {
+    const { exec } = fakeSystemd({ active: true, neverHeartbeats: true });
+    const result = await upgrade(exec, { "3.1.0": buildTgz(platformPackageEntries("3.1.0")) });
+    expect(result.exitCode).toBe(1);
+    expect(result.message).toContain(`npx vibedeckx@3.0.0 connect install --data-dir ${dataDir}`);
+  });
+
+  it("keeps the running version when the download fails verification", async () => {
+    const before = readCurrentVersion(dataDir);
+    const { exec, calls } = fakeSystemd({ active: true, status: { version: "3.1.0" } });
+    const result = await upgrade(
+      exec,
+      { "3.1.0": buildTgz(platformPackageEntries("3.1.0")) },
+      {},
+      { integrity: () => sriSha512(Buffer.from("other")) },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.message).toMatch(/3\.0\.0 keeps running.*integrity/);
+    expect(readCurrentVersion(dataDir)).toBe(before);
+    expect(restartCalls(calls)).toEqual([]);
+  });
+
+  it("fails when the restarted service still reports the old version", async () => {
+    const { exec } = fakeSystemd({ active: true, status: { version: "3.0.0" } });
+    const result = await upgrade(exec, { "3.1.0": buildTgz(platformPackageEntries("3.1.0")) });
+    expect(result.exitCode).toBe(1);
+    expect(result.message).toMatch(/reports version 3\.0\.0, not 3\.1\.0/);
+  });
+
+  it("refuses in Docker and points at docker pull", async () => {
+    const { exec, calls } = fakeSystemd();
+    const result = await upgrade(exec, {}, { env: { ...env(), VIBEDECKX_INSTALL_MODE: "docker" } });
+    expect(result.exitCode).toBe(1);
+    expect(result.message).toContain("docker pull ghcr.io/vibedeckx/worker");
+    expect(calls).toEqual([]);
+  });
+
+  it("asks for connect install when no service is installed", async () => {
+    dataDir = path.join(workDir, "fresh");
+    fs.mkdirSync(dataDir);
+    const result = await upgrade(fakeSystemd().exec, { "3.1.0": buildTgz(platformPackageEntries("3.1.0")) });
+    expect(result.exitCode).toBe(1);
+    expect(result.message).toMatch(/npx vibedeckx@latest connect install/);
   });
 });

@@ -29,6 +29,8 @@ const WINDOWS_SERVICE_ENV_NAME = "service.env.cmd";
 /** First launcher argument, passed only by the service definitions. */
 export const SERVICE_ENV_FLAG = "--service-env";
 const MANIFEST_NAME = "manifest.json";
+/** Names a build that is staged but not yet activated; prune keeps it. */
+const STAGED_NAME = "staged";
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/;
 
 export function runtimeRoot(dataDir: string): string {
@@ -264,6 +266,15 @@ function readPreviousVersion(dataDir: string): string | undefined {
   }
 }
 
+export function readStagedVersion(dataDir: string): string | undefined {
+  try {
+    const value = fs.readFileSync(path.join(runtimeRoot(dataDir), STAGED_NAME), "utf8").trim();
+    return VERSION_PATTERN.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function renderLauncher(platform: NodeJS.Platform = process.platform): string {
   if (platform === "win32") return renderWindowsLauncher();
   // POSIX sh: resolve `current` exactly once, then exec that version's own
@@ -335,27 +346,36 @@ function renderWindowsLauncher(): string {
   ].join("\r\n");
 }
 
-export interface InstallRuntimeResult {
+export interface StageRuntimeResult {
   version: string;
-  /** Directory name under runtime/ and the value written to `current`. */
+  /** Directory name under runtime/; what `current` will name once activated. */
   buildId: string;
   versionDir: string;
-  launcher: string;
-  /** False when an intact copy of this version was already installed. */
+  /** False when an intact copy of this build was already there. */
   copied: boolean;
+}
+
+export interface ActivateRuntimeResult {
+  launcher: string;
   previous?: string;
   pruned: string[];
 }
 
+export type InstallRuntimeResult = StageRuntimeResult & ActivateRuntimeResult;
+
 /**
- * Install `source` as runtime/<version>+<hash>/ and make it current. Interruption at
- * any point leaves `current` naming either the previous complete version or
- * the new, verified one (§6.3):
+ * Put `source` in place as runtime/<version>+<hash>/ without touching
+ * `current` or `previous`, and record it in runtime/staged (kept by prune).
+ * Interruption at any point leaves no half-written build under its final
+ * name (§6.3):
  *  1. copy into a staging dir, verify every file against hashes of the source;
- *  2. fsync the staged tree, rename it into place, fsync runtime/;
- *  3. write `current` via temp + fsync + rename, fsync runtime/.
+ *  2. fsync the staged tree, rename it into place, fsync runtime/.
  */
-export function installRuntime(dataDir: string, source: RuntimeSource): InstallRuntimeResult {
+export function stageRuntime(
+  dataDir: string,
+  source: RuntimeSource,
+  options: { markStaged?: boolean } = {},
+): StageRuntimeResult {
   if (!VERSION_PATTERN.test(source.version)) {
     throw new Error(`Invalid runtime version: ${source.version}`);
   }
@@ -365,7 +385,7 @@ export function installRuntime(dataDir: string, source: RuntimeSource): InstallR
   // Each build gets its own directory, named by version + content hash, so an
   // install never has to delete or overwrite a directory that may be current
   // or in use by a running worker. Old directories go only after `current`
-  // has moved off them (pruning below).
+  // has moved off them (pruning in activateRuntime).
   const expected = sourceManifestFiles(source);
   const buildId = `${source.version}+${buildHash(expected)}`;
   let versionDir = path.join(root, buildId);
@@ -377,7 +397,7 @@ export function installRuntime(dataDir: string, source: RuntimeSource): InstallR
     }
     const staging = path.join(root, `.staging-${buildId}-${randomUUID()}`);
     try {
-      stageRuntime(staging, source, expected);
+      copyIntoStaging(staging, source, expected);
       fs.renameSync(staging, versionDir);
       fsyncDirectory(root);
       copied = true;
@@ -385,19 +405,86 @@ export function installRuntime(dataDir: string, source: RuntimeSource): InstallR
       fs.rmSync(staging, { recursive: true, force: true });
     }
   }
-  const installedId = path.basename(versionDir);
+  const stagedId = path.basename(versionDir);
+  if (options.markStaged !== false) writeFileAtomic(path.join(root, STAGED_NAME), `${stagedId}\n`);
+  return { version: source.version, buildId: stagedId, versionDir, copied };
+}
+
+/**
+ * Make an already staged build current: `previous` ← the build the worker
+ * actually runs (the last one known to start), `current` ← buildId, then
+ * prune. Only the step right before a controlled restart should call this:
+ * switching early would let a later upgrade prune the running build and
+ * leave a never-run build as the rollback target (§4.3). Each file is written
+ * via temp + fsync + rename, so `current` always names a complete build.
+ */
+export function activateRuntime(
+  dataDir: string,
+  buildId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { keepPreviousWhenUnknown?: boolean } = {},
+): ActivateRuntimeResult {
+  const root = runtimeRoot(dataDir);
+  if (!VERSION_PATTERN.test(buildId) || !readManifest(path.join(root, buildId))) {
+    throw new Error(`Runtime build ${buildId} is not installed under ${root}`);
+  }
 
   const launcher = launcherPath(dataDir);
   writeFileAtomic(launcher, renderLauncher(), { mode: 0o755 });
 
   const before = readCurrentVersion(dataDir);
-  if (before !== installedId) {
-    if (before) writeFileAtomic(path.join(root, "previous"), `${before}\n`);
-    writeFileAtomic(path.join(root, "current"), `${installedId}\n`);
+  const previousBefore = readPreviousVersion(dataDir);
+  const running = runningServiceBuild(dataDir);
+  // Upgrades without a running worker to say which build starts: `current`
+  // may be one that never did (it failed before its first heartbeat). Keep
+  // the existing rollback target as `previous` — it was the running build
+  // when it was recorded — and keep `current` on disk too, since it may just
+  // as well have run fine before a clean stop. `connect install` keeps its
+  // plain previous ← current.
+  const unknownRun = options.keepPreviousWhenUnknown === true && !running;
+  let previous: string | undefined;
+  let holdBack: string | undefined;
+  if (before !== buildId) {
+    if (unknownRun && previousBefore && previousBefore !== buildId) {
+      previous = previousBefore;
+      holdBack = before;
+    } else {
+      previous = running && running !== buildId ? running : before;
+      if (previous) writeFileAtomic(path.join(root, "previous"), `${previous}\n`);
+    }
+    writeFileAtomic(path.join(root, "current"), `${buildId}\n`);
+  } else {
+    previous = previousBefore;
   }
-  const previous = before !== installedId ? before : readPreviousVersion(dataDir);
-  const pruned = pruneRuntimeVersions(dataDir, [installedId, previous]);
-  return { version: source.version, buildId: installedId, versionDir, launcher, copied, previous, pruned };
+  if (readStagedVersion(dataDir) === buildId) fs.rmSync(path.join(root, STAGED_NAME), { force: true });
+  const keep = [buildId, previous, holdBack];
+  const pruned = pruneRuntimeVersions(dataDir, keep, env);
+  return { launcher, previous, pruned };
+}
+
+/**
+ * Stage + activate: what `connect install` does. Its build is activated right
+ * away, so it is not recorded as staged — a pending upgrade's staged build
+ * stays protected from this install's prune.
+ */
+export function installRuntime(dataDir: string, source: RuntimeSource): InstallRuntimeResult {
+  const staged = stageRuntime(dataDir, source, { markStaged: false });
+  return { ...staged, ...activateRuntime(dataDir, staged.buildId) };
+}
+
+/**
+ * The build the worker service runs from, per its run/status.json, when that
+ * build is still on disk here. It is the one known to start, so it — not
+ * whatever `current` named last — is the rollback target.
+ */
+function runningServiceBuild(dataDir: string): string | undefined {
+  const runtimeDir = readWorkerStatus(dataDir)?.runtimeDir;
+  if (!runtimeDir) return undefined;
+  const root = realpathOrSelf(runtimeRoot(dataDir));
+  const resolved = realpathOrSelf(path.resolve(runtimeDir));
+  if (realpathOrSelf(path.dirname(resolved)) !== root) return undefined;
+  const name = path.basename(resolved);
+  return VERSION_PATTERN.test(name) && readManifest(resolved) ? name : undefined;
 }
 
 function buildHash(files: Record<string, string>): string {
@@ -430,7 +517,7 @@ function isInstalledCopyOf(versionDir: string, expected: Record<string, string>)
   return verifyRuntimeVersion(versionDir);
 }
 
-function stageRuntime(
+function copyIntoStaging(
   staging: string,
   source: RuntimeSource,
   expected: Record<string, string>,
@@ -498,8 +585,8 @@ function realpathOrSelf(target: string): string {
 
 /**
  * Remove version dirs not in the keep set: `keep` (the caller's, e.g. the
- * new build + rollback fallback), `current`, and every build a live process
- * still runs from (runtimeBuildsInUse).
+ * new build + rollback fallback), `current`, `staged`, and every build a live
+ * process still runs from (runtimeBuildsInUse).
  */
 export function pruneRuntimeVersions(
   dataDir: string,
@@ -510,6 +597,8 @@ export function pruneRuntimeVersions(
   const keepSet = new Set(keep.filter((value): value is string => Boolean(value)));
   const current = readCurrentVersion(dataDir);
   if (current) keepSet.add(current);
+  const staged = readStagedVersion(dataDir);
+  if (staged) keepSet.add(staged);
   for (const build of runtimeBuildsInUse(dataDir, env)) keepSet.add(build);
   const removed: string[] = [];
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
