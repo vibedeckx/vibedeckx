@@ -384,8 +384,8 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
   // refresh is async — for ~100–300ms after WS arrival the cached row still
   // holds the snippet, causing a brief snippet flash before the AI title
   // shows. Using the WS-delivered title as an optimistic override bridges
-  // that gap. Cleared once refresh syncs (or on session switch / timeout).
-  const [aiTitleOverride, setAiTitleOverride] = useState<{ sessionId: string; title: string } | null>(null);
+  // that gap. Cleared on session switch only — see the note below.
+  const [aiTitleOverride, setAiTitleOverride] = useState<{ sessionId: string; title: string; at: number } | null>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const onMarkerKeyDown = useMarkerKeyboardNav(messagesRef);
   const textareaWrapperRef = useRef<HTMLDivElement>(null);
@@ -466,7 +466,7 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     onTitleUpdated: (title: string, titleSessionId: string | null) => {
       const sid = titleSessionId ?? session?.id;
       if (sid && title) {
-        setAiTitleOverride({ sessionId: sid, title });
+        setAiTitleOverride({ sessionId: sid, title, at: Date.now() });
         onSessionTitleUpdated?.(sid, title);
       }
       setTitleRefreshKey((k) => k + 1);
@@ -711,17 +711,10 @@ export const AgentConversation = forwardRef<AgentConversationHandle, AgentConver
     }
   }, [session?.id, aiTitleOverride]);
 
-  // Safety net: drop the override after a short window. By then the session
-  // list refresh has long completed; keeping it longer would mask manual
-  // renames performed right after AI generation.
-  useEffect(() => {
-    if (!aiTitleOverride) return;
-    const captured = aiTitleOverride;
-    const timer = setTimeout(() => {
-      setAiTitleOverride((prev) => (prev === captured ? null : prev));
-    }, 5000);
-    return () => clearTimeout(timer);
-  }, [aiTitleOverride]);
+  // No expiry timer on the override: it used to be dropped after 5s, and when
+  // the list refresh was slower than that (or failed) the trigger fell back to
+  // the timestamp for good. A manual rename can't be masked by it — the
+  // dropdown's own pushed-title map outranks the override.
 
   // Safety net for pendingTitleSessionId: cleared by `onTitleUpdated` in the
   // happy path, but if /message ever fails (or the agent crashes before the

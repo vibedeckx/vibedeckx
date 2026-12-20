@@ -32,6 +32,7 @@ import {
   api,
   type BranchSessionSummary,
 } from "@/lib/api";
+import { useGlobalEventStream } from "@/hooks/global-event-stream";
 
 // How long after creation we assume a session's AI title may still be
 // generating. Within this window an untitled session shows the "Generating
@@ -39,6 +40,18 @@ import {
 // untitled and shows its timestamp. Comfortably above the ~1–2s typical
 // generation latency and aligned with the parent's pending-title safety net.
 const TITLE_GENERATION_WINDOW_MS = 30_000;
+
+// While the trigger is still waiting on a title, refetch the list once after
+// this long. Both push channels (global SSE `session:title`, per-session WS
+// `titleUpdated`) are one-shot and unreplayed, so if both missed — or the list
+// request that would have carried the title was slow or failed — this is the
+// only path left that can recover it before the loader times out.
+const TITLE_FALLBACK_REFETCH_MS = 8_000;
+
+/** Client clock for ordering pushed titles against list requests. */
+function clientNow(): number {
+  return Date.now();
+}
 
 /** Identity of the workspace a fetched session list belongs to. */
 function workspaceListKey(projectId: string, branch: string | null): string {
@@ -60,7 +73,7 @@ interface SessionHistoryDropdownProps {
    *  hold the older snippet title. Used as an optimistic display value to
    *  bridge the gap between WS arrival and the async list refresh — without
    *  it the snippet briefly flashes before the AI title settles in. */
-  aiTitleOverride?: { sessionId: string; title: string } | null;
+  aiTitleOverride?: { sessionId: string; title: string; at?: number } | null;
   onSwitch: (sessionId: string) => void;
   onDelete?: (sessionId: string, remaining: BranchSessionSummary[]) => void;
 }
@@ -111,6 +124,35 @@ export function SessionHistoryDropdown({
   // the trigger doesn't flash the created_at timestamp while generation runs.
   const [awaitingTitleId, setAwaitingTitleId] = useState<string | null>(null);
 
+  // Titles pushed to this window, keyed by session id, independent of the
+  // fetched list. The global `session:title` event is the reliable carrier: its
+  // SSE stream is already open when a session is created, whereas the session's
+  // own WS (the `titleUpdated` → `aiTitleOverride` path) can still be
+  // connecting when a fast title lands, and that broadcast is never replayed.
+  // Both are sent only after the title is persisted, so an entry here is
+  // final — it is shown immediately and never waits for the list to confirm it.
+  // A `null` title is one the user cleared.
+  //
+  // Newest wins against the list: each entry carries when it reached this
+  // client (`at`), the list carries when its request was SENT
+  // (`listRequestedAt`). A list requested before the event can't revert the
+  // title; one requested after it is authoritative and corrects an entry made
+  // stale by an event this window missed (e.g. a rename in another window
+  // while this one's SSE was down).
+  const [liveTitles, setLiveTitles] = useState<Record<string, { title: string | null; at: number }>>({});
+  const [listRequestedAt, setListRequestedAt] = useState(0);
+  const liveTitlesRef = useRef(liveTitles);
+  useEffect(() => {
+    liveTitlesRef.current = liveTitles;
+  }, [liveTitles]);
+  useGlobalEventStream((event) => {
+    if (event.type !== "session:title" || typeof event.sessionId !== "string") return;
+    const sessionId = event.sessionId;
+    const trimmed = typeof event.title === "string" ? event.title.trim() : "";
+    const at = Date.now();
+    setLiveTitles((prev) => ({ ...prev, [sessionId]: { title: trimmed || null, at } }));
+  });
+
   // `reloadToken` is the explicit "re-fetch the list now" signal, bumped only
   // from user events (opening the menu, the Refresh item). Funnelling event
   // refetches through one token — rather than each event/effect calling
@@ -143,10 +185,12 @@ export function SessionHistoryDropdown({
 
   useEffect(() => {
     let ignore = false;
+    const requestedAt = Date.now();
     listBranchSessions(projectId, branch)
       .then((data) => {
         if (ignore) return;
         setSessions(data.sessions);
+        setListRequestedAt(requestedAt);
         setSettledKey(workspaceListKey(projectId, branch));
       })
       .catch((e) => {
@@ -186,10 +230,12 @@ export function SessionHistoryDropdown({
     missingSessionReloadRef.current = currentSessionId;
     const healingId = currentSessionId;
     let ignore = false;
+    const requestedAt = Date.now();
     listBranchSessions(projectId, branch)
       .then((data) => {
         if (ignore) return;
         setSessions(data.sessions);
+        setListRequestedAt(requestedAt);
         setSettledKey(workspaceListKey(projectId, branch));
         // A self-healed row that landed without a title is a freshly
         // created/surfaced session whose AI title generation is still in
@@ -199,7 +245,8 @@ export function SessionHistoryDropdown({
         const landed = data.sessions.find((s) => s.id === healingId);
         const titled =
           !!landed &&
-          (aiTitleOverride?.sessionId === landed.id ||
+          (!!liveTitlesRef.current[landed.id]?.title ||
+            aiTitleOverride?.sessionId === landed.id ||
             !!(landed.title && landed.title.trim().length > 0));
         if (landed && !titled) setAwaitingTitleId(healingId);
       })
@@ -226,20 +273,15 @@ export function SessionHistoryDropdown({
     }, TITLE_GENERATION_WINDOW_MS);
     return () => clearTimeout(timer);
   }, [awaitingTitleId]);
-  useEffect(() => {
-    if (!awaitingTitleId) return;
-    const captured = awaitingTitleId;
-    const timer = setTimeout(() => {
-      setAwaitingTitleId((prev) => (prev === captured ? null : prev));
-    }, TITLE_GENERATION_WINDOW_MS);
-    return () => clearTimeout(timer);
-  }, [awaitingTitleId]);
 
   const handleRename = async (id: string, next: string) => {
     const title = next.trim().length > 0 ? next.trim() : null;
     try {
       await renameSession(id, title);
       setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)));
+      // Outrank any earlier pushed title (e.g. the AI one) for this session.
+      const at = clientNow();
+      setLiveTitles((prev) => ({ ...prev, [id]: { title, at } }));
       setEditingId(null);
       toast.success("Renamed");
     } catch (e) {
@@ -278,11 +320,23 @@ export function SessionHistoryDropdown({
     }
   };
 
+  // The title to show for a session. The newest pushed value — a global
+  // `session:title` event, the user's own rename, or the WS-delivered AI
+  // title — wins over the list unless the list was requested after it.
+  const resolvedTitle = (sessionId: string, row?: BranchSessionSummary): string | null => {
+    const live = liveTitles[sessionId];
+    const ws =
+      aiTitleOverride && aiTitleOverride.sessionId === sessionId
+        ? { title: aiTitleOverride.title, at: aiTitleOverride.at ?? 0 }
+        : undefined;
+    const pushed = live && ws ? (ws.at > live.at ? ws : live) : (live ?? ws);
+    if (pushed && (!row || pushed.at >= listRequestedAt)) return pushed.title;
+    return row?.title && row.title.trim().length > 0 ? row.title : null;
+  };
+
   const label = (s: BranchSessionSummary): string => {
-    if (aiTitleOverride && aiTitleOverride.sessionId === s.id) {
-      return aiTitleOverride.title;
-    }
-    if (s.title && s.title.trim().length > 0) return s.title;
+    const title = resolvedTitle(s.id, s);
+    if (title) return title;
     return s.updated_at
       ? new Date(s.updated_at).toLocaleString()
       : new Date(s.created_at).toLocaleString();
@@ -291,11 +345,9 @@ export function SessionHistoryDropdown({
   const isTitlePending = (sessionId: string) =>
     pendingTitleSessionId !== null && pendingTitleSessionId === sessionId;
 
-  // Does this session have a displayable title yet? (Either a persisted title
-  // or the optimistic WS-delivered override.)
-  const hasResolvedTitle = (s: BranchSessionSummary): boolean =>
-    aiTitleOverride?.sessionId === s.id ||
-    !!(s.title && s.title.trim().length > 0);
+  // Does this session have a displayable title yet? (Pushed, WS-delivered, or
+  // persisted in the list.)
+  const hasResolvedTitle = (s: BranchSessionSummary): boolean => !!resolvedTitle(s.id, s);
 
   // Show the "Generating title…" loader (instead of the bare timestamp) while a
   // session has no resolved title yet AND a title is still incoming — either the
@@ -315,16 +367,34 @@ export function SessionHistoryDropdown({
   // and the trigger would fall through to "History". Once the row lands but is
   // still untitled, `isAwaitingTitle` keeps the loader up (rather than flashing
   // the timestamp) until its AI title arrives.
+  // A title that has already arrived is shown even before the list lands.
+  const currentTitle = currentSessionId !== null ? resolvedTitle(currentSessionId, currentSession) : null;
   const triggerPending =
     currentSessionId !== null &&
+    !currentTitle &&
     (!currentSession || isAwaitingTitle(currentSession));
   // No currentSessionId → user is in the placeholder state after clicking
   // New Conversation; show "New Session" rather than "History".
-  const triggerLabel = currentSession
-    ? label(currentSession)
-    : currentSessionId === null
-      ? "New Session"
-      : "History";
+  const triggerLabel = currentTitle
+    ?? (currentSession
+      ? label(currentSession)
+      : currentSessionId === null
+        ? "New Session"
+        : "History");
+
+  // Last resort while the trigger waits: refetch once per session. The timer
+  // is cancelled the moment a title arrives (triggerPending goes false).
+  const fallbackRefetchRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!triggerPending || currentSessionId === null) return;
+    if (fallbackRefetchRef.current === currentSessionId) return;
+    const sessionId = currentSessionId;
+    const timer = setTimeout(() => {
+      fallbackRefetchRef.current = sessionId;
+      reload();
+    }, TITLE_FALLBACK_REFETCH_MS);
+    return () => clearTimeout(timer);
+  }, [triggerPending, currentSessionId, reload]);
   const triggerTitle = triggerPending ? "Generating title…" : triggerLabel;
 
   return (
@@ -455,7 +525,7 @@ export function SessionHistoryDropdown({
                       onClick={(e) => {
                         e.stopPropagation();
                         setEditingId(s.id);
-                        setEditingValue(s.title ?? "");
+                        setEditingValue(resolvedTitle(s.id, s) ?? "");
                       }}
                       className="p-1 hover:bg-muted rounded"
                     >
