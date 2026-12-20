@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { EXIT_UPGRADE_RESTART } from "./connect-runtime.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   clearStopMarker,
@@ -40,7 +41,7 @@ const dir = ${JSON.stringify(dataDir)};
 const log = (line) => fs.appendFileSync(path.join(dir, "events.log"), line + "\\n");
 log("start " + process.pid + " " + (process.env.VIBEDECKX_SUPERVISOR || ""));
 const exitNext = path.join(dir, "exit-next");
-if (fs.existsSync(exitNext)) { fs.unlinkSync(exitNext); log("exit"); process.exit(0); }
+if (fs.existsSync(exitNext)) { const code = Number(fs.readFileSync(exitNext, "utf8") || 0); fs.unlinkSync(exitNext); log("exit"); process.exit(code); }
 if (fs.existsSync(path.join(dir, "ignore-eof"))) { process.stdin.resume(); setInterval(() => {}, 1000); }
 else { process.stdin.on("end", () => { log("eof"); process.exit(0); }); process.stdin.resume(); }
 `,
@@ -145,6 +146,15 @@ describe("runSupervise", () => {
     // Graceful: the worker saw its stdin close, and was not restarted.
     expect(events().at(-1)).toBe("eof");
     expect(await sendSuperviseCommand(dataDir, "ping")).toBeUndefined();
+  });
+
+  it("restarts at once, without backoff, after an upgrade exit", async () => {
+    fs.writeFileSync(path.join(dataDir, "exit-next"), String(EXIT_UPGRADE_RESTART));
+    // A crash would wait a minute; the upgrade exit must not.
+    const supervised = runSupervise({ dataDir, resolveWorker: fakeWorker, backoff: () => 60_000 });
+    await waitFor(() => events().filter((line) => line.startsWith("start")).length >= 2, 5_000);
+    expect(await sendSuperviseCommand(dataDir, "quit")).toBe("ok");
+    expect(await supervised).toBe(0);
   });
 
   it("does not start the worker while the rollback guard fails, and starts it once the guard succeeds", async () => {

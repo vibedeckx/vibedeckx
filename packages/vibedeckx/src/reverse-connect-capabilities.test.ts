@@ -395,9 +395,7 @@ describe("reverse-connect capability registry", () => {
     expect(Object.keys(CONTROL_FRAME_CONTRACT).sort()).toMatchSnapshot();
   });
 
-  it("the self-upgrade marker is not reported before the worker acts on upgrade_policy", () => {
-    // Auto-upgrade task 5 ships the reconcile loop and flips this; until then a
-    // worker claiming it would get policies it silently ignores.
-    expect(WORKER_CAPABILITY_KEYS).not.toContain(SELF_UPGRADE_CAPABILITY);
+  it("reports the self-upgrade marker: the worker acts on upgrade_policy (worker-upgrade-reconciler.ts)", () => {
+    expect(WORKER_CAPABILITY_KEYS).toContain(SELF_UPGRADE_CAPABILITY);
   });
 });

@@ -140,6 +140,7 @@ export class ProcessManager {
   private storage: Storage;
   private eventBus: EventBus | null = null;
   private terminalCounter = 0;
+  private finishListeners = new Set<(processId: string) => void>();
 
   constructor(storage: Storage) {
     this.storage = storage;
@@ -272,6 +273,23 @@ export class ProcessManager {
   private appendFinished(processId: string, rp: RunningProcess, msg: LogMessage): void {
     this.flushPending(processId, rp);
     this.appendLog(processId, rp, msg);
+    for (const listener of [...this.finishListeners]) {
+      try {
+        listener(processId);
+      } catch (error) {
+        console.warn(`[ProcessManager] finish listener failed:`, error);
+      }
+    }
+  }
+
+  /**
+   * Called after any process — executor or terminal — finishes. Terminals
+   * have no event-bus event of their own; the worker's upgrade idle check
+   * needs to hear about them too.
+   */
+  onProcessFinished(listener: (processId: string) => void): () => void {
+    this.finishListeners.add(listener);
+    return () => this.finishListeners.delete(listener);
   }
 
   /**
@@ -765,10 +783,13 @@ export class ProcessManager {
     runningProcess.stopRequested = true;
     let killed = false;
     if (runningProcess.isPty) {
-      // For PTY processes, kill the process group to ensure all children are terminated
+      // For PTY processes, kill the process group to ensure all children are terminated.
+      // An interactive terminal gets SIGHUP — what closing a terminal sends:
+      // an interactive shell ignores SIGTERM, so it (and the worker's idle
+      // check for upgrades) would outlive the close.
       const ptyProcess = runningProcess.process as IPty;
       const pid = ptyProcess.pid;
-      killed = this.killProcessGroup(pid);
+      killed = runningProcess.isTerminal ? killProcessTree(pid, "SIGHUP") : this.killProcessGroup(pid);
       if (!killed) {
         // Fallback to node-pty's kill method
         ptyProcess.kill();

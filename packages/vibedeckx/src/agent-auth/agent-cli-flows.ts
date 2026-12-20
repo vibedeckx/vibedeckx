@@ -7,7 +7,7 @@
  * two route plugins (whichever registers first creates it).
  */
 import type { FastifyInstance } from "fastify";
-import type { AgentType } from "../agent-types.js";
+import { AGENT_TYPES, type AgentType } from "../agent-types.js";
 
 export type AgentCliFlowKind = "login" | "install";
 
@@ -26,6 +26,14 @@ export class AgentCliFlowRegistry {
       if (flowId) return { kind: k, flowId };
     }
     return null;
+  }
+
+  /** Whether any install or sign-in is live on this worker, for any agent. */
+  anyLive(): boolean {
+    for (const runningFor of this.sources.values()) {
+      if (AGENT_TYPES.some((agentType) => runningFor(agentType) !== null)) return true;
+    }
+    return false;
   }
 }
 

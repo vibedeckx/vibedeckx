@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import { drainingRefusal } from "../worker-drain.js";
 import fp from "fastify-plugin";
 import WebSocket from "ws";
 import {
@@ -603,6 +604,12 @@ const routes: FastifyPluginAsync = async (fastify) => {
           try {
             const message = JSON.parse(data.toString()) as AgentWsInput;
             if (message.type === "user_message") {
+              // A worker restarting into an upgrade starts no new turn, even on
+              // a socket opened before the drain (worker-drain.ts).
+              if (fastify.workerDrain?.isDraining) {
+                socket.send(JSON.stringify(drainingRefusal()));
+                return;
+              }
               fastify.agentSessionManager.sendUserMessage(sessionId, message.content).catch((err) => {
                 console.error(`[AgentWS] Failed to send user message for ${sessionId}:`, err);
               });

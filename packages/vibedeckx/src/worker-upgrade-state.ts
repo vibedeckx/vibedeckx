@@ -5,8 +5,8 @@
  *
  * It outlives any single tunnel connection (the connection supervisor
  * replaces clients), so the report survives reconnects and the current
- * client re-sends it whenever it changes. The reconcile loop that acts on
- * policies is auto-upgrade task 5; until then the policy is only recorded.
+ * client re-sends it whenever it changes. WorkerUpgradeReconciler acts on
+ * the policies.
  */
 import type {
   UpgradePolicyFrame,

@@ -5,7 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { connectConfigDir, INSTALL_MODE_ENV, SUPERVISOR_ENV } from "./connect-config.js";
-import { readCurrentVersion, runtimeNodePath, runtimeRoot } from "./connect-runtime.js";
+import { EXIT_UPGRADE_RESTART, readCurrentVersion, runtimeNodePath, runtimeRoot } from "./connect-runtime.js";
 import { guardRuntimeStart } from "./connect-rollback.js";
 import { EXIT_DATABASE_TOO_NEW } from "./storage/schema-generation.js";
 import { writeFileAtomic } from "./utils/atomic-file.js";
@@ -28,6 +28,7 @@ export const SUPERVISOR_NAME = "task-scheduler";
 
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
+const UPGRADE_RESTART_DELAY_MS = 500;
 /** A worker that stayed up this long resets the backoff. */
 const STABLE_AFTER_MS = 10_000;
 /** The worker's own shutdown force-exits after 5 s; allow for that and more. */
@@ -300,8 +301,12 @@ export async function runSupervise(options: SuperviseOptions): Promise<number> {
       // A database from a newer build stays that way until someone upgrades
       // (which restarts us): retry at the slowest pace.
       const tooNew = child.exitCode === EXIT_DATABASE_TOO_NEW;
-      const delay = tooNew ? BACKOFF_MAX_MS : (options.backoff ?? nextBackoffMs)(failures);
-      failures += 1;
+      // The worker activated an upgrade and asks to be started on it
+      // (worker-auto-upgrade-design §5.4): no backoff, not a failure.
+      const upgrade = child.exitCode === EXIT_UPGRADE_RESTART;
+      const delay = upgrade ? UPGRADE_RESTART_DELAY_MS : tooNew ? BACKOFF_MAX_MS : (options.backoff ?? nextBackoffMs)(failures);
+      if (upgrade) failures = 0;
+      else failures += 1;
       log(`worker ${how}; restarting in ${delay / 1000}s`);
       restartTimer = setTimeout(startWorker, delay);
     };

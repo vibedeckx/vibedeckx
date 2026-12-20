@@ -252,13 +252,15 @@ export const AGENT_INSTALL_NPX_CAPABILITY = "http:PUT /api/agent-install/:param/
 /**
  * The worker acts on `upgrade_policy` frames: it stages, waits for idle,
  * activates and rolls back on its own (.dev/worker-auto-upgrade-design.md §9).
- * The hub sends `upgrade_policy` only to workers reporting it. Not reported
- * yet: the worker-side reconcile loop (auto-upgrade task 5) adds it to
- * WORKER_FEATURE_CAPABILITIES when it ships, so no worker claims an ability
- * it does not have.
+ * The hub sends `upgrade_policy` only to workers reporting it
+ * (worker-upgrade-reconciler.ts).
  */
 export const SELF_UPGRADE_CAPABILITY = "self-upgrade:v1";
-export const WORKER_FEATURE_CAPABILITIES: readonly string[] = [AGENT_AUTH_CAPABILITY, AGENT_INSTALL_CAPABILITY];
+export const WORKER_FEATURE_CAPABILITIES: readonly string[] = [
+  AGENT_AUTH_CAPABILITY,
+  AGENT_INSTALL_CAPABILITY,
+  SELF_UPGRADE_CAPABILITY,
+];
 
 export const WORKER_CAPABILITY_KEYS = [...Object.keys(WORKER_CAPABILITIES), ...WORKER_FEATURE_CAPABILITIES];
 

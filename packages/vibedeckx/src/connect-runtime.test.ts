@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { HeartbeatWriter } from "./connect-heartbeat.js";
 import {
   activateRuntime,
+  discardStagedRuntime,
   installRuntime,
   readStagedVersion,
   stageRuntime,
@@ -318,6 +319,31 @@ describe("stageRuntime / activateRuntime", () => {
     expect(readCurrentVersion(dataDir)).toBe(staged.buildId);
     expect(readStagedVersion(dataDir)).toBeUndefined();
     expect(activated.previous).toMatch(/^1\.2\.0\+/);
+  });
+
+  it("discards an abandoned staged build, but never current or previous", () => {
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", "");
+    const a = installRuntime(dataDir, fakeRelease("1.0.0"));
+    const b = installRuntime(dataDir, fakeRelease("1.1.0"));
+    const staged = stageRuntime(dataDir, fakeRelease("1.2.0"));
+
+    expect(discardStagedRuntime(dataDir, staged.buildId)).toBe(true);
+    expect(readStagedVersion(dataDir)).toBeUndefined();
+    expect(versionDirs()).not.toContain(staged.buildId);
+
+    expect(discardStagedRuntime(dataDir, b.buildId)).toBe(false);
+    expect(discardStagedRuntime(dataDir, a.buildId)).toBe(false);
+    expect(versionDirs()).toEqual(expect.arrayContaining([a.buildId, b.buildId]));
+  });
+
+  it("keeps a build that a newer attempt staged again", () => {
+    vi.stubEnv("VIBEDECKX_RUNTIME_DIR", "");
+    installRuntime(dataDir, fakeRelease("1.0.0"));
+    const old = stageRuntime(dataDir, fakeRelease("1.2.0"));
+    const newer = stageRuntime(dataDir, fakeRelease("1.3.0"));
+    expect(discardStagedRuntime(dataDir, old.buildId)).toBe(true);
+    expect(readStagedVersion(dataDir)).toBe(newer.buildId);
+    expect(versionDirs()).toContain(newer.buildId);
   });
 
   it("makes the build the worker runs the rollback target", () => {

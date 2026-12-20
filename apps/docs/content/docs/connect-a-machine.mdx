@@ -131,7 +131,9 @@ On Windows the worker's logs are in `%USERPROFILE%\.vibedeckx\logs`: `vibedeckx.
 
 ### Upgrading the worker
 
-The worker does not upgrade itself. When `vibedeckx connect status --check-update` reports an update, run:
+A worker installed as a service (`connect install`) can upgrade itself when the Vibedeckx server rolls out a new version to it. It downloads and checks the new version in the background while it keeps working. It switches over only when the machine is idle: no agent is in the middle of a turn, no executor or terminal is running, and no agent install or sign-in is in progress. Then it restarts on the new version. Agents that were idle between turns pick up where they left off on your next message. During the few seconds of the restart, requests that would start work (a new message, session, executor or terminal) are refused with a "try again" error; viewing stays available until the worker goes down. A worker started by hand, or in Docker, never upgrades itself. To turn self-upgrades off on one machine, set `VIBEDECKX_NO_SELF_UPGRADE=1` in the worker's environment.
+
+To upgrade by hand, for example when `vibedeckx connect status --check-update` reports an update, run:
 
 ```bash
 vibedeckx connect upgrade

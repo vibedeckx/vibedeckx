@@ -37,6 +37,8 @@ import { BUILTIN_WORKER_SUPERVISOR } from "./builtin-worker.js";
 import { readPackageVersion } from "./utils/package-version.js";
 import { redactErrorSecret } from "./secret-redaction.js";
 import { initialUpgradeReport, WorkerUpgradeState } from "./worker-upgrade-state.js";
+import { isActivityEvent, workerBusyReason, WorkerUpgradeReconciler } from "./worker-upgrade-reconciler.js";
+import { EXIT_UPGRADE_RESTART } from "./connect-runtime.js";
 
 export interface RunConnectWorkerOptions {
   dataDir: string;
@@ -100,6 +102,7 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
   let storage: Awaited<ReturnType<typeof createSqliteStorage>> | undefined;
   let server: Awaited<ReturnType<typeof createServer>> | undefined;
   let connection: ConnectionSupervisor | undefined;
+  let reconciler: WorkerUpgradeReconciler | undefined;
   let stopping = false;
 
   const closeResources = async (): Promise<unknown[]> => {
@@ -111,6 +114,7 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
         errors.push(error);
       }
     };
+    await attempt(() => reconciler?.stop());
     await attempt(() => connection?.stop());
     await attempt(() => server?.close());
     await attempt(() => storage?.close());
@@ -125,28 +129,31 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
     return errors;
   };
 
-  const cleanup = async (): Promise<void> => {
+  // `exitCode` set: a controlled restart into an activated upgrade — exit
+  // with it whatever happens, so the supervisor starts the new build.
+  const cleanup = async (exitCode?: number): Promise<void> => {
     if (stopping) {
+      if (exitCode !== undefined) return;
       console.log("\nForce exiting...");
       process.exit(1);
     }
     stopping = true;
-    console.log("\nShutting down...");
+    console.log(exitCode === undefined ? "\nShutting down..." : "\nRestarting into the new build...");
     const forceExit = setTimeout(() => {
       console.log("Shutdown timed out, force exiting...");
-      process.exit(1);
+      process.exit(exitCode ?? 1);
     }, 5000);
     forceExit.unref();
     const cleanupErrors = await closeResources();
     for (const error of cleanupErrors) {
       process.stderr.write(`Error during shutdown: ${redactErrorSecret(error, secret())}\n`);
     }
-    process.exit(cleanupErrors.length === 0 ? 0 : 1);
+    process.exit(exitCode ?? (cleanupErrors.length === 0 ? 0 : 1));
   };
   // Registered before startup so a stop during a long wait (e.g. for config)
   // still releases the lock and run state cleanly.
-  process.on("SIGINT", cleanup);
-  process.on("SIGTERM", cleanup);
+  process.on("SIGINT", () => void cleanup());
+  process.on("SIGTERM", () => void cleanup());
   // Windows has no SIGTERM: `connect supervise` asks for a graceful stop by
   // closing our stdin. A hub's built-in worker does the same on every
   // platform, which also covers the hub dying without a chance to signal us.
@@ -242,6 +249,34 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
       forceRepin: options.force,
       failFast,
     });
+    // Acts on the hub's upgrade_policy (worker-auto-upgrade-design §5). Only
+    // a supervised service install upgrades itself: the restart is an exit
+    // that the service manager answers by starting the activated build.
+    const drain = instance.workerDrain;
+    if (drain) {
+      const eventBus = instance.eventBus;
+      reconciler = new WorkerUpgradeReconciler({
+        dataDir,
+        runningVersion: readPackageVersion(),
+        state: upgrade,
+        drain,
+        env,
+        supervised: supervisor !== undefined && supervisor !== BUILTIN_WORKER_SUPERVISOR,
+        busyReason: () => workerBusyReason(instance),
+        onActivityChange: (listener) => {
+          const offEvents = eventBus.subscribe((event) => {
+            if (isActivityEvent(event.type)) listener();
+          });
+          const offProcesses = instance.processManager.onProcessFinished(() => listener());
+          return () => {
+            offEvents();
+            offProcesses();
+          };
+        },
+        restart: () => void cleanup(EXIT_UPGRADE_RESTART),
+      });
+      reconciler.start();
+    }
     await connection.start();
     if (options.daemonChild.isDaemonChild) notifyDaemonParentReady();
     console.log(`Connecting to ${hubUrl}...`);

@@ -58,6 +58,7 @@ import notificationRoutes from "./routes/notification-routes.js";
 import notificationOutboxRoutes from "./routes/notification-outbox-routes.js";
 import { getAuth, clerkClient } from "@clerk/fastify";
 import { getLogger } from "./logger.js";
+import { registerWorkerDrainGate } from "./worker-drain.js";
 import { registerTraceContext } from "./trace-context-hooks.js";
 import "./server-types.js";
 import { startWorkerLoopbackListener, type WorkerLoopbackListener } from "./builtin-worker-listener.js";
@@ -357,6 +358,10 @@ export const createServer = async (opts: {
     }
     done();
   });
+
+  // A worker about to restart into an upgrade turns away work-starting
+  // requests with a retryable 503 (worker-drain.ts).
+  if (acceptRemote) registerWorkerDrainGate(server);
 
   // Gate remote-provider endpoints behind acceptRemote (connect mode). In Server mode
   // these endpoints are not exposed at all (404), preventing other Servers

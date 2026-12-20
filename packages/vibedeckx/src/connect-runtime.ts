@@ -44,6 +44,16 @@ export const ROLLBACK_RECORD_NAME = "rollback";
 export const ROLLBACK_RESTORED_NAME = "rollback-restored";
 /** Unverified starts a build gets; the start after that rolls back. */
 export const MAX_UNVERIFIED_STARTS = 3;
+/**
+ * A worker exits with this to be restarted into a just-activated build
+ * (worker-auto-upgrade-design §5.4). Every supervisor restarts on any exit —
+ * systemd `Restart=always`, launchd `KeepAlive`, `connect supervise` — and
+ * one in our own cgroup must not call `systemctl restart` (KillMode would
+ * take the caller down mid-call). A code of its own keeps it apart from a
+ * crash in logs, and lets `connect supervise` restart without backoff.
+ * 75 = EX_TEMPFAIL.
+ */
+export const EXIT_UPGRADE_RESTART = 75;
 /** Under <data-dir>/backups/pre-upgrade/: the build the backup was taken for. */
 export const PRE_UPGRADE_BACKUP_BUILD_FILE = "build";
 
@@ -566,6 +576,30 @@ export function activateRuntime(
   const keep = [buildId, previous, holdBack];
   const pruned = pruneRuntimeVersions(dataDir, keep, env);
   return { launcher, previous, pruned };
+}
+
+/**
+ * Give up on a staged build that will not be activated (an abandoned upgrade,
+ * §3.6): forget it in runtime/staged, and delete its directory unless it is
+ * `current`, `previous`, still staged (a newer attempt re-staged the same
+ * build), or a live process runs from it.
+ */
+export function discardStagedRuntime(
+  dataDir: string,
+  buildId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (!VERSION_PATTERN.test(buildId)) return false;
+  const root = runtimeRoot(dataDir);
+  if (readStagedVersion(dataDir) === buildId) fs.rmSync(path.join(root, STAGED_NAME), { force: true });
+  const keep = new Set([readCurrentVersion(dataDir), readPreviousVersion(dataDir), readStagedVersion(dataDir), ...runtimeBuildsInUse(dataDir, env)]);
+  if (keep.has(buildId)) return false;
+  try {
+    fs.rmSync(path.join(root, buildId), { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
