@@ -6,6 +6,10 @@ import path from "path";
 import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
 import remoteServerRoutes, { primeNpmLatestCacheForTests } from "./remote-server-routes.js";
+import { WorkerUpgradeDispatcher } from "../worker-upgrade-dispatcher.js";
+import { SELF_UPGRADE_CAPABILITY } from "../reverse-connect-capabilities.js";
+import { updateWorkerRollout } from "../worker-upgrade-target.js";
+import type { UpgradePolicyFrame } from "../reverse-connect-types.js";
 
 describe("PUT /api/remote-servers/:id cross-remote access", () => {
   let app: FastifyInstance;
@@ -252,7 +256,9 @@ describe("GET /api/remote-servers worker upgrade annotation", () => {
     storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
     app = Fastify();
     app.decorate("storage", storage);
-    app.decorate("reverseConnectManager", { isConnected: () => false } as never);
+    const manager = { isConnected: () => false, connectedServerIds: () => [], sendControlFrame: () => false };
+    app.decorate("reverseConnectManager", manager as never);
+    app.decorate("workerUpgrades", new WorkerUpgradeDispatcher({ storage, manager, env: {} }));
     await app.register(remoteServerRoutes);
     await app.ready();
   });
@@ -283,5 +289,164 @@ describe("GET /api/remote-servers worker upgrade annotation", () => {
     expect(byName.current.worker_update_status).toBe("current");
     expect(byName.silent.worker_update_status).toBe("unreported");
     expect(byName.silent.connect_token).toBeUndefined();
+  });
+});
+
+describe("worker auto-upgrade user API", () => {
+  let app: FastifyInstance;
+  let storage: Storage;
+  let dir: string;
+  let box: string;
+  let theirs: string;
+  let connected: Set<string>;
+  let sent: Array<{ id: string; frame: UpgradePolicyFrame }>;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(path.join(tmpdir(), "vdx-rsr-upg-"));
+    storage = await createSqliteStorage(path.join(dir, "test.sqlite"));
+    connected = new Set();
+    sent = [];
+    box = (await storage.remoteServers.create({ name: "box" }, "local")).id;
+    theirs = (await storage.remoteServers.create({ name: "theirs" }, "someone-else")).id;
+    for (const id of [box, theirs]) {
+      await storage.remoteServers.updateWorkerVersion(id, "0.3.65", [SELF_UPGRADE_CAPABILITY]);
+      await storage.remoteServers.updateWorkerUpgradeReport(id, { installMode: "native-service", upgrade: { state: "idle" } });
+      connected.add(id);
+    }
+    await updateWorkerRollout(storage, (r) => ({ ...r, stableVersion: "0.3.69" }));
+
+    const manager = {
+      isConnected: (id: string) => connected.has(id),
+      connectedServerIds: () => [...connected],
+      sendControlFrame: (id: string, frame: UpgradePolicyFrame) => {
+        if (!connected.has(id)) return false;
+        sent.push({ id, frame });
+        return true;
+      },
+    };
+    app = Fastify();
+    app.decorate("storage", storage);
+    app.decorate("reverseConnectManager", manager as never);
+    app.decorate("workerUpgrades", new WorkerUpgradeDispatcher({ storage, manager, env: {}, getLatest: () => "0.3.70" }));
+    await app.register(remoteServerRoutes);
+    await app.ready();
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await storage.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const upgrade = (id: string, payload: unknown) =>
+    app.inject({ method: "POST", url: `/api/remote-servers/${id}/upgrade`, payload: payload as object });
+
+  it("lists the auto-upgrade fields but never the ring or the raw request", async () => {
+    await storage.remoteServers.setUpgradeChannel(box, "canary");
+    await storage.remoteServers.setUpgradeRequest(box, { targetVersion: "0.3.70", requestedAt: 1 });
+    const res = await app.inject({ method: "GET", url: "/api/remote-servers" });
+    const [row] = res.json() as Array<Record<string, unknown>>;
+    expect(res.json()).toHaveLength(1); // scoped: "theirs" is not listed
+    expect(row.auto_upgrade).toBe(true);
+    expect(row.worker_install_mode).toBe("native-service");
+    expect(row.worker_upgrade_state).toEqual({ state: "idle" });
+    expect(row.self_upgrade_supported).toBe(true);
+    expect(row.upgrade_target_version).toBe("0.3.70"); // the canary ring's target
+    expect(row).not.toHaveProperty("upgrade_channel");
+    expect(row).not.toHaveProperty("upgrade_request");
+  });
+
+  it("omits the target when the stable ring has nothing confirmed", async () => {
+    await updateWorkerRollout(storage, (r) => ({ haltedVersions: r.haltedVersions }));
+    const [row] = (await app.inject({ method: "GET", url: "/api/remote-servers" })).json() as Array<Record<string, unknown>>;
+    expect(row).not.toHaveProperty("upgrade_target_version");
+  });
+
+  it("PUT autoUpgrade persists the switch and re-sends the policy", async () => {
+    const res = await app.inject({ method: "PUT", url: `/api/remote-servers/${box}`, payload: { autoUpgrade: false } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().auto_upgrade).toBe(false);
+    expect(res.json()).not.toHaveProperty("upgrade_channel");
+    expect((await storage.remoteServers.getById(box))!.auto_upgrade).toBe(false);
+    expect(sent).toEqual([{ id: box, frame: { type: "upgrade_policy", targetVersion: "0.3.69", allowed: false } }]);
+
+    // Same value again: nothing to re-send.
+    await app.inject({ method: "PUT", url: `/api/remote-servers/${box}`, payload: { autoUpgrade: false } });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("PUT rejects a non-boolean autoUpgrade and another user's machine", async () => {
+    expect((await app.inject({ method: "PUT", url: `/api/remote-servers/${box}`, payload: { autoUpgrade: "no" } })).statusCode).toBe(400);
+    expect((await app.inject({ method: "PUT", url: `/api/remote-servers/${theirs}`, payload: { autoUpgrade: false } })).statusCode).toBe(404);
+    expect((await storage.remoteServers.getById(theirs))!.auto_upgrade).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it("update: records the click against the ring's target and sends an allowed policy", async () => {
+    await storage.remoteServers.update(box, { auto_upgrade: false });
+    const res = await upgrade(box, { action: "update" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ success: true, targetVersion: "0.3.69", delivered: true });
+    const frame = sent.at(-1)!.frame;
+    expect(frame).toMatchObject({ type: "upgrade_policy", targetVersion: "0.3.69", allowed: true });
+    expect(frame.requestedAt).toBeGreaterThan(0);
+    expect(frame.retry).toBeUndefined();
+  });
+
+  it("update cannot reach past the ring: no confirmed version, or a halted one, is refused", async () => {
+    await updateWorkerRollout(storage, () => ({ haltedVersions: [] }));
+    let res = await upgrade(box, { action: "update" });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ errorCode: "no-upgrade-target", reason: "no-stable-version" });
+
+    await updateWorkerRollout(storage, () => ({ stableVersion: "0.3.69", haltedVersions: ["0.3.69"] }));
+    res = await upgrade(box, { action: "update" });
+    expect(res.json()).toMatchObject({ errorCode: "no-upgrade-target", reason: "halted" });
+    expect((await storage.remoteServers.getById(box))!.upgrade_request).toBeUndefined();
+    expect(sent).toEqual([]);
+  });
+
+  it("retry: marks the request as a retry", async () => {
+    const res = await upgrade(box, { action: "retry" });
+    expect(res.statusCode).toBe(200);
+    expect(sent.at(-1)!.frame).toMatchObject({ targetVersion: "0.3.69", allowed: true, retry: true });
+  });
+
+  it("restart-now: only for a staged target, and keeps the Update click that allowed it", async () => {
+    await storage.remoteServers.update(box, { auto_upgrade: false });
+    let res = await upgrade(box, { action: "restart-now" });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().errorCode).toBe("upgrade-not-staged");
+
+    await upgrade(box, { action: "update" });
+    const requestedAt = sent.at(-1)!.frame.requestedAt;
+    // Staged, but for some other version: still refused.
+    await storage.remoteServers.updateWorkerUpgradeReport(box, { installMode: "native-service", upgrade: { state: "waiting-idle", targetVersion: "0.3.68" } });
+    expect((await upgrade(box, { action: "restart-now" })).statusCode).toBe(409);
+
+    await storage.remoteServers.updateWorkerUpgradeReport(box, { installMode: "native-service", upgrade: { state: "waiting-idle", targetVersion: "0.3.69" } });
+    res = await upgrade(box, { action: "restart-now" });
+    expect(res.statusCode).toBe(200);
+    const frame = sent.at(-1)!.frame;
+    expect(frame).toMatchObject({ targetVersion: "0.3.69", allowed: true, requestedAt });
+    expect(frame.activateRequestedAt).toBeGreaterThan(0);
+  });
+
+  it("refuses offline, non-self-upgrading, foreign and malformed requests", async () => {
+    expect((await upgrade(box, { action: "explode" })).statusCode).toBe(400);
+    expect((await upgrade(box, {})).statusCode).toBe(400);
+    expect((await upgrade(theirs, { action: "update" })).statusCode).toBe(404);
+
+    connected.delete(box);
+    let res = await upgrade(box, { action: "update" });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().errorCode).toBe("remote-server-offline");
+    connected.add(box);
+
+    await storage.remoteServers.updateWorkerUpgradeReport(box, { installMode: "docker" });
+    res = await upgrade(box, { action: "update" });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().errorCode).toBe("self-upgrade-unsupported");
+    expect(sent).toEqual([]);
   });
 });

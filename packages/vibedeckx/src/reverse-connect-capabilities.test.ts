@@ -3,7 +3,7 @@ import ts from "typescript";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { WORKER_CAPABILITIES } from "./reverse-connect-capabilities.js";
+import { CONTROL_FRAME_CONTRACT, SELF_UPGRADE_CAPABILITY, WORKER_CAPABILITIES, WORKER_CAPABILITY_KEYS } from "./reverse-connect-capabilities.js";
 
 /**
  * Reconciliation between the capability registry and the actual tunnel call
@@ -389,5 +389,15 @@ describe("reverse-connect capability registry", () => {
 
   it("registry snapshot (a diff here IS a tunnel-contract change — declare additive vs breaking in the PR)", () => {
     expect(Object.keys(WORKER_CAPABILITIES).sort()).toMatchSnapshot();
+  });
+
+  it("control-frame contract snapshot (a diff here IS a tunnel-contract change — declare additive vs breaking in the PR)", () => {
+    expect(Object.keys(CONTROL_FRAME_CONTRACT).sort()).toMatchSnapshot();
+  });
+
+  it("the self-upgrade marker is not reported before the worker acts on upgrade_policy", () => {
+    // Auto-upgrade task 5 ships the reconcile loop and flips this; until then a
+    // worker claiming it would get policies it silently ignores.
+    expect(WORKER_CAPABILITY_KEYS).not.toContain(SELF_UPGRADE_CAPABILITY);
   });
 });

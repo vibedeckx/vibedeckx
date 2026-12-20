@@ -1,4 +1,5 @@
 import type { WorkspaceBindingReadConsumer } from "../workspace-binding-metrics.js";
+import type { WorkerInstallMode, WorkerUpgradeReport } from "../reverse-connect-types.js";
 
 export type ExecutionMode = 'local' | string;
 
@@ -75,8 +76,39 @@ export interface RemoteServer {
   worker_version?: string;
   worker_capabilities?: string[];
   worker_version_reported_at?: string;
+  /** How the worker says it was installed; absent = never reported (pre-upgrade-rollout worker). */
+  worker_install_mode?: WorkerInstallMode;
+  /** The worker's last upgrade report; absent = never reported. */
+  worker_upgrade_state?: WorkerUpgradeReport;
+  /** Per-machine auto-update switch (default on). Only acted on by self-upgrading native-service workers. */
+  auto_upgrade: boolean;
+  /**
+   * Rollout ring (.dev/worker-auto-upgrade-design.md §3.6). Admin-only: never
+   * returned by user-facing APIs and only written by the admin surface.
+   */
+  upgrade_channel: UpgradeChannel;
+  /** The user's last Update / Retry / Restart now, bound to the target version it was for. */
+  upgrade_request?: WorkerUpgradeRequest;
   created_at: string;
   updated_at: string;
+}
+
+export type UpgradeChannel = "canary" | "stable";
+
+/**
+ * A user's explicit upgrade action. Valid only while `targetVersion` is still
+ * the machine's target: once the target moves (a new release, a halt) the
+ * request lapses and the user has to ask again — an Update click can never
+ * carry a machine past the ring's confirmation or a halt.
+ */
+export interface WorkerUpgradeRequest {
+  targetVersion: string;
+  /** Update or Retry. */
+  requestedAt?: number;
+  /** Retry: the version rolled back before and the user wants it tried again. */
+  retry?: boolean;
+  /** Restart now: activate the staged build without waiting for idle. */
+  activateRequestedAt?: number;
 }
 
 export interface ProjectRemote {
@@ -1169,11 +1201,25 @@ export interface Storage {
     getByToken(token: string): Promise<RemoteServer | undefined>;
     /** Owner user_id of a server, unscoped — for ownership checks without a request context. */
     getOwnerId(id: string): Promise<string | undefined>;
-    update(id: string, opts: { name?: string; cross_remote_access?: CrossRemoteAccess }, userId?: string): Promise<RemoteServer | undefined>;
+    update(
+      id: string,
+      opts: { name?: string; cross_remote_access?: CrossRemoteAccess; auto_upgrade?: boolean },
+      userId?: string,
+    ): Promise<RemoteServer | undefined>;
     /** Trusted connection-manager update, not a user-facing mutation API. */
     updateStatus(id: string, status: RemoteServerStatus): Promise<void>;
     /** Trusted connection-manager write of the version the worker reported at handshake. */
     updateWorkerVersion(id: string, version: string, capabilities: string[]): Promise<void>;
+    /**
+     * Trusted connection-manager write of the worker's install mode and upgrade
+     * report. Both are replaced, an absent one cleared: a report reflects what
+     * the worker said last, and a worker replaced by an older build says nothing.
+     */
+    updateWorkerUpgradeReport(id: string, report: { installMode?: WorkerInstallMode; upgrade?: WorkerUpgradeReport }): Promise<void>;
+    /** Admin-only: move a machine between rollout rings. Unscoped. Returns false when the server is gone. */
+    setUpgradeChannel(id: string, channel: UpgradeChannel): Promise<boolean>;
+    /** Record (or with null, clear) the user's upgrade action. Owner-scoped when `userId` is given. */
+    setUpgradeRequest(id: string, request: WorkerUpgradeRequest | null, userId?: string): Promise<boolean>;
     /** Current connect token, minting one on first use. Idempotent — never invalidates a token in use. */
     generateToken(id: string, userId?: string): Promise<string | undefined>;
     /** Replace the connect token with a fresh one, invalidating the previous token immediately. */

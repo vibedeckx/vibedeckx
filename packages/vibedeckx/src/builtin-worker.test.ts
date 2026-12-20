@@ -17,6 +17,15 @@ import {
   startBuiltinWorker,
 } from "./builtin-worker.js";
 import remoteServerRoutes from "./routes/remote-server-routes.js";
+import { WorkerUpgradeDispatcher } from "./worker-upgrade-dispatcher.js";
+import type { Storage as UpgradeStorage } from "./storage/types.js";
+
+const offlineWorkerUpgrades = (storage: UpgradeStorage) =>
+  new WorkerUpgradeDispatcher({
+    storage,
+    manager: { isConnected: () => false, connectedServerIds: () => [], sendControlFrame: () => false },
+    env: {},
+  });
 
 describe("built-in worker", () => {
   let storage: Storage;
@@ -194,6 +203,7 @@ describe("built-in worker", () => {
       app.decorate("storage", storage);
       app.decorate("builtinRemoteServerId", builtinId);
       app.decorate("reverseConnectManager", { isConnected: () => false } as never);
+      app.decorate("workerUpgrades", offlineWorkerUpgrades(storage));
       await app.register(remoteServerRoutes);
       await app.ready();
     });
@@ -230,6 +240,7 @@ describe("built-in worker", () => {
     app.decorate("storage", storage);
     app.decorate("builtinRemoteServerId", null);
     app.decorate("reverseConnectManager", { isConnected: () => false } as never);
+    app.decorate("workerUpgrades", offlineWorkerUpgrades(storage));
     await app.register(remoteServerRoutes);
     await app.ready();
     try {

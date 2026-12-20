@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import type WebSocket from "ws";
-import type { ControlFrame, HttpRequestFrame, HttpResponseFrame, WsOpenFrame, WsDataFrame, WsCloseFrame, PingFrame } from "./reverse-connect-types.js";
+import type { ControlFrame, HttpRequestFrame, HttpResponseFrame, WsOpenFrame, WsDataFrame, WsCloseFrame, PingFrame, StatusFrame, UpgradePolicyFrame } from "./reverse-connect-types.js";
 import type { VirtualWsAdapter } from "./virtual-ws-adapter.js";
 import type { ProxyResult } from "./utils/remote-proxy.js";
 
@@ -42,6 +42,7 @@ interface ReverseConnection {
 export class ReverseConnectManager {
   private connections = new Map<string, ReverseConnection>();
   private statusChangeHandlers: Array<(remoteServerId: string, status: "online" | "offline") => void> = [];
+  private statusFrameHandlers: Array<(remoteServerId: string, frame: StatusFrame) => void> = [];
   // Aliases map old/stale server IDs to currently-connected server IDs.
   // This handles cases where the same physical machine reconnects under
   // a different remote_servers.id (e.g., after server entry recreation).
@@ -70,6 +71,30 @@ export class ReverseConnectManager {
 
   setStatusChangeHandler(handler: (remoteServerId: string, status: "online" | "offline") => void): void {
     this.statusChangeHandlers.push(handler);
+  }
+
+  /**
+   * Called for every `status` frame a registered worker sends — i.e. the ones
+   * after the handshake, which a worker re-sends when its upgrade state
+   * changes. (Frames before registration are the handshake's business.)
+   */
+  onStatusFrame(handler: (remoteServerId: string, frame: StatusFrame) => void): () => void {
+    this.statusFrameHandlers.push(handler);
+    return () => {
+      this.statusFrameHandlers = this.statusFrameHandlers.filter((h) => h !== handler);
+    };
+  }
+
+  /**
+   * Send a hub-initiated control frame. Only frame types listed in
+   * CONTROL_FRAME_CONTRACT belong here. Returns false when the worker is not
+   * connected.
+   */
+  sendControlFrame(remoteServerId: string, frame: UpgradePolicyFrame): boolean {
+    const conn = this.connections.get(this.resolveId(remoteServerId));
+    if (!conn || conn.ws.readyState !== 1) return false;
+    conn.ws.send(JSON.stringify(frame));
+    return true;
   }
 
   registerConnection(remoteServerId: string, ws: WebSocket, machineId?: string): void {
@@ -363,6 +388,13 @@ export class ReverseConnectManager {
       }
       case "status": {
         console.log(`[ReverseConnect] Status from ${remoteServerId}: ready=${frame.ready}`);
+        for (const h of this.statusFrameHandlers) {
+          try {
+            h(remoteServerId, frame);
+          } catch (err) {
+            console.error(`[ReverseConnect] Status handler failed for ${remoteServerId}:`, err);
+          }
+        }
         break;
       }
       default:

@@ -9,6 +9,7 @@ import type { EventBus } from "./event-bus.js";
 import type { ProxyManager } from "./utils/proxy-manager.js";
 import type { RemotePatchCache } from "./remote-patch-cache.js";
 import type { ReverseConnectManager } from "./reverse-connect-manager.js";
+import type { WorkerUpgradeDispatcher } from "./worker-upgrade-dispatcher.js";
 import type { PreviewHostConfig } from "./preview/preview-host.js";
 import type { PreviewAuth } from "./preview/preview-auth.js";
 import type { RemoteExecutorStarts } from "./remote-executor-starts.js";
@@ -62,6 +63,8 @@ declare module "fastify" {
     /** Last alive answer served per remote project — the baseline the tunnel-restore liveness reconcile diffs against. */
     remoteLiveness: RemoteLivenessTracker;
     reverseConnectManager: ReverseConnectManager;
+    /** Hub side of worker auto-upgrade: computes and sends `upgrade_policy` frames. */
+    workerUpgrades: WorkerUpgradeDispatcher;
     /** Routes GlobalEvents to `/api/events` SSE connections; decorated by event-routes.ts. */
     eventFanout: EventFanout;
     authEnabled: boolean;

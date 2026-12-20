@@ -36,6 +36,7 @@ import { SUPERVISOR_NAME as WINDOWS_SUPERVISOR } from "./connect-windows-supervi
 import { BUILTIN_WORKER_SUPERVISOR } from "./builtin-worker.js";
 import { readPackageVersion } from "./utils/package-version.js";
 import { redactErrorSecret } from "./secret-redaction.js";
+import { initialUpgradeReport, WorkerUpgradeState } from "./worker-upgrade-state.js";
 
 export interface RunConnectWorkerOptions {
   dataDir: string;
@@ -226,13 +227,15 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
 
     const settings = storage.settings;
     const beat = heartbeat;
+    // Reported to the hub on every handshake; outlives tunnel reconnects.
+    const upgrade = new WorkerUpgradeState(installMode, initialUpgradeReport(dataDir, readPackageVersion()));
     connection = new ConnectionSupervisor({
       tokenSource: tokenSource as TokenSource,
       readToken,
       preflight: (token, force) =>
         preflightIdentityCheck({ connectTo: hubUrl, token, settings, force }),
       createClient: (token, callbacks) =>
-        new ReverseConnectClient(instance, hubUrl, token, localPort, callbacks),
+        new ReverseConnectClient(instance, hubUrl, token, localPort, callbacks, upgrade),
       onState: (state, detail, fix) => beat.setState(state, detail, fix),
       repinRequested: () => isRepinRequested(dataDir),
       clearRepinRequest: () => clearRepinRequest(dataDir),

@@ -5,18 +5,24 @@ import "../server-types.js";
 import { createRateLimitedWarn } from "../utils/rate-limited-warn.js";
 import { MIN_WORKER_VERSION } from "../constants.js";
 import { compareVersionStrings } from "../update-check.js";
+import { extractUpgradeReport } from "../worker-upgrade-report.js";
+import type { WorkerInstallMode, WorkerUpgradeReport } from "../reverse-connect-types.js";
 
 interface ReportedWorkerVersion {
   version: string;
   capabilities: string[];
+  installMode?: WorkerInstallMode;
+  upgrade?: WorkerUpgradeReport;
 }
 
-function extractReportedVersion(frame: { version?: unknown; capabilities?: unknown }): ReportedWorkerVersion | undefined {
+function extractReportedVersion(
+  frame: { version?: unknown; capabilities?: unknown; installMode?: unknown; upgrade?: unknown },
+): ReportedWorkerVersion | undefined {
   if (typeof frame.version !== "string" || frame.version.length === 0) return undefined;
   const capabilities = Array.isArray(frame.capabilities)
     ? frame.capabilities.filter((c): c is string => typeof c === "string")
     : [];
-  return { version: frame.version, capabilities };
+  return { version: frame.version, capabilities, ...extractUpgradeReport(frame) };
 }
 
 // How long to wait for the remote to answer the machine-identity challenge
@@ -120,13 +126,24 @@ const routes: FastifyPluginAsync = async (fastify) => {
         const recordWorkerVersion = async (reported: ReportedWorkerVersion | undefined) => {
           if (!reported) {
             console.log(`[ReverseConnect] Worker ${serverId} reported no version (pre-reporting release)`);
+            // Whatever ran under this id before may have been a self-upgrading
+            // worker; this one is not, so it must not inherit that eligibility.
+            await fastify.storage.remoteServers.updateWorkerUpgradeReport(serverId, {});
             return;
           }
           // Version-transition log: the upgrade-adoption event stream, and the
           // "when did this worker change version" lead when one breaks after
           // upgrading. First report logs as "unreported → x.y.z".
-          const previous = (await fastify.storage.remoteServers.getById(serverId))?.worker_version;
+          const before = await fastify.storage.remoteServers.getById(serverId);
+          const previous = before?.worker_version;
           await fastify.storage.remoteServers.updateWorkerVersion(serverId, reported.version, reported.capabilities);
+          // Replaced wholesale, absent fields cleared: a worker swapped for an
+          // older build must not keep the previous one's upgrade state. A
+          // worker back up after a rollback ends the user's request here.
+          await fastify.workerUpgrades.recordReport(serverId, before, {
+            installMode: reported.installMode,
+            upgrade: reported.upgrade,
+          });
           if (previous !== reported.version) {
             console.log(`[ReverseConnect] Worker ${serverId} version ${previous ?? "unreported"} → ${reported.version}`);
           }
@@ -135,6 +152,16 @@ const routes: FastifyPluginAsync = async (fastify) => {
             console.warn(
               `[ReverseConnect] Worker ${serverId} runs ${reported.version}, below MIN_WORKER_VERSION ${MIN_WORKER_VERSION} — advise upgrading`
             );
+          }
+          // The handshake policy (.dev/worker-auto-upgrade-design.md §3.1): sent
+          // after the report is stored, since eligibility and the target both
+          // depend on it. Ineligible workers (no self-upgrade capability, not a
+          // native service) get nothing. Never fatal: a policy that fails to
+          // go out must not cost an authenticated worker its tunnel.
+          try {
+            await fastify.workerUpgrades.sendPolicy(serverId, { force: true });
+          } catch (err) {
+            console.warn(`[ReverseConnect] Could not send the upgrade policy to ${serverId}:`, err);
           }
         };
 

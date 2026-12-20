@@ -364,6 +364,11 @@ export interface RemoteServersTable {
   worker_version: string | null;
   worker_capabilities: string | null; // JSON: string[]
   worker_version_reported_at: string | null;
+  worker_install_mode: string | null;
+  worker_upgrade_state: string | null; // JSON: WorkerUpgradeReport
+  auto_upgrade: Generated<number>; // 0/1, default 1
+  upgrade_channel: Generated<string>; // "canary" | "stable", default "stable"
+  upgrade_request: string | null; // JSON: WorkerUpgradeRequest
   created_at: Generated<string>;
   updated_at: Generated<string>;
 }

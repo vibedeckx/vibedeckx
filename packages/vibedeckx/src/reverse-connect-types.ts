@@ -60,9 +60,61 @@ export interface MachineChallengeFrame {
   nonce: string;
 }
 
+/**
+ * Desired upgrade state for a self-upgrading worker
+ * (.dev/worker-auto-upgrade-design.md §3.1). The hub sends it once after the
+ * handshake and again whenever any input changes — the target version, the
+ * machine's auto-update switch, a user action, its rollout ring — and only to
+ * workers that report the `self-upgrade:v1` capability and run as a native
+ * service. The worker reconciles against the latest one it received; an older
+ * frame is superseded, never queued. Additive: older workers ignore it.
+ */
+export interface UpgradePolicyFrame {
+  type: "upgrade_policy";
+  /**
+   * The version this machine should run. Absent when nothing is to be pushed
+   * (upgrades switched off, the ring has no confirmed version, the version is
+   * halted, or the worker is already at or past it): a worker preparing an
+   * upgrade to some other version abandons it.
+   */
+  targetVersion?: string;
+  /** May the worker upgrade to `targetVersion` now: auto-update on, or the user asked. */
+  allowed: boolean;
+  /** When the user clicked Update / Retry for `targetVersion`. A new value means "upgrade now". */
+  requestedAt?: number;
+  /** The user asked to retry `targetVersion` although it rolled back before: forget it was bad. */
+  retry?: boolean;
+  /**
+   * When the user clicked Restart now: activate a build of `targetVersion`
+   * that is already staged without waiting for the machine to go idle.
+   */
+  activateRequestedAt?: number;
+}
+
 // ---------------------------------------------------------------------------
 // Remote → Server frames
 // ---------------------------------------------------------------------------
+
+export type WorkerInstallMode = "native-service" | "docker" | "manual";
+
+export type WorkerUpgradeStateName =
+  | "idle"
+  | "staging"
+  | "staged"
+  | "waiting-idle"
+  | "activating"
+  | "failed"
+  | "rolled-back";
+
+/** Where a self-upgrading worker is in its upgrade (§3.2). */
+export interface WorkerUpgradeReport {
+  state: WorkerUpgradeStateName;
+  /** The version being prepared, waited on, or that failed / was rolled back from. */
+  targetVersion?: string;
+  error?: string;
+  /** Versions this worker rolled back from; it will not upgrade to them on its own again. */
+  badVersions?: string[];
+}
 
 export interface HttpResponseFrame {
   type: "http_response";
@@ -97,6 +149,10 @@ export interface StatusFrame {
   version?: string;
   /** Worker capability keys (see reverse-connect-capabilities.ts). Absent on older workers. */
   capabilities?: string[];
+  /** How the worker was installed. Absent on workers older than the upgrade rollout. */
+  installMode?: WorkerInstallMode;
+  /** Upgrade progress. Absent on workers older than the upgrade rollout. */
+  upgrade?: WorkerUpgradeReport;
 }
 
 /**
@@ -119,6 +175,8 @@ export interface MachineAuthFrame {
    */
   version?: string;
   capabilities?: string[];
+  installMode?: WorkerInstallMode;
+  upgrade?: WorkerUpgradeReport;
 }
 
 // ---------------------------------------------------------------------------
@@ -148,7 +206,8 @@ export type ServerToRemoteFrame =
   | WsDataFrame
   | WsCloseFrame
   | PingFrame
-  | MachineChallengeFrame;
+  | MachineChallengeFrame
+  | UpgradePolicyFrame;
 
 export type RemoteToServerFrame =
   | HttpResponseFrame

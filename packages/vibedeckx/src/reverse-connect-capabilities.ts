@@ -249,6 +249,41 @@ export const AGENT_INSTALL_CAPABILITY = "agent-install:v1";
 export const AGENT_INSTALL_RUN_CAPABILITY = "http:POST /api/agent-install/:param/flows";
 /** The worker keeps the user's npx choice and no longer falls back to npx unasked. */
 export const AGENT_INSTALL_NPX_CAPABILITY = "http:PUT /api/agent-install/:param/npx";
+/**
+ * The worker acts on `upgrade_policy` frames: it stages, waits for idle,
+ * activates and rolls back on its own (.dev/worker-auto-upgrade-design.md §9).
+ * The hub sends `upgrade_policy` only to workers reporting it. Not reported
+ * yet: the worker-side reconcile loop (auto-upgrade task 5) adds it to
+ * WORKER_FEATURE_CAPABILITIES when it ships, so no worker claims an ability
+ * it does not have.
+ */
+export const SELF_UPGRADE_CAPABILITY = "self-upgrade:v1";
 export const WORKER_FEATURE_CAPABILITIES: readonly string[] = [AGENT_AUTH_CAPABILITY, AGENT_INSTALL_CAPABILITY];
 
 export const WORKER_CAPABILITY_KEYS = [...Object.keys(WORKER_CAPABILITIES), ...WORKER_FEATURE_CAPABILITIES];
+
+/**
+ * Control-channel frames and frame fields added on top of the original
+ * tunnel envelope — the frame-level half of the contract the route registry
+ * above cannot express. Same rules: adding is additive (an old peer ignores an
+ * unknown frame type or field, so the sender must not depend on it being
+ * understood); renaming or removing one is breaking. Snapshotted by
+ * reverse-connect-capabilities.test.ts.
+ *
+ * Keys: "frame:<direction> <type>" or "field:<type>.<field>".
+ */
+export const CONTROL_FRAME_CONTRACT: Record<string, WorkerCapability> = {
+  "field:status.version": { since: "0.3.3", summary: "worker 版本上报(握手)" },
+  "field:status.capabilities": { since: "0.3.3", summary: "worker 能力上报(握手)" },
+  "field:machine_auth.version": { since: "0.3.3", summary: "worker 版本上报(可靠载体)" },
+  "field:machine_auth.capabilities": { since: "0.3.3", summary: "worker 能力上报(可靠载体)" },
+  // Worker auto-upgrade (.dev/worker-auto-upgrade-design.md §3.1-§3.2, §9).
+  // Additive: a hub predating them drops the fields and logs a re-sent status
+  // frame; a worker predating `upgrade_policy` ignores the frame, and the hub
+  // only sends it to workers reporting SELF_UPGRADE_CAPABILITY anyway.
+  "field:status.installMode": { since: "0.3.66", summary: "安装方式上报(native-service/docker/manual)" },
+  "field:status.upgrade": { since: "0.3.66", summary: "升级状态上报;握手后状态变化时重发 status 帧" },
+  "field:machine_auth.installMode": { since: "0.3.66", summary: "安装方式上报(可靠载体)" },
+  "field:machine_auth.upgrade": { since: "0.3.66", summary: "升级状态上报(可靠载体)" },
+  "frame:hub->worker upgrade_policy": { since: "0.3.66", summary: "下发期望升级状态(目标版本/是否允许/用户操作)" },
+};

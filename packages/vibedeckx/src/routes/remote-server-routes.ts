@@ -1,51 +1,33 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import fp from "fastify-plugin";
 import os from "node:os";
-import type { RemoteServer, CrossRemoteAccess } from "../storage/types.js";
+import type { RemoteServer, CrossRemoteAccess, WorkerUpgradeRequest } from "../storage/types.js";
 import { proxyToRemoteAuto, proxyStatus } from "../utils/remote-proxy.js";
 import { requireUserFacingUserId as requireAuth } from "./user-facing-auth.js";
-import { fetchLatestPublishedVersion, compareVersionStrings } from "../update-check.js";
+import { compareVersionStrings } from "../update-check.js";
+import { getLatestWorkerVersion } from "../worker-latest-version.js";
+import { isSelfUpgradeEligible } from "../worker-upgrade-dispatcher.js";
 import { MIN_WORKER_VERSION } from "../constants.js";
 import "../server-types.js";
 
+/**
+ * The user-facing shape of a machine. Drops the connect token and the admin
+ * side of auto-upgrade: the rollout ring and the raw stored request (the
+ * computed target is reported separately).
+ */
 function sanitizeServer(server: RemoteServer) {
-  const { connect_token: _t, ...safe } = server;
+  const { connect_token: _t, upgrade_channel: _c, upgrade_request: _r, ...safe } = server;
   return safe;
 }
 
+export type WorkerUpgradeAction = "update" | "retry" | "restart-now";
+const UPGRADE_ACTIONS: readonly WorkerUpgradeAction[] = ["update", "retry", "restart-now"];
+
 export type WorkerUpdateStatus = "unreported" | "behind-min" | "behind-latest" | "current";
 
-// npm-latest cache: successes are good for an hour, failures retried after
-// five minutes so a registry blip doesn't hide the upgrade badge all day.
-let npmLatestCache: { value: string | undefined; fetchedAt: number } | undefined;
-let npmLatestRefreshInFlight = false;
-
-/**
- * Non-blocking stale-while-revalidate: the list response must never wait on
- * the npm registry. An expired (or absent) cache serves what it has and kicks
- * off a background refresh — the settings UI polls every 15s, so the badge
- * appears one poll later.
- */
-function getLatestWorkerVersion(): string | undefined {
-  const ttlMs = npmLatestCache?.value !== undefined ? 60 * 60 * 1000 : 5 * 60 * 1000;
-  const fresh = npmLatestCache !== undefined && Date.now() - npmLatestCache.fetchedAt < ttlMs;
-  if (!fresh && !npmLatestRefreshInFlight) {
-    npmLatestRefreshInFlight = true;
-    void fetchLatestPublishedVersion()
-      .then((value) => {
-        npmLatestCache = { value, fetchedAt: Date.now() };
-      })
-      .finally(() => {
-        npmLatestRefreshInFlight = false;
-      });
-  }
-  return npmLatestCache?.value;
-}
-
-/** Test seam: preseed the npm-latest cache so route tests stay offline. */
-export function primeNpmLatestCacheForTests(value: string | undefined): void {
-  npmLatestCache = { value, fetchedAt: Date.now() };
-}
+// Moved to worker-latest-version.ts (shared with the hub's hourly poller);
+// re-exported for the existing route tests.
+export { primeNpmLatestCacheForTests } from "../worker-latest-version.js";
 
 /**
  * Phase 3 upgrade nudge (docs/server-worker-compat-design.md §2): advisory
@@ -88,8 +70,14 @@ const routes: FastifyPluginAsync = async (fastify) => {
     if (userId === null) return;
     const servers = await fastify.storage.remoteServers.getAll(userId);
     const latest = getLatestWorkerVersion();
-    return reply.send(servers.map((server) => ({
+    const targets = await Promise.all(servers.map((server) => fastify.workerUpgrades.targetFor(server)));
+    return reply.send(servers.map((server, index) => ({
       ...sanitizeServer(server),
+      // Auto-upgrade (.dev/worker-auto-upgrade-design.md §7): whether this
+      // machine upgrades itself, and to which version its ring would take it
+      // now (absent: nothing to push — up to date, unconfirmed, halted, off).
+      self_upgrade_supported: isSelfUpgradeEligible(server),
+      ...(targets[index]!.kind === "push" ? { upgrade_target_version: targets[index]!.version } : {}),
       builtin: isBuiltinServer(server.id),
       // The built-in worker runs on the hub itself, so the hub's hostname is
       // its real name — "This machine" alone is ambiguous next to other remotes.
@@ -117,22 +105,106 @@ const routes: FastifyPluginAsync = async (fastify) => {
       const userId = requireAuth(request, reply);
       if (userId === null) return;
       const { id } = request.params;
-      const { name, crossRemoteAccess } = request.body as {
+      const { name, crossRemoteAccess, autoUpgrade } = (request.body ?? {}) as {
         name?: string;
         crossRemoteAccess?: string;
+        autoUpgrade?: unknown;
       };
 
       if (crossRemoteAccess !== undefined && !isCrossRemoteAccess(crossRemoteAccess)) {
         return reply.code(400).send({ error: "crossRemoteAccess must be one of: off, read, exec" });
       }
+      if (autoUpgrade !== undefined && typeof autoUpgrade !== "boolean") {
+        return reply.code(400).send({ error: "autoUpgrade must be a boolean" });
+      }
 
+      const before = autoUpgrade !== undefined ? await fastify.storage.remoteServers.getById(id, userId) : undefined;
       const server = await fastify.storage.remoteServers.update(id, {
         name,
         cross_remote_access: crossRemoteAccess,
+        auto_upgrade: autoUpgrade,
       }, userId);
       if (!server)
         return reply.code(404).send({ error: "Server not found" });
+      // The switch is an input of the machine's policy: re-send it right away.
+      if (before && before.auto_upgrade !== server.auto_upgrade) {
+        await fastify.workerUpgrades.sendPolicy(id);
+      }
       return reply.send(sanitizeServer(server));
+    }
+  );
+
+  // POST /api/remote-servers/:id/upgrade — the user's explicit upgrade actions
+  // (.dev/worker-auto-upgrade-design.md §7). Each one is recorded against the
+  // version the machine's ring targets right now and re-sent as its policy:
+  //  - update:      upgrade to the target now, even with auto-update off;
+  //  - retry:       the same, for a target that rolled back before;
+  //  - restart-now: activate the already staged target without waiting for idle.
+  // The target is never the caller's choice: a click cannot reach past the
+  // ring's confirmation or a halt.
+  fastify.post<{ Params: { id: string } }>(
+    "/api/remote-servers/:id/upgrade",
+    async (request, reply) => {
+      const userId = requireAuth(request, reply);
+      if (userId === null) return;
+      const { id } = request.params;
+      const { action } = (request.body ?? {}) as { action?: unknown };
+      if (typeof action !== "string" || !(UPGRADE_ACTIONS as readonly string[]).includes(action)) {
+        return reply.code(400).send({ error: `action must be one of: ${UPGRADE_ACTIONS.join(", ")}` });
+      }
+      const server = await fastify.storage.remoteServers.getById(id, userId);
+      if (!server) return reply.code(404).send({ error: "Server not found" });
+      if (!fastify.reverseConnectManager.isConnected(id)) {
+        return reply.code(409).send({
+          error: `${server.name} is offline. It can be updated once it is back online.`,
+          errorCode: "remote-server-offline",
+        });
+      }
+      if (!isSelfUpgradeEligible(server)) {
+        return reply.code(409).send({
+          error: `${server.name} can't update itself. Update it on that machine.`,
+          errorCode: "self-upgrade-unsupported",
+        });
+      }
+      const target = await fastify.workerUpgrades.targetFor(server);
+      if (target.kind !== "push") {
+        return reply.code(409).send({
+          error: target.reason === "up-to-date"
+            ? `${server.name} is up to date.`
+            : `No update is available for ${server.name} right now.`,
+          errorCode: "no-upgrade-target",
+          reason: target.reason,
+        });
+      }
+
+      const now = Date.now();
+      let upgradeRequest: WorkerUpgradeRequest;
+      if (action === "restart-now") {
+        const state = server.worker_upgrade_state;
+        const staged = (state?.state === "staged" || state?.state === "waiting-idle") &&
+          state.targetVersion === target.version;
+        if (!staged) {
+          return reply.code(409).send({
+            error: `${server.name} has no update ready to restart into.`,
+            errorCode: "upgrade-not-staged",
+          });
+        }
+        // Keep the Update click that started it: with auto-update off, that
+        // click is what still allows the upgrade.
+        const previous = server.upgrade_request?.targetVersion === target.version ? server.upgrade_request : undefined;
+        upgradeRequest = { ...previous, targetVersion: target.version, activateRequestedAt: now };
+      } else {
+        upgradeRequest = {
+          targetVersion: target.version,
+          requestedAt: now,
+          ...(action === "retry" ? { retry: true } : {}),
+        };
+      }
+      if (!(await fastify.storage.remoteServers.setUpgradeRequest(id, upgradeRequest, userId))) {
+        return reply.code(404).send({ error: "Server not found" });
+      }
+      const sent = await fastify.workerUpgrades.sendPolicy(id);
+      return reply.send({ success: true, targetVersion: target.version, delivered: sent === "sent" || sent === "unchanged" });
     }
   );
 

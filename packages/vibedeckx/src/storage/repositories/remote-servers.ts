@@ -1,7 +1,8 @@
 import crypto from "crypto";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { DB, RemoteServersTable, ProjectRemotesTable } from "../schema.js";
-import type { DialectHelpers } from "../dialect.js";
+import { fromDbBool, type DialectHelpers } from "../dialect.js";
+import { parseInstallMode, sanitizeWorkerUpgradeReport } from "../../worker-upgrade-report.js";
 import type {
   Storage,
   RemoteServer,
@@ -10,6 +11,8 @@ import type {
   ProjectRemote,
   ProjectRemoteWithServer,
   RemoteUsage,
+  UpgradeChannel,
+  WorkerUpgradeRequest,
 } from "../types.js";
 
 const mapRemoteServer = (row: Selectable<RemoteServersTable>): RemoteServer => ({
@@ -23,6 +26,11 @@ const mapRemoteServer = (row: Selectable<RemoteServersTable>): RemoteServer => (
   worker_version: row.worker_version ?? undefined,
   worker_capabilities: parseWorkerCapabilities(row.worker_capabilities),
   worker_version_reported_at: row.worker_version_reported_at ?? undefined,
+  worker_install_mode: parseInstallMode(row.worker_install_mode),
+  worker_upgrade_state: sanitizeWorkerUpgradeReport(parseJson(row.worker_upgrade_state)),
+  auto_upgrade: row.auto_upgrade === undefined || row.auto_upgrade === null ? true : fromDbBool(row.auto_upgrade),
+  upgrade_channel: row.upgrade_channel === "canary" ? "canary" : "stable",
+  upgrade_request: parseUpgradeRequest(parseJson(row.upgrade_request)),
   created_at: row.created_at,
   updated_at: row.updated_at,
 });
@@ -36,6 +44,33 @@ function parseWorkerCapabilities(raw: string | null): string[] | undefined {
     return undefined;
   }
 }
+
+function parseJson(raw: string | null | undefined): unknown {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+const positiveNumber = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+
+function parseUpgradeRequest(raw: unknown): WorkerUpgradeRequest | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.targetVersion !== "string" || value.targetVersion.length === 0) return undefined;
+  const request: WorkerUpgradeRequest = { targetVersion: value.targetVersion };
+  const requestedAt = positiveNumber(value.requestedAt);
+  if (requestedAt) request.requestedAt = requestedAt;
+  if (value.retry === true) request.retry = true;
+  const activateRequestedAt = positiveNumber(value.activateRequestedAt);
+  if (activateRequestedAt) request.activateRequestedAt = activateRequestedAt;
+  return request;
+}
+
+const UPGRADE_CHANNELS: readonly UpgradeChannel[] = ["canary", "stable"];
 
 const mapProjectRemote = (row: Selectable<ProjectRemotesTable>): ProjectRemote => ({
   id: row.id,
@@ -215,6 +250,7 @@ export const createRemoteServerRepos = (
       const sets: Record<string, unknown> = {};
       if (opts.name !== undefined) sets.name = opts.name;
       if (opts.cross_remote_access !== undefined) sets.cross_remote_access = opts.cross_remote_access;
+      if (opts.auto_upgrade !== undefined) sets.auto_upgrade = h.toDbBool(opts.auto_upgrade);
 
       if (Object.keys(sets).length > 0) {
         sets.updated_at = sql`datetime('now')`;
@@ -242,6 +278,33 @@ export const createRemoteServerRepos = (
         worker_version_reported_at: sql`datetime('now')`,
         updated_at: sql`datetime('now')`,
       }).where("id", "=", id).execute();
+    },
+
+    updateWorkerUpgradeReport: async (id, report) => {
+      await kdb.updateTable("remote_servers").set({
+        worker_install_mode: report.installMode ?? null,
+        worker_upgrade_state: report.upgrade ? JSON.stringify(report.upgrade) : null,
+        updated_at: sql`datetime('now')`,
+      }).where("id", "=", id).execute();
+    },
+
+    setUpgradeChannel: async (id, channel) => {
+      if (!UPGRADE_CHANNELS.includes(channel)) throw new Error(`Unknown upgrade channel: ${String(channel)}`);
+      const result = await kdb.updateTable("remote_servers").set({
+        upgrade_channel: channel,
+        updated_at: sql`datetime('now')`,
+      }).where("id", "=", id).executeTakeFirst();
+      return (result?.numUpdatedRows ?? 0n) > 0n;
+    },
+
+    setUpgradeRequest: async (id, request, userId) => {
+      let query = kdb.updateTable("remote_servers").set({
+        upgrade_request: request ? JSON.stringify(request) : null,
+        updated_at: sql`datetime('now')`,
+      }).where("id", "=", id);
+      if (userId !== undefined) query = query.where("user_id", "=", userId);
+      const result = await query.executeTakeFirst();
+      return (result?.numUpdatedRows ?? 0n) > 0n;
     },
 
     generateToken: async (id, userId) => {

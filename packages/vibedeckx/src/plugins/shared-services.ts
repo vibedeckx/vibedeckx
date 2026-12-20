@@ -35,6 +35,7 @@ import { MemoryStatsReporter } from "../memory-stats.js";
 import type { RemoteExecutorInfo, RemoteSessionInfo } from "../server-types.js";
 import "../server-types.js";
 import { createRemoteExecutorStarts } from "../remote-executor-starts.js";
+import { WorkerUpgradeDispatcher } from "../worker-upgrade-dispatcher.js";
 
 interface SharedServicesOptions {
   storage: Storage;
@@ -394,6 +395,20 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
   reverseConnectManager.setStatusChangeHandler((remoteServerId, status) => {
     if (status === "online") releaseStaleHolds(remoteServerId);
   });
+  // Worker auto-upgrade, hub side (worker-upgrade-dispatcher.ts). The handshake
+  // send lives in reverse-connect-routes, after the worker's report is stored.
+  const workerUpgrades = new WorkerUpgradeDispatcher({ storage: opts.storage, manager: reverseConnectManager });
+  fastify.decorate("workerUpgrades", workerUpgrades);
+  reverseConnectManager.setStatusChangeHandler((remoteServerId) => workerUpgrades.forgetConnection(remoteServerId));
+  reverseConnectManager.onStatusFrame((remoteServerId, frame) => {
+    workerUpgrades.handleStatusFrame(remoteServerId, frame).catch((err) => {
+      console.warn(`[WorkerUpgrade] Could not record the upgrade report of ${remoteServerId}:`, err);
+    });
+  });
+  // Only a hub polls npm: a worker never sends policies, and tests stay offline.
+  const stopWorkerUpgrades = opts.isReverseConnectWorker
+    ? () => {}
+    : workerUpgrades.start({ poll: process.env.NODE_ENV !== "test" && !process.env.VITEST });
   const retentionHoldTimer = setInterval(() => {
     for (const remoteServerId of reverseConnectManager.connectedServerIds()) releaseStaleHolds(remoteServerId);
   }, 60 * 60 * 1000);
@@ -598,6 +613,7 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
   fastify.addHook("onClose", async () => {
     memoryStatsReporter.close();
     clearInterval(retentionHoldTimer);
+    stopWorkerUpgrades();
     await sessionRetention.close();
     await remoteSessionReconciler.close();
     scheduler.shutdown();

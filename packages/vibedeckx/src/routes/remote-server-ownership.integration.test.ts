@@ -15,6 +15,7 @@ import { createSqliteStorage } from "../storage/sqlite.js";
 import type { Storage } from "../storage/types.js";
 import projectRemoteRoutes from "./project-remote-routes.js";
 import remoteServerRoutes from "./remote-server-routes.js";
+import { WorkerUpgradeDispatcher } from "../worker-upgrade-dispatcher.js";
 
 describe("remote server user-facing ownership", () => {
   let app: FastifyInstance;
@@ -30,6 +31,11 @@ describe("remote server user-facing ownership", () => {
       isConnected: vi.fn(() => false),
       unregisterConnection: vi.fn(),
     } as never);
+    instance.decorate("workerUpgrades", new WorkerUpgradeDispatcher({
+      storage,
+      manager: { isConnected: () => false, connectedServerIds: () => [], sendControlFrame: () => false },
+      env: {},
+    }));
     await instance.register(remoteServerRoutes);
     await instance.register(projectRemoteRoutes);
     await instance.ready();

@@ -1,7 +1,8 @@
 import { TUNNEL_MAX_FRAME_BYTES } from "./constants.js";
 import WebSocket from "ws";
 import { generateKeyPairSync, sign as cryptoSign, createPrivateKey, createPublicKey, type KeyObject } from "crypto";
-import type { ControlFrame, HttpRequestFrame, WsOpenFrame, WsCloseFrame, PingFrame, HttpResponseFrame, PongFrame, StatusFrame, WsDataFrame, MachineChallengeFrame, MachineAuthFrame } from "./reverse-connect-types.js";
+import type { ControlFrame, HttpRequestFrame, WsOpenFrame, WsCloseFrame, PingFrame, HttpResponseFrame, PongFrame, StatusFrame, WsDataFrame, MachineChallengeFrame, MachineAuthFrame, UpgradePolicyFrame } from "./reverse-connect-types.js";
+import type { WorkerUpgradeState } from "./worker-upgrade-state.js";
 import type { FastifyInstance } from "fastify";
 import { redactErrorSecret, redactSecretForms } from "./secret-redaction.js";
 import { readPackageVersion } from "./utils/package-version.js";
@@ -128,6 +129,9 @@ export class ReverseConnectClient {
   /** Whether onConnected fired for the current socket. */
   private liveNotified = false;
   private callbacks: ReverseConnectClientCallbacks;
+  /** Install mode + upgrade report to carry on handshake frames, and where policies go. */
+  private upgrade: WorkerUpgradeState | undefined;
+  private unsubscribeUpgrade: (() => void) | undefined;
 
   constructor(
     localServer: FastifyInstance,
@@ -135,12 +139,23 @@ export class ReverseConnectClient {
     token: string,
     localPort: number,
     callbacks: ReverseConnectClientCallbacks = {},
+    upgrade?: WorkerUpgradeState,
   ) {
     this.localServer = localServer;
     this.serverUrl = serverUrl;
     this.token = token;
     this.localPort = localPort;
     this.callbacks = callbacks;
+    this.upgrade = upgrade;
+  }
+
+  /** Version, capabilities and (when known) install mode + upgrade report, as both handshake frames carry them. */
+  private workerReport(): Pick<StatusFrame, "version" | "capabilities" | "installMode" | "upgrade"> {
+    return {
+      version: readPackageVersion(),
+      capabilities: WORKER_CAPABILITY_KEYS,
+      ...(this.upgrade ? { installMode: this.upgrade.installMode, upgrade: this.upgrade.current() } : {}),
+    };
   }
 
   connect(): void {
@@ -151,6 +166,13 @@ export class ReverseConnectClient {
     // `close` schedules the reconnect — and a socket stuck in CONNECTING fires
     // none of them. Started here, stopped only by shutdown().
     this.startSupervisor();
+    // A changed upgrade report is re-sent as a status frame on the live socket
+    // (an older hub just logs it); a new connection carries it in its handshake.
+    if (this.upgrade && !this.unsubscribeUpgrade) {
+      this.unsubscribeUpgrade = this.upgrade.onReportChange(() => {
+        this.sendFrame({ type: "status", ready: true, ...this.workerReport() });
+      });
+    }
 
     if (this.ws) {
       // Shouldn't happen: every teardown path clears this first. If it ever
@@ -187,12 +209,7 @@ export class ReverseConnectClient {
 
       // Send status ready. version/capabilities also ride machine_auth (the
       // reliable carrier — this frame can beat the hub's handshake listener).
-      const frame: StatusFrame = {
-        type: "status",
-        ready: true,
-        version: readPackageVersion(),
-        capabilities: WORKER_CAPABILITY_KEYS,
-      };
+      const frame: StatusFrame = { type: "status", ready: true, ...this.workerReport() };
       ws.send(JSON.stringify(frame));
     });
 
@@ -368,6 +385,8 @@ export class ReverseConnectClient {
   shutdown(): void {
     this.shuttingDown = true;
     this.stopSupervisor();
+    this.unsubscribeUpgrade?.();
+    this.unsubscribeUpgrade = undefined;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -403,6 +422,9 @@ export class ReverseConnectClient {
       case "machine_challenge":
         await this.handleMachineChallenge(frame);
         break;
+      case "upgrade_policy":
+        this.handleUpgradePolicy(frame);
+        break;
       default:
         break;
     }
@@ -421,13 +443,23 @@ export class ReverseConnectClient {
         type: "machine_auth",
         publicKey: publicKeyPem,
         signature: signature.toString("base64"),
-        version: readPackageVersion(),
-        capabilities: WORKER_CAPABILITY_KEYS,
+        ...this.workerReport(),
       };
       this.sendFrame(reply);
     } catch (err) {
       console.error("[ReverseClient] Failed to answer machine challenge:", err);
     }
+  }
+
+  private handleUpgradePolicy(frame: UpgradePolicyFrame): void {
+    // Only a worker reporting SELF_UPGRADE_CAPABILITY is sent one; without a
+    // state holder (a client not built by `connect`) there is nobody to act.
+    if (!this.upgrade) return;
+    console.log(
+      `[ReverseClient] Upgrade policy: target=${frame.targetVersion ?? "none"} allowed=${frame.allowed}` +
+        (frame.requestedAt ? ` requestedAt=${frame.requestedAt}` : ""),
+    );
+    this.upgrade.receivePolicy(frame);
   }
 
   private async getOrCreateKeys(): Promise<{ privateKey: KeyObject; publicKeyPem: string }> {

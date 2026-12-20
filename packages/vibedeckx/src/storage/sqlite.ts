@@ -1685,6 +1685,26 @@ const initializeSchema = (db: BetterSqlite3Database): void => {
     }
   }
 
+  // Migration: worker auto-upgrade (.dev/worker-auto-upgrade-design.md §3).
+  // Additive (no schema-generation bump): an older build never reads these.
+  // After every remote_servers rebuild for the same reason as the block above.
+  // NULL report columns = the worker never reported them.
+  {
+    const upgradeInfo = db.prepare("PRAGMA table_info(remote_servers)").all() as { name: string }[];
+    const columns: Array<[string, string]> = [
+      ["worker_install_mode", "TEXT"],
+      ["worker_upgrade_state", "TEXT"],
+      ["auto_upgrade", "INTEGER NOT NULL DEFAULT 1"],
+      ["upgrade_channel", "TEXT NOT NULL DEFAULT 'stable'"],
+      ["upgrade_request", "TEXT"],
+    ];
+    for (const [column, definition] of columns) {
+      if (!upgradeInfo.some((col) => col.name === column)) {
+        db.exec(`ALTER TABLE remote_servers ADD COLUMN ${column} ${definition}`);
+      }
+    }
+  }
+
   // Reset stale 'online' status for inbound remote_servers from previous server instances.
   // status='online' is only flipped to 'offline' by the WS close handler; if the host crashes
   // before the handler runs, the row stays online forever and the UI shows a green dot for an
