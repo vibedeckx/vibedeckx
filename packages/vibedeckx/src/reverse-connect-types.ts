@@ -114,6 +114,12 @@ export interface WorkerUpgradeReport {
   error?: string;
   /** Versions this worker rolled back from; it will not upgrade to them on its own again. */
   badVersions?: string[];
+  /**
+   * With "rolled-back": when that rollback happened (unix seconds). Tells a
+   * new rollback from the same version apart from a repeated report of an old
+   * one. Additive: absent on builds that predate it.
+   */
+  rolledBackAt?: number;
   /** The worker's log file on its own machine (its data dir decides where). */
   logPath?: string;
 }

@@ -49,6 +49,9 @@ export function sanitizeWorkerUpgradeReport(raw: unknown): WorkerUpgradeReport |
   const report: WorkerUpgradeReport = { state: value.state as WorkerUpgradeStateName };
   const targetVersion = versionString(value.targetVersion);
   if (targetVersion) report.targetVersion = targetVersion;
+  if (typeof value.rolledBackAt === "number" && Number.isSafeInteger(value.rolledBackAt) && value.rolledBackAt > 0) {
+    report.rolledBackAt = value.rolledBackAt;
+  }
   if (typeof value.error === "string" && value.error.length > 0) {
     report.error = value.error.length > MAX_ERROR_LENGTH ? `${value.error.slice(0, MAX_ERROR_LENGTH - 1)}…` : value.error;
   }

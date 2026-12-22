@@ -6,8 +6,8 @@
  *
  * Sent once after every handshake, and again when an input changes:
  *  - npm latest moves                      → canary ring (poller / page refresh)
- *  - stableVersion or haltedVersions move  → `recomputeAndDispatch()` (admin, task 8)
- *  - a machine changes ring                → `sendPolicy(id)` (admin, task 8)
+ *  - stableVersion or haltedVersions move  → `recomputeAndDispatch()` (admin, or an auto-halt)
+ *  - a machine changes ring                → `sendPolicy(id)` (admin)
  *  - the user flips auto-update or clicks Update / Retry / Restart now → `sendPolicy(id)`
  *  - the worker reports a different install mode → `sendPolicy(id)`
  *
@@ -20,9 +20,11 @@ import type { ReverseConnectManager } from "./reverse-connect-manager.js";
 import { SELF_UPGRADE_CAPABILITY } from "./reverse-connect-capabilities.js";
 import { extractUpgradeReport } from "./worker-upgrade-report.js";
 import {
+  isVersion,
   readWorkerRollout,
   readWorkerUpgradeEnv,
   resolveUpgradeTarget,
+  updateWorkerRollout,
   WORKER_TARGET_VERSION_ENV,
   type UpgradeTarget,
 } from "./worker-upgrade-target.js";
@@ -102,10 +104,17 @@ export function requestEndedByReport(
   return rolledBackFrom(after) && !rolledBackFrom(before);
 }
 
+/** The versions a report says the machine rolled back from. */
+export function rolledBackVersions(report: WorkerUpgradeReport | undefined): string[] {
+  const versions = new Set(report?.badVersions);
+  if (report?.state === "rolled-back" && report.targetVersion) versions.add(report.targetVersion);
+  return [...versions].filter(isVersion);
+}
+
 export type SendPolicyResult = "sent" | "unchanged" | "ineligible" | "offline" | "missing";
 
 export interface WorkerUpgradeDispatcherDeps {
-  storage: Pick<Storage, "remoteServers" | "settings">;
+  storage: Pick<Storage, "remoteServers" | "settings" | "workerRollout">;
   manager: Pick<ReverseConnectManager, "sendControlFrame" | "connectedServerIds" | "isConnected">;
   env?: NodeJS.ProcessEnv;
   /** npm latest, non-blocking (defaults to the shared SWR cache). */
@@ -207,16 +216,22 @@ export class WorkerUpgradeDispatcher {
 
   /**
    * Store a worker's install mode and upgrade report (replacing both; absent =
-   * cleared), and end the user's request when the report shows its attempt
-   * rolled back. `before` is the row as it was before this report.
+   * cleared), halt any version it newly rolled back from, and end the user's
+   * request when the report shows its attempt rolled back. `before` is the row
+   * as it was before this report.
    */
   async recordReport(
     serverId: string,
-    before: Pick<RemoteServer, "worker_upgrade_state" | "upgrade_request"> | undefined,
+    before: Pick<RemoteServer, "name" | "worker_upgrade_state" | "upgrade_request"> | undefined,
     report: { installMode?: WorkerInstallMode; upgrade?: WorkerUpgradeReport },
   ): Promise<void> {
+    // Before the report is stored: were it stored first and the halt then
+    // failed, the next report would no longer look like a new rollback.
+    await this.haltRolledBack(serverId, before, report.upgrade);
     await this.deps.storage.remoteServers.updateWorkerUpgradeReport(serverId, report);
-    const request = before?.upgrade_request;
+    if (!before?.upgrade_request) return;
+    // Read again: a halt may have voided it, and it must not be written back.
+    const request = (await this.deps.storage.remoteServers.getById(serverId))?.upgrade_request;
     if (!request) return;
     if (requestEndedByReport(request, before?.worker_upgrade_state, report.upgrade)) {
       await this.deps.storage.remoteServers.setUpgradeRequest(serverId, null);
@@ -238,6 +253,60 @@ export class WorkerUpgradeDispatcher {
   }
 
   /**
+   * Auto-halt (.dev/worker-auto-upgrade-design.md §3.6): one machine rolling
+   * back from a version stops it everywhere. Only a rollback not seen before
+   * counts — a worker keeps reporting its bad versions, and that must not
+   * undo an admin's unhalt.
+   */
+  private async haltRolledBack(
+    serverId: string,
+    before: Pick<RemoteServer, "name" | "worker_upgrade_state"> | undefined,
+    report: WorkerUpgradeReport | undefined,
+  ): Promise<void> {
+    const reported = rolledBackVersions(report);
+    if (reported.length === 0) return;
+    const history = await this.deps.storage.workerRollout.rollbacksOf(serverId);
+    // The rollback the worker is reporting, when it says which one it is. The
+    // version alone can't tell: a retry started on the machine (`connect
+    // upgrade`) can fail again without any report in between.
+    const dated = report?.state === "rolled-back" && report.rolledBackAt !== undefined ? report : undefined;
+    // Versions without a date (other bad versions, builds predating the date):
+    // new when the previous report lacks them. Without a previous report (an
+    // older build connected in between and cleared it) the history decides.
+    const known = before?.worker_upgrade_state
+      ? rolledBackVersions(before.worker_upgrade_state)
+      : history.map((rollback) => rollback.version);
+    const fresh = reported.filter((version) =>
+      version === dated?.targetVersion
+        ? !history.some((r) => r.version === version && r.rolledBackAt === dated.rolledBackAt)
+        : !known.includes(version));
+    if (fresh.length === 0) return;
+
+    const machine = { serverId, serverName: before?.name };
+    const newlyHalted: string[] = [];
+    await updateWorkerRollout(this.deps.storage, (current, emit) => {
+      for (const version of fresh) {
+        const about = report?.targetVersion === version ? report : undefined;
+        emit({ kind: "rollback", version, ...machine, rolledBackAt: about?.rolledBackAt, detail: about?.error });
+        if (current.haltedVersions.includes(version)) continue;
+        newlyHalted.push(version);
+        emit({ kind: "auto-halt", version, ...machine });
+      }
+      return { ...current, haltedVersions: [...current.haltedVersions, ...newlyHalted] };
+    });
+    for (const version of fresh) {
+      console.warn(
+        `[WorkerUpgrade] ${serverId} rolled back from ${version}: ` +
+          (newlyHalted.includes(version) ? "halted it for every machine" : "already halted"),
+      );
+    }
+    // As soon as the halt is stored, whatever happens to this machine's own
+    // report next: the version counts as halted from here on, so no later
+    // report would send this again. Not awaited, to not hold up this machine.
+    if (newlyHalted.length > 0) void this.recomputeAndDispatch();
+  }
+
+  /**
    * A post-handshake `status` frame: persist the install mode and upgrade
    * report it carries, then re-send the policy if that changed it. A frame
    * without either (a worker that predates them) is left alone rather than
@@ -248,7 +317,6 @@ export class WorkerUpgradeDispatcher {
     const before = await this.deps.storage.remoteServers.getById(serverId);
     if (!before) return;
     await this.recordReport(serverId, before, extractUpgradeReport(frame));
-    // Auto-halt on a reported rollback belongs here (auto-upgrade task 8).
     // Unchanged policies are not re-sent, so this is quiet for most reports.
     await this.sendPolicy(serverId);
   }

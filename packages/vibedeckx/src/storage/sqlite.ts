@@ -26,6 +26,7 @@ import { createAgentSessionRepos } from "./repositories/agent-sessions.js";
 import { createWorkspaceRepos } from "./repositories/workspace.js";
 import { createCrossRemoteAuditRepo } from "./repositories/cross-remote-audit.js";
 import { createLlmUsageRepo } from "./repositories/llm-usage.js";
+import { createWorkerRolloutRepo } from "./repositories/worker-rollout.js";
 import { createSessionRemoteGrantRepo } from "./repositories/session-remote-grants.js";
 import { createPreviewLinkRepo } from "./repositories/preview-links.js";
 import { createSessionRemoteTouchRepo } from "./repositories/session-remote-touches.js";
@@ -709,6 +710,22 @@ const initializeSchema = (db: BetterSqlite3Database): void => {
 
     CREATE INDEX IF NOT EXISTS idx_llm_usage_user_time ON llm_usage(user_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_llm_usage_time ON llm_usage(created_at);
+
+    -- What happened to worker rollouts (operator only, /api/admin/worker-rollout):
+    -- rollbacks workers reported, halts, and stable confirmations. seq is the
+    -- cursor external alerting reads from. The machine's name is a snapshot and
+    -- there is no FK: the history outlives a removed machine.
+    CREATE TABLE IF NOT EXISTS worker_rollout_events (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL,
+      version TEXT NOT NULL,
+      server_id TEXT,
+      server_name TEXT,
+      rolled_back_at INTEGER,
+      detail TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_worker_rollout_events_kind ON worker_rollout_events(kind, version, server_id);
 
     -- Briefly served "which machines has this session touched?" before that
     -- moved to agent_session_remote_touches; the audit is time-pruned now and
@@ -2538,6 +2555,7 @@ export const createSqliteStorage = async (dbPath: string): Promise<Storage> => {
     ...createWorkspaceRepos(kdb, h),
     ...createCrossRemoteAuditRepo(kdb),
     ...createLlmUsageRepo(kdb),
+    ...createWorkerRolloutRepo(kdb),
     ...createSessionRemoteGrantRepo(kdb),
     ...createPreviewLinkRepo(kdb),
     ...createSessionRemoteTouchRepo(kdb),

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   compareUpdateStatus,
+  checkVersionPublished,
   fetchLatestPublishedVersion,
 } from "./update-check.js";
 
@@ -58,6 +59,17 @@ describe("compareUpdateStatus", () => {
     ["empty build metadata", "1.2.3+", "1.2.4"],
   ])("reports unknown for %s", (_, current, latest) => {
     expect(compareUpdateStatus(current, latest)).toBe("unknown");
+  });
+});
+
+describe("checkVersionPublished", () => {
+  const answer = (status: number, body: unknown) => (async () => Response.json(body, { status })) as unknown as typeof fetch;
+
+  it("tells published, missing and could-not-ask apart", async () => {
+    expect(await checkVersionPublished("0.3.70", "vibedeckx", answer(200, { version: "0.3.70" }))).toBe("published");
+    expect(await checkVersionPublished("0.3.99", "vibedeckx", answer(404, "version not found"))).toBe("missing");
+    expect(await checkVersionPublished("0.3.70", "vibedeckx", answer(503, {}))).toBe("unknown");
+    expect(await checkVersionPublished("0.3.70", "vibedeckx", (async () => { throw new Error("offline"); }) as unknown as typeof fetch)).toBe("unknown");
   });
 });
 

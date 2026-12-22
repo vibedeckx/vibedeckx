@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
@@ -11,6 +11,7 @@ import type { Storage } from "./storage/types.js";
 import { ReverseConnectClient } from "./reverse-connect-client.js";
 import { SELF_UPGRADE_CAPABILITY } from "./reverse-connect-capabilities.js";
 import { updateWorkerRollout } from "./worker-upgrade-target.js";
+import { refreshLatestWorkerVersion, setLatestVersionFetcherForTests } from "./worker-latest-version.js";
 import { initialUpgradeReport, WorkerUpgradeState } from "./worker-upgrade-state.js";
 import { BAD_VERSIONS_NAME, ROLLBACK_RECORD_NAME, runtimeRoot } from "./connect-runtime.js";
 
@@ -190,8 +191,93 @@ describe("initialUpgradeReport", () => {
     mkdirSync(runtimeRoot(dataDir), { recursive: true });
     writeFileSync(path.join(runtimeRoot(dataDir), BAD_VERSIONS_NAME), "0.3.66+abcdef012345\n");
     writeFileSync(path.join(runtimeRoot(dataDir), ROLLBACK_RECORD_NAME), "0.3.66+abcdef012345 0.3.65+0123456789ab 1766200000 1\n");
-    expect(initialUpgradeReport(dataDir, "0.3.65")).toEqual({ state: "rolled-back", targetVersion: "0.3.66", badVersions: ["0.3.66"] });
+    expect(initialUpgradeReport(dataDir, "0.3.65")).toEqual({ state: "rolled-back", targetVersion: "0.3.66", rolledBackAt: 1766200000, badVersions: ["0.3.66"] });
     // Later on a newer build the old rollback is history, not the current state.
     expect(initialUpgradeReport(dataDir, "0.3.67")).toEqual({ state: "idle", badVersions: ["0.3.66"] });
   });
+});
+
+/**
+ * The rollout flow (§3.6) through a real hub, its admin API and real tunnels:
+ * publish → canary only → admin confirms → stable; a canary rollback halts.
+ * The workers here only speak the protocol; what a real one does with a
+ * policy is worker-upgrade-reconciler's own test.
+ */
+describe("worker rollout", () => {
+  it("canary first, stable once confirmed, and nobody after a rollback", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "vdx-wro-"));
+    const storage = await createSqliteStorage(path.join(dir, "hub.sqlite"));
+    const server = await createServer({ storage, uiRoot: null });
+    const { url } = await server.startLocal(0);
+    const realFetch = globalThis.fetch;
+    // The registry has every version asked for; the hub itself is reached for real.
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) =>
+      String(input).startsWith("https://registry.npmjs.org/")
+        ? Response.json({ version: String(input).split("/").at(-1) })
+        : realFetch(input, init));
+    const sockets: WebSocket[] = [];
+
+    const connect = async (id: string, version: string, upgrade: Record<string, unknown>) => {
+      const token = (await storage.remoteServers.generateToken(id))!;
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      const ws = new WebSocket(`${url.replace(/^http/, "ws")}/api/reverse-connect?token=${encodeURIComponent(token)}`);
+      sockets.push(ws);
+      const targets: Array<string | undefined> = [];
+      ws.on("message", (data) => {
+        const frame = JSON.parse(data.toString()) as { type: string; nonce: string; targetVersion?: string };
+        if (frame.type === "upgrade_policy") targets.push(frame.targetVersion);
+        if (frame.type !== "machine_challenge") return;
+        ws.send(JSON.stringify({
+          type: "machine_auth",
+          publicKey: publicKey.export({ type: "spki", format: "pem" }).toString(),
+          signature: cryptoSign(null, Buffer.from(frame.nonce, "base64"), privateKey).toString("base64"),
+          version, capabilities: [SELF_UPGRADE_CAPABILITY], installMode: "native-service", upgrade,
+        }));
+      });
+      await vi.waitFor(() => expect(targets.length).toBeGreaterThan(0), 5000);
+      return { ws, targets };
+    };
+    const admin = async (method: string, route: string, body?: unknown) => {
+      const res = await fetch(`${url}/api/admin/${route}`, {
+        method, body: body && JSON.stringify(body), headers: body ? { "content-type": "application/json" } : {},
+      });
+      expect(res.status, `${method} ${route}`).toBe(200);
+      return await res.json() as { events: Array<{ kind: string }>; halted_versions: string[]; next_since: number };
+    };
+    const publish = async (version: string) => {
+      setLatestVersionFetcherForTests(async () => version);
+      await refreshLatestWorkerVersion();
+    };
+
+    try {
+      await publish("0.3.70");
+      const canaryId = (await storage.remoteServers.create({ name: "canary" })).id;
+      const stableId = (await storage.remoteServers.create({ name: "stable" })).id;
+      await admin("PUT", `remote-servers/${canaryId}/upgrade-channel`, { channel: "canary" });
+      const canary = await connect(canaryId, "0.3.70", { state: "idle" });
+      const stable = await connect(stableId, "0.3.70", { state: "idle" });
+
+      await publish("0.3.71");
+      await vi.waitFor(() => expect(canary.targets.at(-1)).toBe("0.3.71"), 5000);
+      expect(stable.targets).toEqual([undefined]);
+
+      const { next_since } = await admin("PUT", "worker-rollout", { stable_version: "0.3.71" }).then(() => admin("GET", "worker-rollout"));
+      await vi.waitFor(() => expect(stable.targets.at(-1)).toBe("0.3.71"), 5000);
+
+      // The canary restarts into the old build: the rollback arrives with its handshake.
+      canary.ws.close();
+      await connect(canaryId, "0.3.70", { state: "rolled-back", targetVersion: "0.3.71", badVersions: ["0.3.71"] });
+      await vi.waitFor(() => expect(stable.targets.at(-1)).toBeUndefined(), 5000);
+      const after = await admin("GET", `worker-rollout?since=${next_since}`);
+      expect(after.halted_versions).toEqual(["0.3.71"]);
+      expect(after.events.map((e) => e.kind)).toEqual(["rollback", "auto-halt"]);
+    } finally {
+      for (const ws of sockets) ws.close();
+      await server.close();
+      await storage.close();
+      setLatestVersionFetcherForTests(undefined);
+      vi.unstubAllGlobals();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
@@ -7,7 +7,7 @@ import type { RemoteServer, Storage } from "./storage/types.js";
 import type { UpgradePolicyFrame } from "./reverse-connect-types.js";
 import { SELF_UPGRADE_CAPABILITY } from "./reverse-connect-capabilities.js";
 import { buildUpgradePolicy, isSelfUpgradeEligible, WorkerUpgradeDispatcher } from "./worker-upgrade-dispatcher.js";
-import { updateWorkerRollout } from "./worker-upgrade-target.js";
+import { readWorkerRollout, updateWorkerRollout } from "./worker-upgrade-target.js";
 import { refreshLatestWorkerVersion, setLatestVersionFetcherForTests } from "./worker-latest-version.js";
 import { sanitizeWorkerUpgradeReport } from "./worker-upgrade-report.js";
 
@@ -304,6 +304,123 @@ describe("WorkerUpgradeDispatcher", () => {
     }
   });
 
+  describe("auto-halt", () => {
+    const status = (upgrade: { state: "idle" | "staging" | "rolled-back"; targetVersion?: string; badVersions?: string[]; error?: string; rolledBackAt?: number }) =>
+      ({ type: "status", ready: true, installMode: "native-service", upgrade }) as const;
+    const rolledBack = status({ state: "rolled-back", targetVersion: "0.3.70", badVersions: ["0.3.70"], error: "crashed" });
+    const halted = async () => (await readWorkerRollout(storage)).haltedVersions;
+    const kinds = async () => (await storage.workerRollout.listEvents({ limit: 50 })).map((e) => e.kind);
+
+    it("one rollback halts the version and withdraws it from machines already preparing it", async () => {
+      const failing = await machine("failing", { channel: "canary" });
+      const staging = await machine("staging", { channel: "canary" });
+      await dispatcher.sendPolicy(staging, { force: true });
+      expect(sent.at(-1)!.frame.targetVersion).toBe("0.3.70");
+
+      await dispatcher.handleStatusFrame(failing, rolledBack);
+      expect(await halted()).toEqual(["0.3.70"]);
+      await vi.waitFor(() =>
+        expect(sent.filter((s) => s.id === staging).at(-1)!.frame).toEqual({ type: "upgrade_policy", allowed: false }));
+      expect(await storage.workerRollout.listEvents({ limit: 50 })).toMatchObject([
+        { kind: "rollback", version: "0.3.70", serverId: failing, serverName: "failing", detail: "crashed" },
+        { kind: "auto-halt", version: "0.3.70", serverId: failing },
+      ]);
+    });
+
+    it("a machine repeating an old rollback does not undo an unhalt, even after its report was cleared", async () => {
+      const id = await machine("repeater");
+      await dispatcher.handleStatusFrame(id, rolledBack);
+      await updateWorkerRollout(storage, (r) => ({ ...r, haltedVersions: [] }));
+
+      await dispatcher.handleStatusFrame(id, rolledBack);
+      await dispatcher.handleStatusFrame(id, status({ state: "idle", badVersions: ["0.3.70"] }));
+      await storage.remoteServers.updateWorkerUpgradeReport(id, {}); // an older build connected
+      await dispatcher.handleStatusFrame(id, rolledBack);
+      expect(await halted()).toEqual([]);
+      expect(await kinds()).toEqual(["rollback", "auto-halt"]);
+
+      // A retry (the worker forgets the bad version) that rolls back again does count.
+      await dispatcher.handleStatusFrame(id, status({ state: "staging", targetVersion: "0.3.70" }));
+      await dispatcher.handleStatusFrame(id, rolledBack);
+      expect(await halted()).toEqual(["0.3.70"]);
+    });
+
+    it("a second machine's rollback is recorded without halting twice; junk versions are ignored", async () => {
+      await dispatcher.handleStatusFrame(await machine("one"), rolledBack);
+      await dispatcher.handleStatusFrame(await machine("two"), rolledBack);
+      await dispatcher.handleStatusFrame(await machine("junk"), status({ state: "idle", badVersions: ["latest", ""] }));
+      expect(await kinds()).toEqual(["rollback", "auto-halt", "rollback"]);
+      expect(await storage.workerRollout.rollbackCounts()).toEqual([{ version: "0.3.70", rollbacks: 2, machines: 2 }]);
+    });
+
+    it("a second rollback from the same version counts even when nothing was reported in between", async () => {
+      const id = await machine("cli-retry");
+      const at = (rolledBackAt: number) =>
+        status({ state: "rolled-back", targetVersion: "0.3.70", badVersions: ["0.3.70"], rolledBackAt });
+      await dispatcher.handleStatusFrame(id, at(1000));
+      await updateWorkerRollout(storage, (r) => ({ ...r, haltedVersions: [] }));
+
+      // The same rollback again, also after other reports in between or none stored: old news.
+      await dispatcher.handleStatusFrame(id, at(1000));
+      await dispatcher.handleStatusFrame(id, status({ state: "staging", targetVersion: "0.3.71" }));
+      await dispatcher.handleStatusFrame(id, at(1000));
+      await storage.remoteServers.updateWorkerUpgradeReport(id, {});
+      await dispatcher.handleStatusFrame(id, at(1000));
+      expect(await halted()).toEqual([]);
+
+      // `connect upgrade` on the machine retried it and it failed before connecting.
+      await dispatcher.handleStatusFrame(id, at(2000));
+      expect(await halted()).toEqual(["0.3.70"]);
+      expect(await kinds()).toEqual(["rollback", "auto-halt", "rollback", "auto-halt"]);
+    });
+
+    it("the halt reaches other machines even when storing the reporter's state fails", async () => {
+      const failing = await machine("failing", { channel: "canary" });
+      const waiting = await machine("waiting", { channel: "canary" });
+      await dispatcher.sendPolicy(waiting, { force: true });
+      const update = storage.remoteServers.updateWorkerUpgradeReport;
+      storage.remoteServers.updateWorkerUpgradeReport = async () => { throw new Error("db down"); };
+      await expect(dispatcher.handleStatusFrame(failing, rolledBack)).rejects.toThrow("db down");
+      storage.remoteServers.updateWorkerUpgradeReport = update;
+      await vi.waitFor(() =>
+        expect(sent.filter((s) => s.id === waiting).at(-1)!.frame).toEqual({ type: "upgrade_policy", allowed: false }));
+    });
+
+    it("voids requests of machines that are offline for the whole halt, and only for that version", async () => {
+      const offline = await machine("offline", { channel: "canary", online: false });
+      const other = await machine("other", { online: false });
+      await storage.remoteServers.update(offline, { auto_upgrade: false });
+      await storage.remoteServers.setUpgradeRequest(offline, { targetVersion: "0.3.70", requestedAt: 10 });
+      await storage.remoteServers.setUpgradeRequest(other, { targetVersion: "0.3.69", requestedAt: 10 });
+      await dispatcher.handleStatusFrame(await machine("failing"), rolledBack);
+      await updateWorkerRollout(storage, (r) => ({ ...r, haltedVersions: [] }));
+
+      connected.add(offline);
+      await dispatcher.sendPolicy(offline, { force: true });
+      expect(sent.at(-1)).toEqual({ id: offline, frame: { type: "upgrade_policy", targetVersion: "0.3.70", allowed: false } });
+      expect((await storage.remoteServers.getById(other))!.upgrade_request).toEqual({ targetVersion: "0.3.69", requestedAt: 10 });
+    });
+
+    it("does not write a voided Restart now request back", async () => {
+      const id = await machine("forced", { channel: "canary" });
+      await dispatcher.handleStatusFrame(id, status({ state: "rolled-back", targetVersion: "0.3.70", rolledBackAt: 1000 }));
+      await updateWorkerRollout(storage, (r) => ({ ...r, haltedVersions: [] }));
+      await storage.remoteServers.setUpgradeRequest(id, { targetVersion: "0.3.70", requestedAt: 10, activateRequestedAt: 20 });
+      await dispatcher.handleStatusFrame(id, status({ state: "rolled-back", targetVersion: "0.3.70", rolledBackAt: 2000 }));
+      expect((await storage.remoteServers.getById(id))!.upgrade_request).toBeUndefined();
+    });
+
+    it("a halt that fails is retried by the next report", async () => {
+      const id = await machine("retry-halt");
+      const commit = storage.workerRollout.commit;
+      storage.workerRollout.commit = async () => { throw new Error("db down"); };
+      await expect(dispatcher.handleStatusFrame(id, rolledBack)).rejects.toThrow("db down");
+      storage.workerRollout.commit = commit;
+      await dispatcher.handleStatusFrame(id, rolledBack);
+      expect(await halted()).toEqual(["0.3.70"]);
+    });
+  });
+
   describe("request lifecycle", () => {
     const report = (upgrade: Parameters<Storage["remoteServers"]["updateWorkerUpgradeReport"]>[1]["upgrade"]) =>
       ({ type: "status", ready: true, installMode: "native-service", upgrade }) as const;
@@ -325,6 +442,7 @@ describe("WorkerUpgradeDispatcher", () => {
 
       await dispatcher.handleStatusFrame(id, report({ state: "rolled-back", targetVersion: "1.1.0", badVersions: ["1.1.0"] }));
       expect((await storage.remoteServers.getById(id))!.upgrade_request).toBeUndefined();
+      await updateWorkerRollout(storage, (r) => ({ ...r, haltedVersions: [] })); // the rollback halted it
       dispatcher.forgetConnection(id);
       await dispatcher.sendPolicy(id, { force: true });
       expect(sent.at(-1)!.frame).toEqual({ type: "upgrade_policy", targetVersion: "1.1.0", allowed: false });
@@ -333,6 +451,7 @@ describe("WorkerUpgradeDispatcher", () => {
     it("a Retry clicked while the worker still reports that rollback survives it", async () => {
       const id = await machine("retry", { version: "1.0.0" });
       await dispatcher.handleStatusFrame(id, report({ state: "rolled-back", targetVersion: "1.1.0" }));
+      await updateWorkerRollout(storage, (r) => ({ ...r, haltedVersions: [] })); // the rollback halted it
       await requested(id, { targetVersion: "1.1.0", requestedAt: 30, retry: true });
       // The worker repeats its standing report (e.g. on reconnect): not a new rollback.
       await dispatcher.recordReport(id, await storage.remoteServers.getById(id), {

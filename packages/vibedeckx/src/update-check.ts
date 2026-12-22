@@ -36,6 +36,29 @@ export async function fetchLatestPublishedVersion(
   }
 }
 
+/**
+ * Whether `version` of a package is on the npm registry. "unknown" when the
+ * registry could not be asked (network error, timeout, any answer but 200/404).
+ */
+export async function checkVersionPublished(
+  version: string,
+  pkg = "vibedeckx",
+  fetchImpl: typeof fetch = fetch,
+): Promise<"published" | "missing" | "unknown"> {
+  try {
+    const response = await fetchImpl(
+      `https://registry.npmjs.org/${pkg}/${encodeURIComponent(version)}`,
+      { signal: AbortSignal.timeout(4000) },
+    );
+    if (response.status === 404) return "missing";
+    if (!response.ok) return "unknown";
+    const body = (await response.json()) as { version?: unknown };
+    return body.version === version ? "published" : "missing";
+  } catch {
+    return "unknown";
+  }
+}
+
 interface ParsedSemver {
   core: [string, string, string];
   prerelease: string[] | undefined;

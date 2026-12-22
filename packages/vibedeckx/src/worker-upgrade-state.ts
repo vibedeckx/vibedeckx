@@ -73,6 +73,8 @@ export function initialUpgradeReport(dataDir: string, runningVersion: string): W
     record && buildVersion(record.to) === runningVersion
       ? { state: "rolled-back", targetVersion: buildVersion(record.from) }
       : { state: "idle" };
+  const at = record ? record.at.getTime() / 1000 : NaN;
+  if (report.state === "rolled-back" && Number.isSafeInteger(at) && at > 0) report.rolledBackAt = at;
   if (badVersions.length > 0) report.badVersions = badVersions;
   return report;
 }

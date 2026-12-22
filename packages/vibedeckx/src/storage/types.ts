@@ -95,6 +95,35 @@ export interface RemoteServer {
 
 export type UpgradeChannel = "canary" | "stable";
 
+export type WorkerRolloutEventKind =
+  /** A machine reported rolling back from `version`. */
+  | "rollback"
+  /** The hub halted `version` because of a rollback. */
+  | "auto-halt"
+  /** Admin halted / unhalted `version`. */
+  | "halt"
+  | "unhalt"
+  /** Admin confirmed `version` for the stable ring, or withdrew that. */
+  | "confirm"
+  | "unconfirm";
+
+export interface NewWorkerRolloutEvent {
+  kind: WorkerRolloutEventKind;
+  version: string;
+  serverId?: string;
+  serverName?: string;
+  /** For "rollback": the worker's own time of it (unix seconds), which identifies the occurrence. */
+  rolledBackAt?: number;
+  detail?: string;
+}
+
+export interface WorkerRolloutEvent extends NewWorkerRolloutEvent {
+  /** Increasing; the cursor for reading only what is new. */
+  seq: number;
+  /** ISO-8601 UTC. */
+  createdAt: string;
+}
+
 /**
  * A user's explicit upgrade action. Valid only while `targetVersion` is still
  * the machine's target: once the target moves (a new release, a halt) the
@@ -1294,6 +1323,27 @@ export interface Storage {
     listSessionIds(): Promise<string[]>;
     /** Whole-set replacement in one transaction; `[]` releases every hold. */
     replace(sessionId: string, holds: RetentionHold[]): Promise<void>;
+  };
+  workerRollout: {
+    /**
+     * Atomically read-modify-write a global setting and append the events that
+     * describe the change, in one transaction. `change` may throw to abort both.
+     * Users' upgrade requests for a version in `dropRequestsFor` are deleted
+     * with it, whether or not their machine is online.
+     */
+    commit(
+      settingKey: string,
+      change: (current: string | undefined) => { value: string; events: NewWorkerRolloutEvent[]; dropRequestsFor: string[] },
+    ): Promise<string>;
+    /**
+     * Oldest first. With `afterSeq`, the first `limit` events after it;
+     * without, the most recent `limit`.
+     */
+    listEvents(opts: { afterSeq?: number; limit: number }): Promise<WorkerRolloutEvent[]>;
+    /** Reported rollbacks per version: how many, and on how many machines. */
+    rollbackCounts(): Promise<Array<{ version: string; rollbacks: number; machines: number }>>;
+    /** This machine's recorded rollbacks. */
+    rollbacksOf(serverId: string): Promise<Array<{ version: string; rolledBackAt?: number }>>;
   };
   llmUsage: {
     insert(entry: LlmUsageEntry): Promise<void>;

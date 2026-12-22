@@ -5,6 +5,7 @@ import { compareVersionStrings } from "../update-check.js";
 import { getWorkspaceBindingReadMetrics } from "../workspace-binding-metrics.js";
 import { collectMemoryStats } from "../memory-stats.js";
 import { adminInstanceInfo } from "../admin-instance.js";
+import { isOperatorRequest } from "../admin-auth.js";
 import "../server-types.js";
 
 // Operator-only fleet aggregates (docs/server-worker-compat-design.md §2
@@ -14,9 +15,6 @@ import "../server-types.js";
 // one exception, since naming who is online is its whole purpose — still no
 // server names, project names or session ids. Every response carries an
 // `instance` block (admin-instance.ts) for the multi-hub operator console.
-
-// Empty means unset, matching server.ts's gate — see the note there.
-const API_KEY = process.env.VIBEDECKX_API_KEY || undefined;
 
 const STALE_WORKER_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
 // Phase 4 exit criteria (§2): enforcement may start only once unknown-version
@@ -55,14 +53,8 @@ function oldestVersion(versions: string[]): string | undefined {
 }
 
 const routes: FastifyPluginAsync = async (fastify) => {
-  const isOperatorRequest = (request: { headers: Record<string, unknown> }) => {
-    const apiKeyHeader = request.headers["x-vibedeckx-api-key"];
-    return (API_KEY !== undefined && apiKeyHeader !== undefined)
-      || (!fastify.authEnabled && API_KEY === undefined);
-  };
-
   fastify.get("/api/admin/workspace-binding-read-stats", async (request, reply) => {
-    if (!isOperatorRequest(request)) return reply.code(404).send({ error: "Not found" });
+    if (!isOperatorRequest(fastify, request)) return reply.code(404).send({ error: "Not found" });
     return reply.send({
       instance: adminInstanceInfo(fastify.uiBuildId),
       process_started_at: process.uptime() > 0 ? Date.now() - Math.floor(process.uptime() * 1000) : Date.now(),
@@ -75,7 +67,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // Same operator gate and same aggregate-only rule as the version stats: it
   // spans tenants, so it reports counts and byte totals and never a session id.
   fastify.get("/api/admin/memory-stats", async (request, reply) => {
-    if (!isOperatorRequest(request)) return reply.code(404).send({ error: "Not found" });
+    if (!isOperatorRequest(fastify, request)) return reply.code(404).send({ error: "Not found" });
     return reply.send({
       instance: adminInstanceInfo(fastify.uiBuildId),
       ...collectMemoryStats({
@@ -90,7 +82,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
   // `/api/events` SSE connections (≈ open browser tabs) and connected workers,
   // per user. Users with neither are absent. Point-in-time, this instance only.
   fastify.get("/api/admin/online-users", async (request, reply) => {
-    if (!isOperatorRequest(request)) return reply.code(404).send({ error: "Not found" });
+    if (!isOperatorRequest(fastify, request)) return reply.code(404).send({ error: "Not found" });
 
     const sse = fastify.hasDecorator("eventFanout")
       ? fastify.eventFanout.connectionStats()
@@ -147,11 +139,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
   // GET /api/admin/worker-version-stats — operator gate, then aggregates.
   fastify.get("/api/admin/worker-version-stats", async (request, reply) => {
-    // Operator = holder of the server-side API key (the middleware has already
-    // rejected any non-matching header by this point), or the solo no-auth
-    // deployment where the only user IS the operator. Clerk tenants never
-    // qualify; 404 rather than 403 so the endpoint's existence isn't leaked.
-    if (!isOperatorRequest(request)) return reply.code(404).send({ error: "Not found" });
+    if (!isOperatorRequest(fastify, request)) return reply.code(404).send({ error: "Not found" });
 
     const now = Date.now();
     const servers = await fastify.storage.remoteServers.getAll();

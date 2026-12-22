@@ -20,6 +20,7 @@ import projectRoutes from "./routes/project-routes.js";
 import remoteServerRoutes from "./routes/remote-server-routes.js";
 import workerStatsRoutes from "./routes/worker-stats-routes.js";
 import llmUsageRoutes from "./routes/llm-usage-routes.js";
+import workerRolloutRoutes from "./routes/worker-rollout-routes.js";
 import projectRemoteRoutes from "./routes/project-remote-routes.js";
 import executorRoutes from "./routes/executor-routes.js";
 import processRoutes from "./routes/process-routes.js";
@@ -66,7 +67,7 @@ import { startWorkerLoopbackListener, type WorkerLoopbackListener } from "./buil
 // Operator secret for /api/admin/*. An empty value is normalized to "unset":
 // `VIBEDECKX_API_KEY=` is what you get from uncommenting the line in the env
 // examples without filling it in, and treating "" as configured would gate the
-// admin routes on a secret nobody can fail to guess. worker-stats-routes.ts
+// admin routes on a secret nobody can fail to guess. admin-auth.ts
 // normalizes identically — the two must agree or the gate and the route behind
 // it disagree about whether a key exists.
 const API_KEY = process.env.VIBEDECKX_API_KEY || undefined;
@@ -99,7 +100,7 @@ export function requireAuth(req: FastifyRequest, reply: FastifyReply): string | 
   // harmful in the one where it wasn't (a reverse proxy injecting the header for
   // origin-locking would collapse every Clerk user into one tenant). Who you are
   // is Clerk's answer alone. Operator-only surfaces that legitimately key off
-  // the shared secret check the header themselves — see worker-stats-routes.ts.
+  // the shared secret check the header themselves — see admin-auth.ts.
   try {
     const { userId } = getAuth(req);
     if (!userId) {
@@ -462,6 +463,7 @@ export const createServer = async (opts: {
   server.register(remoteServerRoutes);
   server.register(workerStatsRoutes);
   server.register(llmUsageRoutes);
+  server.register(workerRolloutRoutes);
   server.register(projectRemoteRoutes);
   server.register(searchRoutes);
   server.register(executorRoutes);

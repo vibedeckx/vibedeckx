@@ -30,7 +30,7 @@ const mapRemoteServer = (row: Selectable<RemoteServersTable>): RemoteServer => (
   worker_upgrade_state: sanitizeWorkerUpgradeReport(parseJson(row.worker_upgrade_state)),
   auto_upgrade: row.auto_upgrade === undefined || row.auto_upgrade === null ? true : fromDbBool(row.auto_upgrade),
   upgrade_channel: row.upgrade_channel === "canary" ? "canary" : "stable",
-  upgrade_request: parseUpgradeRequest(parseJson(row.upgrade_request)),
+  upgrade_request: parseUpgradeRequest(row.upgrade_request),
   created_at: row.created_at,
   updated_at: row.updated_at,
 });
@@ -57,7 +57,8 @@ function parseJson(raw: string | null | undefined): unknown {
 const positiveNumber = (v: unknown): number | undefined =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
 
-function parseUpgradeRequest(raw: unknown): WorkerUpgradeRequest | undefined {
+export function parseUpgradeRequest(json: string | null | undefined): WorkerUpgradeRequest | undefined {
+  const raw = parseJson(json);
   if (typeof raw !== "object" || raw === null) return undefined;
   const value = raw as Record<string, unknown>;
   if (typeof value.targetVersion !== "string" || value.targetVersion.length === 0) return undefined;

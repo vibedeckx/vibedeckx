@@ -80,6 +80,15 @@ describe("identity preflight on a server with an operator key configured", () =>
     expect(res.status).toBe(200);
   });
 
+  it("a percent-encoded admin path does not get past the operator key", async () => {
+    // The onRequest gate sees the raw URL, the router the decoded one.
+    for (const route of ["worker-version-stats", "worker-rollout", "llm-usage"]) {
+      const url = `${baseUrl}/api/%61dmin/${route}`;
+      expect((await fetch(url, { headers: { "x-vibedeckx-api-key": "not-the-key" } })).status, route).toBe(404);
+      expect((await fetch(url, { headers: { "x-vibedeckx-api-key": "test-api-key" } })).status, route).toBe(200);
+    }
+  });
+
   it("gates /api/admin/* on the operator key", async () => {
     const withoutKey = await fetch(`${baseUrl}/api/admin/worker-version-stats`);
     expect(withoutKey.status).toBe(404);

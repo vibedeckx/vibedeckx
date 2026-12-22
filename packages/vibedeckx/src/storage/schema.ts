@@ -719,6 +719,17 @@ export interface CrossRemoteAuditTable {
   created_at: string;
 }
 
+export interface WorkerRolloutEventsTable {
+  seq: Generated<number>;
+  kind: string; // WorkerRolloutEventKind
+  version: string;
+  server_id: string | null;
+  server_name: string | null;
+  rolled_back_at: number | null; // unix seconds, as the worker reported it
+  detail: string | null;
+  created_at: string;
+}
+
 export interface LlmUsageTable {
   seq: Generated<number>;
   id: string;
@@ -783,6 +794,7 @@ export interface DB {
   scheduled_task_run_requests: ScheduledTaskRunRequestsTable;
   cross_remote_audit: CrossRemoteAuditTable;
   llm_usage: LlmUsageTable;
+  worker_rollout_events: WorkerRolloutEventsTable;
   workflow_runs: WorkflowRunsTable;
   turn_snapshots: TurnSnapshotsTable;
   workflow_run_steps: WorkflowRunStepsTable;

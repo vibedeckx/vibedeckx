@@ -2,14 +2,12 @@ import type { FastifyPluginAsync } from "fastify";
 import fp from "fastify-plugin";
 import type { LlmUsageGroupKey } from "../storage/types.js";
 import { adminInstanceInfo } from "../admin-instance.js";
+import { isOperatorRequest } from "../admin-auth.js";
 import "../server-types.js";
 
 // Operator-only view of the hub-side LLM usage ledger (llm_usage): cost
 // estimation and per-user / per-feature breakdowns. Cross-tenant, so it sits
 // behind the same operator gate as the fleet stats in worker-stats-routes.ts.
-
-// Empty means unset, matching server.ts's gate — see the note there.
-const API_KEY = process.env.VIBEDECKX_API_KEY || undefined;
 
 const GROUP_KEYS: readonly LlmUsageGroupKey[] = ["day", "user", "feature", "model", "key_source"];
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -27,18 +25,12 @@ function parseDate(raw: string | undefined, fallback: Date): Date | null {
 }
 
 const routes: FastifyPluginAsync = async (fastify) => {
-  const isOperatorRequest = (request: { headers: Record<string, unknown> }) => {
-    const apiKeyHeader = request.headers["x-vibedeckx-api-key"];
-    return (API_KEY !== undefined && apiKeyHeader !== undefined)
-      || (!fastify.authEnabled && API_KEY === undefined);
-  };
-
   // GET /api/admin/llm-usage?from=&to=&groupBy=day,user,feature,model,key_source
   // from/to are ISO dates or timestamps, [from, to); default = the last 30 days.
   fastify.get<{ Querystring: { from?: string; to?: string; groupBy?: string } }>(
     "/api/admin/llm-usage",
     async (request, reply) => {
-      if (!isOperatorRequest(request)) return reply.code(404).send({ error: "Not found" });
+      if (!isOperatorRequest(fastify, request)) return reply.code(404).send({ error: "Not found" });
 
       const now = new Date();
       const to = parseDate(request.query.to, now);

@@ -12,7 +12,7 @@
  * Everything here is pure; the dispatcher (worker-upgrade-dispatcher.ts) feeds
  * it the environment, the stored rollout settings and the cached npm latest.
  */
-import type { Storage, UpgradeChannel } from "./storage/types.js";
+import type { NewWorkerRolloutEvent, Storage, UpgradeChannel } from "./storage/types.js";
 import { compareVersionStrings } from "./update-check.js";
 
 // ---------------------------------------------------------------------------
@@ -32,7 +32,7 @@ export interface WorkerRollout {
 
 export const EMPTY_WORKER_ROLLOUT: WorkerRollout = { haltedVersions: [] };
 
-const isVersion = (v: unknown): v is string => typeof v === "string" && compareVersionStrings(v, v) === 0;
+export const isVersion = (v: unknown): v is string => typeof v === "string" && compareVersionStrings(v, v) === 0;
 
 /** Tolerant parse of the stored blob: a malformed value is treated as "nothing confirmed, nothing halted". */
 export function parseWorkerRollout(raw: string | undefined): WorkerRollout {
@@ -65,17 +65,22 @@ export async function readWorkerRollout(storage: Pick<Storage, "settings">): Pro
 }
 
 /**
- * Atomic read-modify-write of the rollout settings (for the admin surface,
- * auto-upgrade task 8). `change` may throw to abort without writing. Callers
+ * Atomic read-modify-write of the rollout settings, together with the events
+ * `change` emits. `change` may throw to abort without writing either. Halting
+ * a version also voids every user request for it, offline machines included:
+ * unhalting must not bring an old click back. Callers
  * must re-dispatch policies afterwards (`WorkerUpgradeDispatcher.recomputeAndDispatch`).
  */
 export async function updateWorkerRollout(
-  storage: Pick<Storage, "settings">,
-  change: (current: WorkerRollout) => WorkerRollout,
+  storage: Pick<Storage, "workerRollout">,
+  change: (current: WorkerRollout, emit: (event: NewWorkerRolloutEvent) => void) => WorkerRollout,
 ): Promise<WorkerRollout> {
-  const raw = await storage.settings.update(WORKER_ROLLOUT_SETTING_KEY, (current) => {
-    const next = change(parseWorkerRollout(current));
-    return JSON.stringify(parseWorkerRollout(JSON.stringify(next)));
+  const raw = await storage.workerRollout.commit(WORKER_ROLLOUT_SETTING_KEY, (current) => {
+    const events: NewWorkerRolloutEvent[] = [];
+    const before = parseWorkerRollout(current);
+    const next = parseWorkerRollout(JSON.stringify(change(before, (event) => events.push(event))));
+    const dropRequestsFor = next.haltedVersions.filter((version) => !before.haltedVersions.includes(version));
+    return { value: JSON.stringify(next), events, dropRequestsFor };
   });
   return parseWorkerRollout(raw);
 }
