@@ -35,6 +35,7 @@ import { ConnectionSupervisor } from "./connect-supervisor.js";
 import { processIdentitySupported } from "./process-identity.js";
 import { SUPERVISOR_NAME as WINDOWS_SUPERVISOR } from "./connect-windows-supervise.js";
 import { BUILTIN_WORKER_SUPERVISOR } from "./builtin-worker.js";
+import { resetSystemdRestartBackoff, SYSTEMD_SUPERVISOR } from "./connect-service.js";
 import { readPackageVersion } from "./utils/package-version.js";
 import { redactErrorSecret } from "./secret-redaction.js";
 import { initialUpgradeReport, WorkerUpgradeState } from "./worker-upgrade-state.js";
@@ -140,6 +141,7 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
     }
     stopping = true;
     console.log(exitCode === undefined ? "\nShutting down..." : "\nRestarting into the new build...");
+    if (exitCode !== undefined && supervisor === SYSTEMD_SUPERVISOR) resetSystemdRestartBackoff(dataDir);
     const forceExit = setTimeout(() => {
       console.log("Shutdown timed out, force exiting...");
       process.exit(exitCode ?? 1);

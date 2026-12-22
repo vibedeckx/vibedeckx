@@ -12,6 +12,7 @@ import {
   parseSystemdVersion,
   renderLaunchdPlist,
   renderSystemdUnit,
+  resetSystemdRestartBackoff,
   serviceSuffix,
   SystemdUserAdapter,
   systemdQuote,
@@ -108,6 +109,21 @@ describe("SystemdUserAdapter", () => {
           : undefined,
     );
     expect(() => new SystemdUserAdapter("/d", exec, env(), "u").preflight()).toThrow(/login session/);
+  });
+
+  it("resets the restart counter of this data dir's unit before a controlled restart", () => {
+    const { exec, calls } = recordingExec();
+    expect(resetSystemdRestartBackoff(VIBEDECKX_HOME, exec)).toBe(true);
+    expect(calls).toEqual(["systemctl --user reset-failed vibedeckx-connect.service"]);
+  });
+
+  it("treats a failing reset as best effort", () => {
+    const { exec } = recordingExec(() => ({ status: 1 }));
+    expect(resetSystemdRestartBackoff(VIBEDECKX_HOME, exec)).toBe(false);
+    const throwing: Exec = () => {
+      throw new Error("spawn failed");
+    };
+    expect(resetSystemdRestartBackoff(VIBEDECKX_HOME, throwing)).toBe(false);
   });
 
   it("installs, then maps stop/disable/enable onto systemctl --user", () => {

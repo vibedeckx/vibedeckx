@@ -145,6 +145,8 @@ function fail(action: string, result: ExecResult): never {
 // ---------------------------------------------------------------------------
 
 export const MIN_SYSTEMD_VERSION = 240;
+/** VIBEDECKX_SUPERVISOR in the systemd unit. */
+export const SYSTEMD_SUPERVISOR = "systemd";
 /** RestartSteps= / RestartMaxDelaySec= (exponential restart backoff). */
 export const SYSTEMD_BACKOFF_VERSION = 254;
 
@@ -171,7 +173,7 @@ export function renderSystemdUnit(spec: ServiceSpec, systemdVersion: number): st
     "Type=simple",
     `ExecStart=${[spec.launcher, SERVICE_ENV_FLAG, "connect", "--data-dir", spec.dataDir].map(systemdQuote).join(" ")}`,
     `Environment=${systemdQuote(`HOME=${spec.home}`)}`,
-    'Environment="VIBEDECKX_SUPERVISOR=systemd"',
+    `Environment="VIBEDECKX_SUPERVISOR=${SYSTEMD_SUPERVISOR}"`,
     'Environment="VIBEDECKX_INSTALL_MODE=native-service"',
     // Any exit not caused by `systemctl stop` restarts — including a clean
     // code-0 exit after an earlyoom SIGTERM.
@@ -197,6 +199,15 @@ export function renderSystemdUnit(spec: ServiceSpec, systemdVersion: number): st
 export function parseSystemdVersion(output: string): number | undefined {
   const match = /^systemd\s+(\d+)/m.exec(output);
   return match ? Number(match[1]) : undefined;
+}
+
+/** See SystemdUserAdapter.resetRestartBackoff; never throws. */
+export function resetSystemdRestartBackoff(dataDir: string, exec: Exec = defaultExec): boolean {
+  try {
+    return new SystemdUserAdapter(dataDir, exec).resetRestartBackoff();
+  } catch {
+    return false;
+  }
 }
 
 export class SystemdUserAdapter implements ServiceAdapter {
@@ -286,6 +297,17 @@ export class SystemdUserAdapter implements ServiceAdapter {
 
   isActive(): boolean {
     return this.exec("systemctl", ["--user", "is-active", "--quiet", this.name]).status === 0;
+  }
+
+  /**
+   * Zero the unit's restart counter, which RestartSteps= grows the delay by
+   * and which only a manual start resets. Called right before a controlled
+   * restart (upgrade activation, Restart now): without it each one counts as
+   * a failure, and after a handful of upgrades every switch would sit out
+   * RestartMaxDelaySec. Crash loops keep their backoff. Best effort.
+   */
+  resetRestartBackoff(): boolean {
+    return this.exec("systemctl", ["--user", "reset-failed", this.name]).status === 0;
   }
 
   isEnabled(): boolean {
