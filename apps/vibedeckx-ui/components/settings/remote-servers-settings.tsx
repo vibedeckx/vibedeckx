@@ -29,7 +29,7 @@ import {
 } from '@/components/ui/select';
 import { api, type RemoteServer, type CrossRemoteAccess, type WorkerUpgradeAction } from '@/lib/api';
 import { onRemoteServerFocusRequest, takePendingRemoteServerFocus } from '@/lib/remote-server-focus';
-import { WorkerUpdateAction, WorkerVersionCell, workerUpdateView } from './worker-update-status';
+import { WorkerAutoUpdateCell, WorkerUpdateAction, WorkerVersionCell, workerUpdateView } from './worker-update-status';
 
 const AWAIT_REPORT_POLL_MS = 2000;
 const AWAIT_REPORT_MAX_MS = 60_000;
@@ -443,6 +443,7 @@ export function RemoteServersSettings() {
               <TableHead>Name</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Version</TableHead>
+              <TableHead>Auto-update</TableHead>
               <TableHead>Cross-remote access</TableHead>
               <TableHead className="text-right">Actions</TableHead>
             </TableRow>
@@ -471,15 +472,18 @@ export function RemoteServersSettings() {
                 <TableCell className="font-mono text-xs text-muted-foreground">
                   {server.status === 'online' ? 'Connected' : 'Waiting for connection...'}
                 </TableCell>
-                <TableCell className="w-[300px] min-w-[260px] max-w-[340px] whitespace-normal">
-                  <WorkerVersionCell
+                <TableCell className="min-w-[200px] max-w-[300px] whitespace-normal">
+                  <WorkerVersionCell server={server} />
+                  {upgradeErrors[server.id] && (
+                    <p className="mb-1 text-[11px] text-red-500">{upgradeErrors[server.id]}</p>
+                  )}
+                </TableCell>
+                <TableCell>
+                  <WorkerAutoUpdateCell
                     server={server}
                     busy={upgradeBusy[server.id] || !!awaitingReport[server.id]}
                     onAutoUpgradeChange={(on) => void handleAutoUpgradeChange(server, on)}
                   />
-                  {upgradeErrors[server.id] && (
-                    <p className="mt-1 text-[11px] text-red-500">{upgradeErrors[server.id]}</p>
-                  )}
                 </TableCell>
                 <TableCell>
                   <Select

@@ -13,6 +13,7 @@ import {
   MANUAL_RESTART_COMMAND,
   REINSTALL_COMMAND,
   WORKER_LOG_PATH,
+  WorkerAutoUpdateCell,
   WorkerUpdateAction,
   WorkerVersionCell,
   workerUpdateView,
@@ -174,7 +175,8 @@ describe("<WorkerVersionCell> and <WorkerUpdateAction>", () => {
     await act(async () => {
       root.render(
         <>
-          <div data-testid="cell"><WorkerVersionCell server={s} onAutoUpgradeChange={onAutoUpgradeChange} /></div>
+          <div data-testid="cell"><WorkerVersionCell server={s} /></div>
+          <div data-testid="auto"><WorkerAutoUpdateCell server={s} onAutoUpgradeChange={onAutoUpgradeChange} /></div>
           <div data-testid="action"><WorkerUpdateAction server={s} onAction={onAction} /></div>
         </>,
       );
@@ -205,23 +207,25 @@ describe("<WorkerVersionCell> and <WorkerUpdateAction>", () => {
   it("renders nothing for a machine that never connected", async () => {
     await render(server({ worker_version: undefined, last_connected_at: undefined }));
     expect(cell().innerHTML).toBe("");
+    expect(container.querySelector('[data-testid="auto"]')?.innerHTML).toBe("");
     expect(action().innerHTML).toBe("");
   });
 
-  it("text on the left, the switch or install source on the right, detail only when there is one", async () => {
+  it("the version cell shows a detail line only when there is one; the switch has its own cell", async () => {
+    const version = () => cell().querySelector('[data-testid="worker-update-status"]') as HTMLElement;
+    const auto = () => container.querySelector('[data-testid="auto"]') as HTMLElement;
     await render(selfUpgrading());
-    const text = () => cell().querySelector('[data-testid="worker-update-text"]') as HTMLElement;
-    const side = () => cell().querySelector('[data-testid="worker-update-side"]');
-    // Up to date: one line of text, beside the switch rather than above it.
-    expect(text().children.length).toBe(1);
-    expect(side()?.querySelector('[role="switch"]')).not.toBeNull();
+    expect(version().children.length).toBe(1);
+    expect(cell().querySelector('[role="switch"]')).toBeNull();
+    expect(auto().querySelector('[role="switch"]')).not.toBeNull();
 
     await render(withState({ state: "rolled-back", targetVersion: "0.3.70" }, { upgrade_target_version: "0.3.70" }));
-    expect(text().children.length).toBe(2);
-    expect(side()?.querySelector('[role="switch"]')).not.toBeNull();
+    expect(version().children.length).toBe(2);
 
     await render(server({ worker_install_mode: "docker", worker_update_status: "behind-latest", latest_worker_version: "0.3.70" }));
-    expect(side()?.textContent).toBe("Docker");
+    expect(auto().textContent).toBe("Docker");
+    await render(server());
+    expect(auto().innerHTML).toBe("");
   });
 
   it("up to date, with the switch on and no action", async () => {

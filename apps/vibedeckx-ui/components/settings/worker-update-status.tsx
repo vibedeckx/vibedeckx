@@ -244,13 +244,35 @@ function installSource(server: RemoteServer): string | undefined {
 }
 
 /**
- * The Version cell of a Remote Servers row: on the left the version and a
- * status badge, with one short detail under them when there is one; on the
- * right, centred, the Auto-update switch (or how the worker was installed).
- * Both halves are vertically centred in a fixed minimum height, so a row with
- * a detail and one without are as tall and the switch never sits askew.
+ * The Version cell of a Remote Servers row: the version and a status badge,
+ * with one short detail under them when there is one. Vertically centred in a
+ * fixed minimum height, so rows with and without a detail are as tall.
  */
-export function WorkerVersionCell({
+export function WorkerVersionCell({ server }: { server: RemoteServer }) {
+  const view = workerUpdateView(server);
+  if (view.kind === 'none') return null;
+  const parts = cellParts(view, server.worker_upgrade_state?.logPath ?? WORKER_LOG_PATH);
+  return (
+    <div
+      className="flex min-h-10 flex-col justify-center gap-0.5 text-[11px]"
+      data-testid="worker-update-status"
+      data-state={view.kind}
+    >
+      <div className="flex items-center gap-1.5">
+        {parts.version && <span className="font-mono text-xs text-foreground/80">v{parts.version}</span>}
+        {parts.badge && <StatusBadge {...parts.badge} />}
+      </div>
+      {parts.detail && <div className="truncate font-sans text-muted-foreground">{parts.detail}</div>}
+    </div>
+  );
+}
+
+/**
+ * The Auto-update cell: the switch for a worker that updates itself, how the
+ * worker was installed (Docker, Started by hand) for one that can't, else
+ * nothing.
+ */
+export function WorkerAutoUpdateCell({
   server,
   busy,
   onAutoUpgradeChange,
@@ -260,41 +282,23 @@ export function WorkerVersionCell({
   busy?: boolean;
   onAutoUpgradeChange: (on: boolean) => void;
 }) {
-  const view = workerUpdateView(server);
-  if (view.kind === 'none') return null;
+  if (workerUpdateView(server).kind === 'none') return null;
+  if (!server.self_upgrade_supported) {
+    const source = installSource(server);
+    return source ? <span className="text-[11px] text-muted-foreground">{source}</span> : null;
+  }
   const online = server.status === 'online';
-  const parts = cellParts(view, server.worker_upgrade_state?.logPath ?? WORKER_LOG_PATH);
-  const source = server.self_upgrade_supported ? undefined : installSource(server);
-
   return (
-    <div
-      className="flex min-h-10 items-center gap-3 text-[11px]"
-      data-testid="worker-update-status"
-      data-state={view.kind}
-    >
-      <div className="min-w-0 flex-1 space-y-0.5" data-testid="worker-update-text">
-        <div className="flex items-center gap-1.5">
-          {parts.version && <span className="font-mono text-xs text-foreground/80">v{parts.version}</span>}
-          {parts.badge && <StatusBadge {...parts.badge} />}
-        </div>
-        {parts.detail && <div className="truncate font-sans text-muted-foreground">{parts.detail}</div>}
-      </div>
-      {server.self_upgrade_supported ? (
-        <Hint label={online ? 'Install updates on this machine automatically, restarting it when it is idle.' : OFFLINE_ACTION_HINT}>
-          <span className="inline-flex shrink-0 items-center gap-1.5 font-sans text-muted-foreground" data-testid="worker-update-side">
-            <span>Auto-update</span>
-            <SettingsToggle
-              label="Auto-update"
-              checked={server.auto_upgrade !== false}
-              disabled={!online || busy}
-              onCheckedChange={onAutoUpgradeChange}
-            />
-          </span>
-        </Hint>
-      ) : source ? (
-        <span className="shrink-0 font-sans text-muted-foreground" data-testid="worker-update-side">{source}</span>
-      ) : null}
-    </div>
+    <Hint label={online ? 'Install updates on this machine automatically, restarting it when it is idle.' : OFFLINE_ACTION_HINT}>
+      <span className="inline-flex">
+        <SettingsToggle
+          label="Auto-update"
+          checked={server.auto_upgrade !== false}
+          disabled={!online || busy}
+          onCheckedChange={onAutoUpgradeChange}
+        />
+      </span>
+    </Hint>
   );
 }
 
