@@ -114,6 +114,32 @@ describe("worker updates on the Remote Servers page", () => {
     expect(container.textContent).toContain("No update is available for alpha right now.");
   });
 
+  it("after an accepted Update, keeps the button busy and polls until the worker reports", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      const idle = { ...waiting, auto_upgrade: false, worker_upgrade_state: { state: "idle" as const } };
+      const staging = { ...idle, worker_upgrade_state: { state: "staging" as const, targetVersion: "0.3.70" } };
+      // The hub answers the click before the worker's status frame arrives:
+      // the reload right after it still shows the Update button.
+      getRemoteServers.mockResolvedValueOnce([idle]).mockResolvedValueOnce([idle]).mockResolvedValue([staging]);
+      upgradeRemoteServer.mockResolvedValue({ targetVersion: "0.3.70", delivered: true });
+      await act(async () => { root.render(<RemoteServersSettings />); });
+      await flush();
+
+      await click(buttonsNamed("Update")[0]);
+      await flush();
+      expect(upgradeRemoteServer).toHaveBeenCalledTimes(1);
+      const update = buttonsNamed("Update")[0];
+      expect(update?.hasAttribute("disabled")).toBe(true);
+
+      await act(async () => { vi.advanceTimersByTime(2000); });
+      await flush();
+      expect(container.textContent).toContain("Updating to v0.3.70");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the switch saves autoUpgrade for that machine", async () => {
     getRemoteServers.mockResolvedValue([{ ...waiting, worker_upgrade_state: { state: "idle" }, upgrade_target_version: undefined }]);
     updateRemoteServer.mockResolvedValue({ ...waiting, auto_upgrade: false });

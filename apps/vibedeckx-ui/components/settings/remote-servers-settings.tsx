@@ -30,6 +30,9 @@ import {
 import { api, type RemoteServer, type CrossRemoteAccess, type WorkerUpgradeAction } from '@/lib/api';
 import { onRemoteServerFocusRequest, takePendingRemoteServerFocus } from '@/lib/remote-server-focus';
 import { WorkerUpdateStatus, workerUpdateView } from './worker-update-status';
+
+const AWAIT_REPORT_POLL_MS = 2000;
+const AWAIT_REPORT_MAX_MS = 60_000;
 import { useGlobalEventStream } from '@/hooks/global-event-stream';
 import { publishRemoteServerNames } from '@/hooks/use-remote-server-names';
 import {
@@ -83,6 +86,12 @@ export function RemoteServersSettings() {
   const [upgradeBusy, setUpgradeBusy] = useState<Record<string, boolean>>({});
   const [upgradeErrors, setUpgradeErrors] = useState<Record<string, string>>({});
   const [restartTarget, setRestartTarget] = useState<RemoteServer | null>(null);
+  // Accepted clicks the worker has not reported on yet, with the row's view
+  // kind at click time. The hub answers before the worker's next status frame
+  // reaches it, so the reload right after a click still shows the old row
+  // (e.g. the Update button again); keep the button busy and poll until the
+  // row moves on.
+  const [awaitingReport, setAwaitingReport] = useState<Record<string, { kind: string; since: number }>>({});
 
   // The row another screen sent the user to ("update this worker").
   const [focusedServerId, setFocusedServerId] = useState<string | null>(null);
@@ -132,11 +141,34 @@ export function RemoteServersSettings() {
     const kind = workerUpdateView(server).kind;
     return kind === 'staging' || kind === 'ready' || kind === 'restarting' || kind === 'update-available';
   });
+  const awaitingAny = Object.keys(awaitingReport).length > 0;
   useEffect(() => {
-    if (!upgradeInFlight) return;
-    const interval = setInterval(loadServers, 5000);
+    if (!upgradeInFlight && !awaitingAny) return;
+    const interval = setInterval(loadServers, awaitingAny ? AWAIT_REPORT_POLL_MS : 5000);
     return () => clearInterval(interval);
-  }, [upgradeInFlight, loadServers]);
+  }, [upgradeInFlight, awaitingAny, loadServers]);
+  // A click is settled once its row shows something else, or after a while
+  // (an offline worker, a request the hub dropped): then the row is the truth.
+  useEffect(() => {
+    if (!awaitingAny) return;
+    const settle = () =>
+      setAwaitingReport((prev) => {
+        const now = Date.now();
+        let changed = false;
+        const next = { ...prev };
+        for (const [id, pending] of Object.entries(prev)) {
+          const server = servers.find((s) => s.id === id);
+          if (!server || workerUpdateView(server).kind !== pending.kind || now - pending.since > AWAIT_REPORT_MAX_MS) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    settle();
+    const timer = setInterval(settle, AWAIT_REPORT_POLL_MS);
+    return () => clearInterval(timer);
+  }, [servers, awaitingAny]);
 
   useEffect(() => {
     const take = () => {
@@ -316,6 +348,7 @@ export function RemoteServersSettings() {
   const runUpgradeAction = (server: RemoteServer, action: WorkerUpgradeAction) =>
     withUpgradeBusy(server, async () => {
       await api.upgradeRemoteServer(server.id, action);
+      setAwaitingReport((prev) => ({ ...prev, [server.id]: { kind: workerUpdateView(server).kind, since: Date.now() } }));
       await loadServers();
     });
 
@@ -438,7 +471,7 @@ export function RemoteServersSettings() {
                   <div>{server.status === 'online' ? 'Connected' : 'Waiting for connection...'}</div>
                   <WorkerUpdateStatus
                     server={server}
-                    busy={upgradeBusy[server.id]}
+                    busy={upgradeBusy[server.id] || !!awaitingReport[server.id]}
                     onAction={(action) => handleUpgradeAction(server, action)}
                     onAutoUpgradeChange={(on) => void handleAutoUpgradeChange(server, on)}
                   />
