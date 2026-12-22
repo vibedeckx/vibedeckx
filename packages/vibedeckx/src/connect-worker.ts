@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createSqliteStorage, DatabaseTooNewError } from "./storage/sqlite.js";
 import { markRuntimeVerified, takePreUpgradeBackup } from "./connect-rollback.js";
+import { applyTestFailStart, readTestFailStart } from "./connect-test-fail-start.js";
 import { createServer } from "./server.js";
 import { ReverseConnectClient } from "./reverse-connect-client.js";
 import { setupLogging, shutdownLogging } from "./logger.js";
@@ -211,6 +212,8 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
     const backup = takePreUpgradeBackup(dataDir, env);
     if (backup.kind === "created") console.log(`Backed up the database before first start of ${backup.build} to ${backup.dir}`);
     storage = await createSqliteStorage(path.join(dataDir, "data.sqlite"));
+    const failStart = readTestFailStart(dataDir, readPackageVersion());
+    if (failStart) applyTestFailStart(failStart, path.join(dataDir, "data.sqlite"));
     // Reverse-connect mode is inherently a remote-provider role: the inbound
     // server proxies requests through the tunnel into this instance, so the
     // path-based endpoints must be exposed. The UI is served by the upstream
