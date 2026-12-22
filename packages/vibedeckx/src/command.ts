@@ -40,7 +40,7 @@ import {
   uninstallService,
   upgradeService,
 } from "./connect-lifecycle.js";
-import { runConnectWorker } from "./connect-worker.js";
+import { runConnectWorker, workerFailureExitCode } from "./connect-worker.js";
 import {
   builtinWorkerHubUrl,
   isBuiltinWorkerEnabled,
@@ -512,11 +512,13 @@ const connectCommand = buildCommand({
         logLevel: flags["log-level"],
       });
     } catch (error) {
-      // Already logged by the worker; only the exit code is left to set
-      // (a database from a newer build: worker-auto-upgrade-design §6.3).
-      const exitCode = (error as { exitCode?: unknown }).exitCode;
-      if (typeof exitCode !== "number") throw error;
-      process.exit(exitCode);
+      // Already logged by the worker ("Error starting vibedeckx connect").
+      // Exit explicitly: a failed start must end the process so the service
+      // manager counts it and the launcher can roll back. Returning would
+      // leave it to the event loop, and open handles keep it alive forever
+      // (Windows `connect supervise` holds the worker's stdin open).
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(workerFailureExitCode(error));
     }
   },
   docs: {

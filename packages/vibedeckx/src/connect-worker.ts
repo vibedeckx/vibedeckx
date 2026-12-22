@@ -307,6 +307,15 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
 }
 
 /**
+ * Exit code for a worker whose start failed: the one the error carries (a
+ * database from a newer build, §6.3), 1 otherwise.
+ */
+export function workerFailureExitCode(error: unknown): number {
+  const exitCode = (error as { exitCode?: unknown } | null)?.exitCode;
+  return typeof exitCode === "number" && Number.isInteger(exitCode) && exitCode > 0 ? exitCode : 1;
+}
+
+/**
  * Record which process holds the data-dir (for status/stop). Called with the
  * instance lock held, so any existing record is necessarily dead — except one
  * left by a pre-lock worker version, which is refused.
