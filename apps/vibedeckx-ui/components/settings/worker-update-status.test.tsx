@@ -208,16 +208,20 @@ describe("<WorkerVersionCell> and <WorkerUpdateAction>", () => {
     expect(action().innerHTML).toBe("");
   });
 
-  it("is always two lines, whatever the state, so rows line up", async () => {
-    for (const s of [
-      selfUpgrading(),
-      withState({ state: "rolled-back", targetVersion: "0.3.70" }, { upgrade_target_version: "0.3.70" }),
-      server({ worker_install_mode: "docker", worker_update_status: "behind-latest", latest_worker_version: "0.3.70" }),
-      server(),
-    ]) {
-      await render(s);
-      expect(cell().querySelector('[data-testid="worker-update-status"]')?.children.length).toBe(2);
-    }
+  it("text on the left, the switch or install source on the right, detail only when there is one", async () => {
+    await render(selfUpgrading());
+    const text = () => cell().querySelector('[data-testid="worker-update-text"]') as HTMLElement;
+    const side = () => cell().querySelector('[data-testid="worker-update-side"]');
+    // Up to date: one line of text, beside the switch rather than above it.
+    expect(text().children.length).toBe(1);
+    expect(side()?.querySelector('[role="switch"]')).not.toBeNull();
+
+    await render(withState({ state: "rolled-back", targetVersion: "0.3.70" }, { upgrade_target_version: "0.3.70" }));
+    expect(text().children.length).toBe(2);
+    expect(side()?.querySelector('[role="switch"]')).not.toBeNull();
+
+    await render(server({ worker_install_mode: "docker", worker_update_status: "behind-latest", latest_worker_version: "0.3.70" }));
+    expect(side()?.textContent).toBe("Docker");
   });
 
   it("up to date, with the switch on and no action", async () => {
