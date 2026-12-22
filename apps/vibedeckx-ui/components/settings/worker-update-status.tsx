@@ -234,12 +234,16 @@ function cellParts(view: Exclude<WorkerUpdateView, { kind: 'none' }>, logPath: s
   }
 }
 
-/** How a worker that can't update itself was installed: line two, right. */
-function installSource(server: RemoteServer): string | undefined {
+/** Why a worker's Auto-update switch can't be turned on. */
+function noAutoUpdateReason(server: RemoteServer): string {
   switch (server.worker_install_mode) {
-    case 'docker': return 'Docker';
-    case 'manual': return 'Started by hand';
-    default: return undefined;
+    case 'docker':
+      return "Runs in Docker, so it can't update itself. Pull the new image and recreate the container.";
+    case 'manual':
+      return "Started by hand, so it can't update itself. Install it as a service to get automatic updates.";
+    // Predates self-upgrade, and usually the install-mode report too.
+    default:
+      return 'This version is too old to update itself. Update it once on the machine to get automatic updates.';
   }
 }
 
@@ -268,9 +272,8 @@ export function WorkerVersionCell({ server }: { server: RemoteServer }) {
 }
 
 /**
- * The Auto-update cell: the switch for a worker that updates itself, how the
- * worker was installed (Docker, Started by hand) for one that can't, else
- * nothing.
+ * The Auto-update cell: the switch, off and locked with the reason on hover
+ * for a worker that can't update itself.
  */
 export function WorkerAutoUpdateCell({
   server,
@@ -282,10 +285,18 @@ export function WorkerAutoUpdateCell({
   busy?: boolean;
   onAutoUpgradeChange: (on: boolean) => void;
 }) {
-  if (workerUpdateView(server).kind === 'none') return null;
+  if (server.builtin || workerUpdateView(server).kind === 'none') return null;
   if (!server.self_upgrade_supported) {
-    const source = installSource(server);
-    return source ? <span className="text-[11px] text-muted-foreground">{source}</span> : null;
+    const reason = noAutoUpdateReason(server);
+    return (
+      <Hint label={reason}>
+        {/* A disabled button takes no focus, so the wrapper does: the reason is reachable by keyboard. */}
+        <span className="inline-flex rounded-full" tabIndex={0} role="group" aria-label={reason}>
+          {/* The stored setting defaults to on, but has no effect here. */}
+          <SettingsToggle label="Auto-update" checked={false} disabled onCheckedChange={() => {}} />
+        </span>
+      </Hint>
+    );
   }
   const online = server.status === 'online';
   return (

@@ -221,11 +221,6 @@ describe("<WorkerVersionCell> and <WorkerUpdateAction>", () => {
 
     await render(withState({ state: "rolled-back", targetVersion: "0.3.70" }, { upgrade_target_version: "0.3.70" }));
     expect(version().children.length).toBe(2);
-
-    await render(server({ worker_install_mode: "docker", worker_update_status: "behind-latest", latest_worker_version: "0.3.70" }));
-    expect(auto().textContent).toBe("Docker");
-    await render(server());
-    expect(auto().innerHTML).toBe("");
   });
 
   it("up to date, with the switch on and no action", async () => {
@@ -236,10 +231,17 @@ describe("<WorkerVersionCell> and <WorkerUpdateAction>", () => {
     expect(action().innerHTML).toBe("");
   });
 
-  it("no switch for workers that can't update themselves; how they were installed instead", async () => {
-    await render(server({ worker_install_mode: "docker" }));
-    expect(toggle()).toBeNull();
-    expect(text()).toContain("Docker");
+  it("workers that can't update themselves: the switch is off and locked, with the reason", async () => {
+    const reason = () => toggle()?.parentElement?.getAttribute("aria-label");
+    for (const [mode, why] of [["docker", /Docker/], ["manual", /by hand/], [undefined, /too old/]] as const) {
+      // The stored setting defaults to on; it must not show as on.
+      await render(server({ worker_install_mode: mode, self_upgrade_supported: false, auto_upgrade: true }));
+      expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+      expect(toggle()?.disabled).toBe(true);
+      expect(reason()).toMatch(why);
+    }
+    await click(toggle());
+    expect(onAutoUpgradeChange).not.toHaveBeenCalled();
   });
 
   it("auto-update on never shows Update", async () => {
@@ -342,7 +344,6 @@ describe("<WorkerVersionCell> and <WorkerUpdateAction>", () => {
 
   it("manual: restart on the latest release with the same flags", async () => {
     await render(server({ worker_install_mode: "manual", worker_update_status: "behind-latest", latest_worker_version: "0.3.70" }));
-    expect(text()).toContain("Started by hand");
     await openHowToUpdate();
     expect(pageText()).toContain(MANUAL_RESTART_COMMAND);
     expect(pageText()).toContain("same flags");
