@@ -29,7 +29,7 @@ import {
 } from '@/components/ui/select';
 import { api, type RemoteServer, type CrossRemoteAccess, type WorkerUpgradeAction } from '@/lib/api';
 import { onRemoteServerFocusRequest, takePendingRemoteServerFocus } from '@/lib/remote-server-focus';
-import { WorkerUpdateStatus, workerUpdateView } from './worker-update-status';
+import { WorkerUpdateAction, WorkerVersionCell, workerUpdateView } from './worker-update-status';
 
 const AWAIT_REPORT_POLL_MS = 2000;
 const AWAIT_REPORT_MAX_MS = 60_000;
@@ -442,8 +442,9 @@ export function RemoteServersSettings() {
             <TableRow>
               <TableHead>Name</TableHead>
               <TableHead>Status</TableHead>
+              <TableHead>Version</TableHead>
               <TableHead>Cross-remote access</TableHead>
-              <TableHead className="w-[180px] text-right">Actions</TableHead>
+              <TableHead className="text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -467,16 +468,17 @@ export function RemoteServersSettings() {
                     )}
                   </div>
                 </TableCell>
-                <TableCell className="min-w-[190px] whitespace-normal font-mono text-xs text-muted-foreground">
-                  <div>{server.status === 'online' ? 'Connected' : 'Waiting for connection...'}</div>
-                  <WorkerUpdateStatus
+                <TableCell className="font-mono text-xs text-muted-foreground">
+                  {server.status === 'online' ? 'Connected' : 'Waiting for connection...'}
+                </TableCell>
+                <TableCell className="w-[300px] min-w-[260px] max-w-[340px] whitespace-normal">
+                  <WorkerVersionCell
                     server={server}
                     busy={upgradeBusy[server.id] || !!awaitingReport[server.id]}
-                    onAction={(action) => handleUpgradeAction(server, action)}
                     onAutoUpgradeChange={(on) => void handleAutoUpgradeChange(server, on)}
                   />
                   {upgradeErrors[server.id] && (
-                    <p className="mt-1 font-sans text-[11px] text-red-500">{upgradeErrors[server.id]}</p>
+                    <p className="mt-1 text-[11px] text-red-500">{upgradeErrors[server.id]}</p>
                   )}
                 </TableCell>
                 <TableCell>
@@ -496,6 +498,13 @@ export function RemoteServersSettings() {
                 </TableCell>
                 <TableCell className="text-right">
                   <div className="flex items-center justify-end gap-1">
+                    <span className="mr-1 inline-flex">
+                      <WorkerUpdateAction
+                        server={server}
+                        busy={upgradeBusy[server.id] || !!awaitingReport[server.id]}
+                        onAction={(action) => handleUpgradeAction(server, action)}
+                      />
+                    </span>
                     {/* The built-in worker's token and lifetime belong to the
                         server process that starts it. */}
                     {!server.builtin && (

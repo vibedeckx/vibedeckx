@@ -134,7 +134,7 @@ describe("worker updates on the Remote Servers page", () => {
 
       await act(async () => { vi.advanceTimersByTime(2000); });
       await flush();
-      expect(container.textContent).toContain("Updating to v0.3.70");
+      expect(container.textContent).toContain("Downloading v0.3.70…");
     } finally {
       vi.useRealTimers();
     }

@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Check, Copy, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import type { RemoteServer, WorkerUpgradeAction } from '@/lib/api';
 import { SettingsToggle } from './settings-shell';
 
@@ -152,30 +153,129 @@ export function workerUpdateView(server: RemoteServer): WorkerUpdateView {
   return { kind: 'version-only', version };
 }
 
-export function WorkerUpdateStatus({
+type Tone = 'muted' | 'amber' | 'red' | 'primary';
+
+const BADGE_TONE: Record<Tone, string> = {
+  muted: 'text-muted-foreground',
+  amber: 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400',
+  red: 'border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400',
+  primary: 'border-primary/30 bg-primary/10 text-primary',
+};
+
+interface CellParts {
+  /** The version on line one; undefined for a worker that never reported one. */
+  version?: string;
+  badge?: { label: string; tone: Tone; spinning?: boolean; hint?: string };
+  /** Line two, left: one short sentence. Anything long goes into a hint. */
+  detail?: ReactNode;
+}
+
+/** What the two lines of the cell say, for each view. */
+function cellParts(view: Exclude<WorkerUpdateView, { kind: 'none' }>, logPath: string): CellParts {
+  switch (view.kind) {
+    case 'unknown-version':
+      return { badge: { label: 'Update recommended', tone: 'amber' }, detail: 'Version unknown' };
+    case 'up-to-date':
+      return { version: view.version, badge: { label: 'Up to date', tone: 'muted' } };
+    case 'version-only':
+      return { version: view.version };
+    case 'update-available':
+      return { version: view.version, badge: { label: 'Update available', tone: 'amber' }, detail: `v${view.target} installs when idle` };
+    case 'can-update':
+      return { version: view.version, badge: { label: 'Update available', tone: 'amber' }, detail: `→ v${view.target}` };
+    case 'staging':
+      return { version: view.version, badge: { label: 'Updating', tone: 'primary', spinning: true }, detail: `Downloading v${view.target}…` };
+    case 'ready':
+      return {
+        version: view.version,
+        badge: { label: 'Ready', tone: 'primary' },
+        detail: view.waiting ? `v${view.target} waits for running work` : `v${view.target} installs when idle`,
+      };
+    case 'restarting':
+      return {
+        version: view.version,
+        badge: { label: 'Restarting', tone: 'primary', spinning: true },
+        detail: view.target ? `Into v${view.target}…` : undefined,
+      };
+    case 'rolled-back':
+      return {
+        version: view.version,
+        badge: { label: 'Rolled back', tone: 'red' },
+        detail: (
+          <span className="inline-flex min-w-0 items-center gap-1">
+            <span className="truncate">
+              {view.failed ? `v${view.failed} failed to start` : 'The update failed to start'}
+              {view.newer ? ` · v${view.newer} available` : ''}
+            </span>
+            <CopyButton value={logPath} what="log path" hint={`Logs on that machine: ${logPath}`} />
+          </span>
+        ),
+      };
+    case 'failed':
+      return {
+        version: view.version,
+        badge: { label: 'Update failed', tone: 'red', hint: view.error },
+        detail: view.target ? `To v${view.target}` : undefined,
+      };
+    case 'manual':
+      return view.required
+        ? { version: view.version, badge: { label: 'Upgrade required', tone: 'red' } }
+        : { version: view.version, badge: { label: 'Update available', tone: 'amber' }, detail: view.latest ? `→ v${view.latest}` : undefined };
+    case 'offline':
+      return {
+        version: view.version,
+        badge: view.required
+          ? { label: 'Upgrade required', tone: 'red' }
+          : view.behind
+            ? { label: 'Update available', tone: 'amber' }
+            : undefined,
+        detail: !view.required && view.behind ? `→ v${view.behind}` : undefined,
+      };
+  }
+}
+
+/** How a worker that can't update itself was installed: line two, right. */
+function installSource(server: RemoteServer): string | undefined {
+  switch (server.worker_install_mode) {
+    case 'docker': return 'Docker';
+    case 'manual': return 'Started by hand';
+    default: return undefined;
+  }
+}
+
+/**
+ * The Version cell of a Remote Servers row, always two lines so rows line up:
+ * the version and a status badge, then one short detail with the Auto-update
+ * switch (or how the worker was installed) on the right.
+ */
+export function WorkerVersionCell({
   server,
   busy,
-  onAction,
   onAutoUpgradeChange,
 }: {
   server: RemoteServer;
   /** An upgrade request or switch change for this machine is in flight. */
   busy?: boolean;
-  /** Restart now is confirmed by the caller before it calls the API. */
-  onAction: (action: WorkerUpgradeAction) => void;
   onAutoUpgradeChange: (on: boolean) => void;
 }) {
   const view = workerUpdateView(server);
   if (view.kind === 'none') return null;
   const online = server.status === 'online';
+  const parts = cellParts(view, server.worker_upgrade_state?.logPath ?? WORKER_LOG_PATH);
+  const source = server.self_upgrade_supported ? undefined : installSource(server);
 
   return (
-    <div className="mt-0.5 space-y-1 text-[11px]" data-testid="worker-update-status" data-state={view.kind}>
-      <StatusLine view={view} busy={busy} onAction={onAction} />
-      {server.self_upgrade_supported && (
-        <div className="flex items-center gap-1.5 font-sans">
+    <div className="space-y-1 text-[11px]" data-testid="worker-update-status" data-state={view.kind}>
+      <div className="flex min-h-5 items-center gap-1.5">
+        {parts.version && <span className="font-mono text-xs text-foreground/80">v{parts.version}</span>}
+        {parts.badge && <StatusBadge {...parts.badge} />}
+      </div>
+      <div className="flex min-h-5 items-center gap-3 font-sans text-muted-foreground">
+        <div className="min-w-0 flex-1 truncate">{parts.detail}</div>
+        {server.self_upgrade_supported ? (
           <Hint label={online ? 'Install updates on this machine automatically, restarting it when it is idle.' : OFFLINE_ACTION_HINT}>
-            <span className="inline-flex">
+            <span className="inline-flex shrink-0 items-center gap-1.5">
+              <span>Auto-update</span>
               <SettingsToggle
                 label="Auto-update"
                 checked={server.auto_upgrade !== false}
@@ -184,129 +284,83 @@ export function WorkerUpdateStatus({
               />
             </span>
           </Hint>
-          <span className="text-muted-foreground">Auto-update</span>
-        </div>
-      )}
+        ) : source ? (
+          <span className="shrink-0">{source}</span>
+        ) : null}
+      </div>
     </div>
   );
 }
 
-function StatusLine({
-  view,
+function StatusBadge({ label, tone, spinning, hint }: { label: string; tone: Tone; spinning?: boolean; hint?: string }) {
+  const badge = (
+    <span
+      className={`inline-flex items-center gap-1 whitespace-nowrap font-sans ${
+        tone === 'muted' ? BADGE_TONE.muted : `rounded-full border px-1.5 py-px text-[10.5px] font-medium ${BADGE_TONE[tone]}`
+      }`}
+      tabIndex={hint ? 0 : undefined}
+    >
+      {spinning && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+      {label}
+    </span>
+  );
+  return hint ? <Hint label={hint}>{badge}</Hint> : badge;
+}
+
+/**
+ * The update action of a Remote Servers row, for the Actions column: Update,
+ * Restart now or Retry for a worker that updates itself, How to update (the
+ * command to run on the machine) for one that can't. Null when there is
+ * nothing to do.
+ */
+export function WorkerUpdateAction({
+  server,
   busy,
   onAction,
 }: {
-  view: Exclude<WorkerUpdateView, { kind: 'none' }>;
+  server: RemoteServer;
   busy?: boolean;
+  /** Restart now is confirmed by the caller before it calls the API. */
   onAction: (action: WorkerUpgradeAction) => void;
 }) {
-  const muted = 'text-muted-foreground';
+  const view = workerUpdateView(server);
   switch (view.kind) {
-    case 'unknown-version':
-      return (
-        <>
-          <div className={muted}>version unknown · update recommended</div>
-          <CommandChip command={view.command} />
-        </>
-      );
-    case 'up-to-date':
-      return <div><span className={muted}>v{view.version}</span> <span className={muted}>· Up to date</span></div>;
-    case 'version-only':
-      return <div className={muted}>v{view.version}</div>;
-    case 'update-available':
-      return (
-        <div>
-          <span className={muted}>v{view.version}</span>{' '}
-          <span className="text-amber-500">· Update available → v{view.target}</span>
-        </div>
-      );
     case 'can-update':
-      return (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-amber-500">v{view.version} → v{view.target}</span>
-          <ActionButton label="Update" busy={busy} onClick={() => onAction('update')} />
-        </div>
-      );
-    case 'staging':
-      return (
-        <div className="flex items-center gap-1 text-primary">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          Updating to v{view.target}…
-        </div>
-      );
+      return <ActionButton label="Update" busy={busy} onClick={() => onAction('update')} />;
     case 'ready':
-      return (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-primary">Update ready · restarts when idle</span>
-          {view.waiting && <ActionButton label="Restart now" busy={busy} onClick={() => onAction('restart-now')} />}
-        </div>
-      );
-    case 'restarting':
-      return (
-        <div className="flex items-center gap-1 text-primary">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          Restarting{view.target ? ` into v${view.target}` : ''}…
-        </div>
-      );
+      return view.waiting ? <ActionButton label="Restart now" busy={busy} onClick={() => onAction('restart-now')} /> : null;
     case 'rolled-back':
-      return (
-        <>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-red-500">
-              {view.failed ? `v${view.failed}` : 'The update'} failed to start, rolled back to v{view.version}
-            </span>
-            {view.canRetry && <ActionButton label="Retry" busy={busy} onClick={() => onAction('retry')} />}
-          </div>
-          <div className={muted}>
-            Logs on that machine: <code className="break-all font-mono">{view.logPath ?? WORKER_LOG_PATH}</code>
-          </div>
-          {view.newer && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-amber-500">Update available → v{view.newer}</span>
-              {view.canUpdate && <ActionButton label="Update" busy={busy} onClick={() => onAction('update')} />}
-            </div>
-          )}
-        </>
-      );
+      if (view.canRetry) return <ActionButton label="Retry" busy={busy} onClick={() => onAction('retry')} />;
+      return view.canUpdate ? <ActionButton label="Update" busy={busy} onClick={() => onAction('update')} /> : null;
     case 'failed':
-      return (
-        <>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-red-500">
-              v{view.version} · {view.target ? `Update to v${view.target} failed` : 'Update failed'}
-              {view.error ? `: ${view.error}` : ''}
-            </span>
-            {view.canUpdate && <ActionButton label="Update" busy={busy} onClick={() => onAction('update')} />}
-          </div>
-          <CommandChip command={view.command} label="Or on that machine:" />
-        </>
-      );
+      return view.canUpdate
+        ? <ActionButton label="Update" busy={busy} onClick={() => onAction('update')} />
+        : <HowToUpdate command={view.command} label="On that machine, run:" />;
     case 'manual':
-      return (
-        <>
-          <div>
-            {view.required ? (
-              <><span className={muted}>v{view.version}</span> <span className="text-red-500">· upgrade required</span></>
-            ) : (
-              <span className="text-amber-500">v{view.version} → v{view.latest}</span>
-            )}
-          </div>
-          <CommandChip command={view.command} label={view.commandLabel} />
-        </>
-      );
+      return <HowToUpdate command={view.command} label={view.commandLabel ?? 'On that machine, run:'} />;
+    case 'unknown-version':
+      return <HowToUpdate command={view.command} label="On that machine, run:" />;
     case 'offline':
-      return (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className={muted}>v{view.version}</span>
-          {view.required ? (
-            <span className="text-red-500">· upgrade required</span>
-          ) : view.behind ? (
-            <span className="text-amber-500">· update available → v{view.behind}</span>
-          ) : null}
-          {view.canUpdate && <ActionButton label="Update" disabledHint={OFFLINE_ACTION_HINT} onClick={() => {}} />}
-        </div>
-      );
+      return view.canUpdate ? <ActionButton label="Update" disabledHint={OFFLINE_ACTION_HINT} onClick={() => {}} /> : null;
+    default:
+      return null;
   }
+}
+
+function HowToUpdate({ command, label }: { command: string; label: string }) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="outline" size="sm" className="h-7 px-2.5 text-[12px]">
+          How to update
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-auto max-w-[360px] space-y-1.5 p-3 text-[12px]">
+        <div className="text-muted-foreground">{label}</div>
+        <CommandChip command={command} />
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 function ActionButton({
@@ -325,7 +379,7 @@ function ActionButton({
     <Button
       variant="outline"
       size="sm"
-      className="h-6 px-2 font-sans text-[11px]"
+      className="h-7 px-2.5 font-sans text-[12px]"
       disabled={busy || !!disabledHint}
       onClick={onClick}
     >
@@ -343,11 +397,23 @@ function ActionButton({
 }
 
 function CommandChip({ command, label }: { command: string; label?: string }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {label && <span className="font-sans text-muted-foreground">{label}</span>}
+      <code className="rounded border border-border/60 bg-muted/60 px-1 py-px font-mono text-[10.5px] text-foreground/80">
+        {command}
+      </code>
+      <CopyButton value={command} what={command} hint="Copy command" />
+    </div>
+  );
+}
+
+/** A copy icon; says Copied only after a write that went through. */
+function CopyButton({ value, what, hint }: { value: string; what: string; hint: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
-      // Only a write that went through says "Copied".
-      await navigator.clipboard.writeText(command);
+      await navigator.clipboard.writeText(value);
     } catch {
       return;
     }
@@ -355,21 +421,15 @@ function CommandChip({ command, label }: { command: string; label?: string }) {
     setTimeout(() => setCopied(false), 2000);
   };
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      {label && <span className="font-sans text-muted-foreground">{label}</span>}
-      <code className="rounded border border-border/60 bg-muted/60 px-1 py-px font-mono text-[10.5px] text-foreground/80">
-        {command}
-      </code>
-      <Hint label={copied ? 'Copied' : 'Copy command'}>
-        <button
-          type="button"
-          aria-label={`Copy ${command}`}
-          onClick={() => void copy()}
-          className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          {copied ? <Check className="h-3 w-3 text-green-500" /> : <Copy className="h-3 w-3" />}
-        </button>
-      </Hint>
-    </div>
+    <Hint label={copied ? 'Copied' : hint} identifier={hint.length > 60}>
+      <button
+        type="button"
+        aria-label={`Copy ${what}`}
+        onClick={() => void copy()}
+        className="shrink-0 rounded-sm p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        {copied ? <Check className="h-3 w-3 text-green-500" /> : <Copy className="h-3 w-3" />}
+      </button>
+    </Hint>
   );
 }
