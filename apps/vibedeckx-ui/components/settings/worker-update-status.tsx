@@ -51,7 +51,7 @@ export type WorkerUpdateView =
    * moved on to another version — offered as that version, never as a "Retry"
    * (the hub always installs its current target).
    */
-  | { kind: 'rolled-back'; version: string; failed?: string; canRetry: boolean; newer?: string; canUpdate: boolean }
+  | { kind: 'rolled-back'; version: string; failed?: string; canRetry: boolean; newer?: string; canUpdate: boolean; logPath?: string }
   | { kind: 'failed'; version: string; target?: string; error?: string; canUpdate: boolean; command: string }
   /** Can't update itself: the command to run on the machine. */
   | { kind: 'manual'; version: string; latest?: string; required: boolean; command: string; commandLabel?: string }
@@ -132,6 +132,7 @@ export function workerUpdateView(server: RemoteServer): WorkerUpdateView {
         canRetry: sameTarget,
         ...(newer ? { newer } : {}),
         canUpdate: !!newer && !autoOn,
+        ...(report.logPath ? { logPath: report.logPath } : {}),
       };
     }
     case 'failed':
@@ -257,7 +258,7 @@ function StatusLine({
             {view.canRetry && <ActionButton label="Retry" busy={busy} onClick={() => onAction('retry')} />}
           </div>
           <div className={muted}>
-            Logs on that machine: <code className="break-all font-mono">{WORKER_LOG_PATH}</code>
+            Logs on that machine: <code className="break-all font-mono">{view.logPath ?? WORKER_LOG_PATH}</code>
           </div>
           {view.newer && (
             <div className="flex flex-wrap items-center gap-1.5">

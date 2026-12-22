@@ -38,6 +38,8 @@ function versionString(raw: unknown): string | undefined {
 }
 
 /** A well-formed copy of a reported upgrade state, or undefined when it is not one. */
+const MAX_LOG_PATH_LENGTH = 1024;
+
 export function sanitizeWorkerUpgradeReport(raw: unknown): WorkerUpgradeReport | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const value = raw as Record<string, unknown>;
@@ -53,6 +55,9 @@ export function sanitizeWorkerUpgradeReport(raw: unknown): WorkerUpgradeReport |
   if (Array.isArray(value.badVersions)) {
     const bad = [...new Set(value.badVersions.map(versionString).filter((v): v is string => v !== undefined))];
     if (bad.length > 0) report.badVersions = bad.slice(-MAX_BAD_VERSIONS);
+  }
+  if (typeof value.logPath === "string" && value.logPath.length > 0 && value.logPath.length <= MAX_LOG_PATH_LENGTH) {
+    report.logPath = value.logPath;
   }
   return report;
 }

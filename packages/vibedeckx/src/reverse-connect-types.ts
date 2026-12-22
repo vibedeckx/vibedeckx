@@ -114,6 +114,8 @@ export interface WorkerUpgradeReport {
   error?: string;
   /** Versions this worker rolled back from; it will not upgrade to them on its own again. */
   badVersions?: string[];
+  /** The worker's log file on its own machine (its data dir decides where). */
+  logPath?: string;
 }
 
 export interface HttpResponseFrame {

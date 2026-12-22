@@ -24,12 +24,14 @@ export class WorkerUpgradeState {
   constructor(
     readonly installMode: WorkerInstallMode,
     initial: WorkerUpgradeReport = { state: "idle" },
+    /** Sent with every report so the hub's UI can say where to look after a failure. */
+    private readonly logPath?: string,
   ) {
     this.report = initial;
   }
 
   current(): WorkerUpgradeReport {
-    return this.report;
+    return this.logPath ? { ...this.report, logPath: this.logPath } : this.report;
   }
 
   /** Replace the report; the live tunnel re-sends it (as a `status` frame) when it changed. */

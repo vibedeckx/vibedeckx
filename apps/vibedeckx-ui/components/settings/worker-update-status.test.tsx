@@ -251,6 +251,13 @@ describe("<WorkerUpdateStatus>", () => {
     expect(onAction).toHaveBeenCalledWith("retry");
   });
 
+  it("rolled back: the logs path the worker reported", async () => {
+    const logPath = "C:\\Users\\me\\.vibedeckx-staging-worker\\logs\\vibedeckx.log";
+    await render(withState({ state: "rolled-back", targetVersion: "0.3.70", logPath }, { upgrade_target_version: "0.3.70" }));
+    expect(text()).toContain(logPath);
+    expect(text()).not.toContain(WORKER_LOG_PATH);
+  });
+
   it("rolled back with a newer target: Update to it when auto-update is off, no Retry", async () => {
     await render(withState({ state: "rolled-back", targetVersion: "0.3.70" }, { upgrade_target_version: "0.3.71", auto_upgrade: false }));
     expect(text()).toContain("v0.3.70 failed to start");

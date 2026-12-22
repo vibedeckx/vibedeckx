@@ -505,6 +505,8 @@ export interface WorkerUpgradeReport {
   targetVersion?: string;
   error?: string;
   badVersions?: string[];
+  /** The worker's log file on its own machine; older workers leave it out. */
+  logPath?: string;
 }
 
 export type WorkerUpgradeAction = "update" | "retry" | "restart-now";

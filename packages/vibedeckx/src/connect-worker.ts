@@ -240,7 +240,11 @@ export async function runConnectWorker(options: RunConnectWorkerOptions): Promis
     const settings = storage.settings;
     const beat = heartbeat;
     // Reported to the hub on every handshake; outlives tunnel reconnects.
-    const upgrade = new WorkerUpgradeState(installMode, initialUpgradeReport(dataDir, readPackageVersion()));
+    const upgrade = new WorkerUpgradeState(
+      installMode,
+      initialUpgradeReport(dataDir, readPackageVersion()),
+      path.join(dataDir, "logs", "vibedeckx.log"),
+    );
     connection = new ConnectionSupervisor({
       tokenSource: tokenSource as TokenSource,
       readToken,
