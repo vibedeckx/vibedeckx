@@ -255,9 +255,9 @@ You can run the container only so that agents on your other machines can reach t
 | List the host's processes | `--pid=host` |
 | Reach services that listen only on the host's `localhost`, such as a local MCP server | `--network=host` |
 | Read files that only root can read, such as most of `/var/log` | `--user root` |
-| Inspect the host's other containers (needs Command execution) | The three options from [Let agents use the host's Docker](#let-agents-use-the-hosts-docker) |
+| Inspect the host's other containers (needs **Run commands**) | The three options from [Let agents use the host's Docker](#let-agents-use-the-hosts-docker) |
 
-For read-only diagnosis of the host, this is a good start, paired with the **Diagnostic read** level:
+For read-only diagnosis of the host, this is a good start, paired with the **Read only** level:
 
 ```bash
 docker run -d --name vibedeckx-worker --restart unless-stopped --init \
@@ -270,7 +270,7 @@ docker run -d --name vibedeckx-worker --restart unless-stopped --init \
 Agents don't know about `/host` on their own. Tell them, for example: "the host's files are under /host on that machine". In the process list, users show as numeric IDs, because the container doesn't have the host's user names.
 
 <Callout type="warn" title="Root in the container">
-  `--user root` lets agents with access read every file on the host, including private keys and other users' files. The host's files stay read-only with `:ro`, but with Command execution an agent can still change whatever the container itself can reach. Don't use `--user root` if you also run agents in this container: Claude Code refuses to run unattended as root.
+  `--user root` lets agents with access read every file on the host, including private keys and other users' files. The host's files stay read-only with `:ro`, but with **Run commands** an agent can still change whatever the container itself can reach. Don't use `--user root` if you also run agents in this container: Claude Code refuses to run unattended as root.
 </Callout>
 
 ### Sign in to the agents

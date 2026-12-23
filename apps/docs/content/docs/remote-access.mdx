@@ -17,16 +17,16 @@ Open **Machines** in the sidebar and click the machine that agents should be abl
 | Level | What agents on your other machines can do |
 |---|---|
 | **Off** | Nothing (default) |
-| **Diagnostic read** | Read files, list directories, look up file details and list processes |
-| **Command execution** | Everything above, plus run shell commands and use MCP servers on that machine |
+| **Read only** | Read files, list directories, look up file details and list processes |
+| **Run commands** | Everything above, plus run shell commands and use MCP servers on that machine |
 
 <Callout type="warn">
-  Diagnostic read exposes everything the worker can read, including secrets in logs and config files. Command execution lets an agent run any command as the worker's user. Turn on only what you need.
+  **Read only** exposes everything the worker can read, including secrets in logs and config files. **Run commands** lets an agent run any command as the worker's user. Turn on only what you need.
 </Callout>
 
 ## Grant a machine to a session
 
-In the session's message box, open the **+** menu and choose **Remote access**. It lists the machines whose level is not Off, with their level (**Read only** or **Run commands**) and whether they are online. Switch on the machines this session may use; you can pick several.
+In the session's message box, open the **+** menu and choose **Remote access**. It lists the machines whose level is not Off, with their level and whether they are online. Switch on the machines this session may use; you can pick several.
 
 Each granted machine appears as a chip above the message box. Click a chip to revoke it.
 

@@ -12,13 +12,13 @@ export const ACCESS_LEVELS: ReadonlyArray<{ value: CrossRemoteAccess; label: str
   { value: 'off', label: 'Off', hint: 'Agents on your other machines can’t reach this one.' },
   {
     value: 'read',
-    label: 'Diagnostic read',
+    label: 'Read only',
     hint: 'They can see files, directories and the process list, including any secrets in logs and config files.',
   },
   {
     value: 'exec',
-    label: 'Command execution',
-    hint: 'Everything in Diagnostic read, and they can run any shell command here.',
+    label: 'Run commands',
+    hint: 'They can run any shell command here, on top of everything in Read only.',
   },
 ];
 
