@@ -1,6 +1,6 @@
 /**
  * The hub's view of npm `latest` for `vibedeckx` — the canary ring's target
- * and the Remote Servers page's "update available" reference.
+ * and the Machines page's "update available" reference.
  *
  * One process-wide cache with two ways in: the page reads it without waiting
  * (stale-while-revalidate), and a background poller refreshes it hourly

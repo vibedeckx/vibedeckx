@@ -1555,7 +1555,7 @@ export function useAgentSession(projectId: string | null, branch: string | null,
           // Don't auto-restart if the last session creation failed (prevents infinite loop)
           if (lastStartFailedRef.current) {
             console.log("[AgentSession] Skipping auto-restart: last session creation failed");
-            setError("Unable to connect to remote server. Please check the server configuration.");
+            setError("Unable to connect to the machine. Check that it is online on the Machines page.");
             return;
           }
           // Invalidate cache so auto-start does a full REST call

@@ -99,7 +99,7 @@ export function ExecutionModeToggle({
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={onAddRemote} className="text-xs">
               <Plus className="h-3 w-3" />
-              Add Remote
+              Add machine
             </DropdownMenuItem>
           </>
         )}

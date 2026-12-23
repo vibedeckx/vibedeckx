@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// Worker updates on the Remote Servers page: Restart now asks before it
+// Worker updates on the Machines page: Restart now asks before it
 // interrupts the machine, and another screen can send the user to a row.
 
 import { act } from "react";
@@ -87,7 +87,7 @@ afterEach(() => {
   container.remove();
 });
 
-describe("worker updates on the Remote Servers page", () => {
+describe("worker updates on the Machines page", () => {
   it("Restart now asks first, and only the confirmation sends it", async () => {
     getRemoteServers.mockResolvedValue([waiting]);
     upgradeRemoteServer.mockResolvedValue({ targetVersion: "0.3.70", delivered: true });
@@ -156,6 +156,6 @@ describe("worker updates on the Remote Servers page", () => {
     await act(async () => { root.render(<RemoteServersSettings />); });
     await flush();
     expect(document.querySelector('[data-focused]')?.getAttribute("data-server-id")).toBe("b");
-    expect(window.location.pathname).toBe("/remote-servers");
+    expect(window.location.pathname).toBe("/machines");
   });
 });

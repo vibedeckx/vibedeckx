@@ -268,7 +268,7 @@ export class ReverseConnectClient {
       console.error(
         `[ReverseClient] Server rejected this connection (${reason}). ` +
           (code === 4001
-            ? "The connect token is no longer valid — open Settings → Remote Servers, " +
+            ? "The connect token is no longer valid — open the Machines page, " +
               "read the current token, and re-run `vibedeckx connect` with it."
             : "This machine's identity was refused — the remote record may belong to " +
               "another machine or another account.") +

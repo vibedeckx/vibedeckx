@@ -871,7 +871,7 @@ describe("setProjectRemotePrimary", () => {
     global.fetch = vi.fn().mockResolvedValue(new Response("<!DOCTYPE html>", { status: 502 }));
     try {
       await expect(api.setProjectRemotePrimary("p1", "r1"))
-        .rejects.toThrow("Failed to set primary remote: the machine did not respond (HTTP 502)");
+        .rejects.toThrow("Failed to set primary machine: the machine did not respond (HTTP 502)");
     } finally {
       global.fetch = originalFetch;
     }

@@ -36,7 +36,7 @@ const AWAIT_REPORT_MAX_MS = 60_000;
 import { useGlobalEventStream } from '@/hooks/global-event-stream';
 import { publishRemoteServerNames } from '@/hooks/use-remote-server-names';
 import {
-  Globe,
+  Monitor,
   Plus,
   Pencil,
   Trash2,
@@ -106,7 +106,7 @@ export function RemoteServersSettings() {
       publishRemoteServerNames(data);
       setError('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load servers');
+      setError(e instanceof Error ? e.message : 'Failed to load machines');
     } finally {
       setLoading(false);
     }
@@ -224,7 +224,7 @@ export function RemoteServersSettings() {
       setIsFormOpen(false);
       await loadServers();
     } catch (e) {
-      setFormError(e instanceof Error ? e.message : 'Failed to save server');
+      setFormError(e instanceof Error ? e.message : 'Failed to save machine');
     } finally {
       setSaving(false);
     }
@@ -278,7 +278,7 @@ export function RemoteServersSettings() {
       await loadServers();
     } catch (e) {
       // The refusal names the projects that still link the server.
-      setDeleteError(e instanceof Error ? e.message : 'Failed to delete server');
+      setDeleteError(e instanceof Error ? e.message : 'Failed to delete machine');
     } finally {
       setDeleting(false);
     }
@@ -415,15 +415,12 @@ export function RemoteServersSettings() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-sm font-medium">Remote Servers</h3>
-          <p className="text-xs text-muted-foreground">
-            Manage globally available remote servers
-          </p>
-        </div>
+        <p className="text-xs text-muted-foreground">
+          Machines your projects and agents run on
+        </p>
         <Button variant="outline" size="sm" onClick={openAddDialog}>
           <Plus className="h-4 w-4 mr-1.5" />
-          Add Server
+          Add machine
         </Button>
       </div>
 
@@ -433,8 +430,8 @@ export function RemoteServersSettings() {
 
       {servers.length === 0 ? (
         <div className="text-center py-8 text-sm text-muted-foreground border rounded-md">
-          <Globe className="h-8 w-8 mx-auto mb-2 opacity-40" />
-          No remote servers configured
+          <Monitor className="h-8 w-8 mx-auto mb-2 opacity-40" />
+          No machines yet
         </div>
       ) : (
         <Table>
@@ -527,7 +524,7 @@ export function RemoteServersSettings() {
                       variant="ghost"
                       size="icon"
                       onClick={() => openEditDialog(server)}
-                      title="Edit server"
+                      title="Edit machine"
                       className="h-8 w-8"
                     >
                       <Pencil className="h-4 w-4" />
@@ -540,7 +537,7 @@ export function RemoteServersSettings() {
                           setDeleteError('');
                           setDeleteTarget(server);
                         }}
-                        title="Delete server"
+                        title="Delete machine"
                         className="h-8 w-8 text-destructive hover:text-destructive"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -567,17 +564,17 @@ export function RemoteServersSettings() {
         Off by default.
       </p>
 
-      {/* Add/Edit Server Dialog */}
+      {/* Add/Edit Machine Dialog */}
       <Dialog open={isFormOpen} onOpenChange={setIsFormOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              {editingServer ? 'Edit Server' : 'Add Remote Server'}
+              {editingServer ? 'Edit machine' : 'Add machine'}
             </DialogTitle>
             <DialogDescription>
               {editingServer
-                ? 'Update the server name.'
-                : 'Add a new remote server, then generate a connect token and run the connect command on the remote machine.'}
+                ? 'Update the machine name.'
+                : 'Give the machine a name, then generate a connect token and run the connect command on it.'}
             </DialogDescription>
           </DialogHeader>
 
@@ -590,7 +587,7 @@ export function RemoteServersSettings() {
                   setForm((f) => ({ ...f, name: e.target.value }));
                   setFormError('');
                 }}
-                placeholder="My Remote Server"
+                placeholder="My machine"
               />
             </div>
 
@@ -605,7 +602,7 @@ export function RemoteServersSettings() {
             </Button>
             <Button onClick={handleFormSubmit} disabled={saving}>
               {saving && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-              {editingServer ? 'Save Changes' : 'Add Server'}
+              {editingServer ? 'Save Changes' : 'Add machine'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -664,7 +661,7 @@ export function RemoteServersSettings() {
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Delete Server</DialogTitle>
+            <DialogTitle>Delete machine</DialogTitle>
             {deleteTargetOnline ? (
               <DialogDescription>
                 <span className="font-semibold">{deleteTargetLive?.name}</span> is
@@ -675,7 +672,7 @@ export function RemoteServersSettings() {
               <DialogDescription>
                 Delete <span className="font-semibold">{deleteTargetLive?.name}</span>?
                 Its connect token stops working, so the worker can&apos;t reconnect;
-                to use the machine again, add it as a new server. A server that
+                to use it again, add it as a new machine. A machine that
                 projects still link cannot be deleted: unlink it in each
                 project&apos;s settings first.
               </DialogDescription>

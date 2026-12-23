@@ -13,7 +13,7 @@ Then open [http://localhost:3000](http://localhost:3000). Pass `--port` to use a
 
 By default the server binds to `127.0.0.1` only and stores its data in `~/.vibedeckx` (override with `--data-dir`).
 
-The server never runs projects itself: every project runs on a machine. On its own it starts a built-in worker for the machine it runs on. It appears in **Settings → Remote Servers** as **This machine**, and you create projects on it like on any [connected machine](/connect-a-machine). Its data lives in `<data-dir>/builtin-worker`. With TLS (`--cert` and `--key`), the built-in worker still runs; it reaches the server over a loopback-only port.
+The server never runs projects itself: every project runs on a machine. On its own it starts a built-in worker for the machine it runs on. It appears in **Machines** as **This machine**, and you create projects on it like on any [connected machine](/connect-a-machine). Its data lives in `<data-dir>/builtin-worker`. With TLS (`--cert` and `--key`), the built-in worker still runs; it reaches the server over a loopback-only port.
 
 The built-in worker is off when:
 

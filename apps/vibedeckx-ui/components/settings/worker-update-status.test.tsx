@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// Every state of a Remote Servers row's worker update cell
+// Every state of a Machines row's worker update cell
 // (.dev/worker-auto-upgrade-design.md §7): the pure view, then what renders.
 
 import { act } from "react";

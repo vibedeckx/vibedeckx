@@ -105,7 +105,7 @@ describe("CrossRemoteToolUse", () => {
     await render(<CrossRemoteToolUse tool="remote_bash" input={{ remoteId: SERVER.id, command: "ls" }} />);
     expect(container.textContent).toContain("worker3");
 
-    // Same card, no remount: Remote Servers reloads its list after a rename and
+    // Same card, no remount: Machines reloads its list after a rename and
     // publishes it, and the conversation is still mounted behind that screen.
     await act(async () => {
       publishRemoteServerNames([{ ...SERVER, name: "build-box" }]);

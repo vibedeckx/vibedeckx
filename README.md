@@ -379,7 +379,7 @@ Vibedeckx supports connecting remote worker machines to a central server, allowi
 
 **Data Storage** (managed on the server, executed on the worker):
 - **Server SQLite**: stores all project configuration (the server database is the source of truth)
-  - Project info (name, path, linked remote servers)
+  - Project info (name, path, linked machines)
   - Executor config (command, working directory)
 - **Remote worker**: handles execution only
   - Runs agent sessions (accessing its local filesystem)
@@ -388,7 +388,7 @@ Vibedeckx supports connecting remote worker machines to a central server, allowi
 
 ### Connecting a Remote Worker
 
-1. In the UI, open **Settings → Remote Servers** and click **Add Server** (a name is all that's needed).
+1. In the UI, open **Machines** in the sidebar and click **Add machine** (a name is all that's needed).
 
 2. Click the key icon to **generate a connect token**. Copy the printed command, e.g.:
 
@@ -396,9 +396,11 @@ Vibedeckx supports connecting remote worker machines to a central server, allowi
 npx vibedeckx@latest connect --connect-to https://your-server.example.com --token <token>
 ```
 
-3. Run that command on the remote machine. It establishes a persistent reverse WebSocket connection to the server; the server row flips to **Connected**.
+3. Run that command on the remote machine. It establishes a persistent reverse WebSocket connection to the server; the machine's row flips to **Connected**.
 
-4. When creating or editing a project, click **Add Remote**, pick the server, and browse to the project directory on the worker.
+4. Link a project to the machine:
+   - **New project**: under **Project folder**, select the machine and browse to the project directory on it. To use more than one machine, click **Add a folder on another machine**.
+   - **Existing project**: in the project's settings, click **Add machine**, pick the machine, and browse to the project directory on it.
 
 ### How It Works
 

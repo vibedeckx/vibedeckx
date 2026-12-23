@@ -5,7 +5,7 @@ description: Run agent sessions on your own hardware from vibedeckx.dev.
 
 Agents run on machines you connect. The machine dials out to the Vibedeckx server, so it needs no open ports or public address.
 
-In **Settings → Remote Servers**, add a server for the machine and open its connect token. The dialog shows two commands to copy and run on that machine.
+Open **Machines** in the sidebar (formerly **Remote Servers**; older workers still use that name in their messages), add the machine and open its connect token. The dialog shows two commands to copy and run on that machine.
 
 ## Install and sign in to an agent
 
@@ -95,7 +95,7 @@ The token is saved privately in the worker's data directory; the running worker 
 
 Running the same command again with a newer version upgrades the worker. The worker restarts only when something changed (a new version, token or server URL); otherwise the command reports that it is already up to date and leaves running sessions alone.
 
-If the worker starts but cannot connect, for example because the token was revoked or belongs to another remote server, the command fails and prints the reason and how to fix it. The service stays installed and connects by itself once the token is fixed.
+If the worker starts but cannot connect, for example because the token was revoked or belongs to another machine entry, the command fails and prints the reason and how to fix it. The service stays installed and connects by itself once the token is fixed.
 
 <Callout title="Linux: start at boot">
   systemd user services only start at boot when lingering is enabled for your user. `connect install` turns it on when it can; otherwise it prints the command, typically `sudo loginctl enable-linger $USER`.
@@ -133,7 +133,7 @@ On Windows the worker's logs are in `%USERPROFILE%\.vibedeckx\logs`: `vibedeckx.
 
 A worker installed as a service (`connect install`) can upgrade itself when the Vibedeckx server rolls out a new version to it. It downloads and checks the new version in the background while it keeps working. It switches over only when the machine is idle: no agent is in the middle of a turn, no executor or terminal is running, and no agent install or sign-in is in progress. Then it restarts on the new version. Agents that were idle between turns pick up where they left off on your next message. During the few seconds of the restart, requests that would start work (a new message, session, executor or terminal) are refused with a "try again" error; viewing stays available until the worker goes down. A worker started by hand, or in Docker, never upgrades itself. To turn self-upgrades off on one machine, set `VIBEDECKX_NO_SELF_UPGRADE=1` in the worker's environment.
 
-**Settings → Remote Servers** shows each machine's version and update progress. A machine that can upgrade itself has an **Auto-update** switch, on by default. For a machine that can't, the switch stays off and locked; hover over it to see why. Turn auto-update off for a machine that runs something you don't want restarted. Then it shows `v0.3.69 → v0.3.70` with an **Update** button, and upgrades only when you click it. If an update is ready but the machine stays busy, **Restart now** switches over right away; it stops any agent mid-turn and any executor or terminal running there. After a rollback, that version is no longer offered to any machine until it has been checked; if it is offered again, **Retry** tries it again. Machines that can't upgrade themselves show the command to run instead.
+**Machines** shows each machine's version and update progress. A machine that can upgrade itself has an **Auto-update** switch, on by default. For a machine that can't, the switch stays off and locked; hover over it to see why. Turn auto-update off for a machine that runs something you don't want restarted. Then it shows `v0.3.69 → v0.3.70` with an **Update** button, and upgrades only when you click it. If an update is ready but the machine stays busy, **Restart now** switches over right away; it stops any agent mid-turn and any executor or terminal running there. After a rollback, that version is no longer offered to any machine until it has been checked; if it is offered again, **Retry** tries it again. Machines that can't upgrade themselves show the command to run instead.
 
 To upgrade by hand, for example when `vibedeckx connect status --check-update` reports an update, run:
 
@@ -143,7 +143,7 @@ vibedeckx connect upgrade
 
 This downloads the latest release from npm, checks it against the checksum npm publishes, and installs it beside the running version. Only then does it switch to the new version and restart the worker. If the download or check fails, or the disk is too full, nothing changes and the current version keeps running. To install a specific release, add `--version 0.3.70`. The new version keeps using the worker's installed Node; if a release needs a newer Node, the command says so and you upgrade with `npx` as shown below. Docker workers are upgraded by pulling a new image instead (see [Upgrading](#upgrading)).
 
-If the new version fails to start three times in a row, the worker rolls back on its own: it restores the database and settings it had before the upgrade and runs the previous version again. Depending on how long the service manager waits between restarts, this takes from under a minute to a few minutes. **Settings → Remote Servers** then shows which version failed and where that machine keeps its logs, and `vibedeckx connect status` shows it too. The failed version is not installed again automatically; a newer release is offered as usual. The worker counts a version as started once its local server is up, whether or not it can reach the server, so a network outage does not cause a rollback. Running `connect upgrade` for that version again retries it. If a worker finds that a newer version has already changed its database, it does not start and asks you to upgrade instead.
+If the new version fails to start three times in a row, the worker rolls back on its own: it restores the database and settings it had before the upgrade and runs the previous version again. Depending on how long the service manager waits between restarts, this takes from under a minute to a few minutes. **Machines** then shows which version failed and where that machine keeps its logs, and `vibedeckx connect status` shows it too. The failed version is not installed again automatically; a newer release is offered as usual. The worker counts a version as started once its local server is up, whether or not it can reach the server, so a network outage does not cause a rollback. Running `connect upgrade` for that version again retries it. If a worker finds that a newer version has already changed its database, it does not start and asks you to upgrade instead.
 
 Workers installed before `connect upgrade` existed can't upgrade themselves either, so they need this one manual upgrade; from then on new versions arrive on their own. They, or a machine without the `vibedeckx` command, upgrade by running the install command again:
 
@@ -157,7 +157,7 @@ Either way, the restart stops any agent that is running on this machine, so upgr
 
 ### Changing the token
 
-If you rotate the token in **Settings → Remote Servers**, save the new one on the machine:
+If you rotate the token in **Machines**, save the new one on the machine:
 
 ```bash
 vibedeckx connect setup
@@ -165,9 +165,9 @@ vibedeckx connect setup
 
 It asks for the new token (press Enter to keep the current one). A running worker picks it up without a restart. While the token is invalid, `connect status` shows `auth-failed`.
 
-A worker stays bound to the remote server it first connected as. If you deleted that server and added a new one in the same account, save the new server's token with `connect setup` the same way: the worker sees that its old server no longer exists and switches to the new one on its own.
+A worker stays bound to the entry in **Machines** it first connected as. If you deleted that entry and added a new one in the same account, save the new entry's token with `connect setup` the same way: the worker sees that its old entry no longer exists and switches to the new one on its own.
 
-In every other case (the old server still exists, or the new one belongs to another account) the worker refuses the token and shows `blocked`. If the machine should serve the new server anyway, run `connect setup --force` with that server's token, then `connect restart`.
+In every other case (the old entry still exists, or the new one belongs to another account) the worker refuses the token and shows `blocked`. If the machine should use the new entry anyway, run `connect setup --force` with that entry's token, then `connect restart`.
 
 ## Run in Docker
 
@@ -296,7 +296,7 @@ Manage the container from the host:
 
 ### Upgrading
 
-A Docker worker never upgrades itself; **Settings → Remote Servers** shows when a newer version is out. Each Vibedeckx release publishes an image tagged with its version, and `latest`. To upgrade, pull the new image and recreate the container with the same `docker run` command; the volumes keep the worker's identity, logins and worktrees:
+A Docker worker never upgrades itself; **Machines** shows when a newer version is out. Each Vibedeckx release publishes an image tagged with its version, and `latest`. To upgrade, pull the new image and recreate the container with the same `docker run` command; the volumes keep the worker's identity, logins and worktrees:
 
 ```bash
 docker pull ghcr.io/vibedeckx/worker:latest
@@ -332,9 +332,9 @@ npx vibedeckx@latest connect --connect-to https://vibedeckx.dev --token <token>
 
 ## Remove a machine
 
-Deleting a server in **Settings → Remote Servers** also deletes its token, so the worker can never reconnect. To use the machine again, add it as a new server and connect it with the new token.
+Deleting a machine in **Machines** also deletes its token, so the worker can never reconnect. To use it again, add it as a new machine and connect it with the new token.
 
-You can only delete a server that no project links and that is offline. Stop the worker on its machine first:
+You can only delete a machine that no project links and that is offline. Stop its worker first:
 
 | How it runs | Stop it with |
 |---|---|
@@ -342,6 +342,6 @@ You can only delete a server that no project links and that is offline. Stop the
 | In Docker | `docker rm -f vibedeckx-worker` |
 | In a terminal | Ctrl+C |
 
-`disable` keeps the worker installed but off, even after a reboot. To connect the machine to another server later, run `vibedeckx connect setup --force` with that server's token, then `vibedeckx connect enable`. If you won't use the machine again, run `vibedeckx connect uninstall` as well.
+`disable` keeps the worker installed but off, even after a reboot. To connect the machine under another entry later, run `vibedeckx connect setup --force` with that entry's token, then `vibedeckx connect enable`. If you won't use the machine again, run `vibedeckx connect uninstall` as well.
 
 The delete dialog waits for the worker to go offline. If you can't reach the machine, use **Revoke token** in the dialog. This disconnects the worker immediately, and you can then delete the server.

@@ -46,7 +46,7 @@ describe("describeTargetResults", () => {
       },
       "created",
     );
-    expect(message).toContain("remote is not connected");
+    expect(message).toContain("machine is not connected");
     expect(message).toContain("(Request ID: req-1)");
   });
 
@@ -183,10 +183,10 @@ describe("coverageTooltipLead", () => {
 
   it("leads with the gap and the click, and names the current remote when it is the one without", () => {
     expect(coverageTooltipLead([m("a", "present"), m("b", "absent")], { branch: "dev", currentId: "b" })).toEqual([
-      "Not on b, the current remote. Exists on 1 of 2 remotes.",
+      "Not on b, the current machine. Exists on 1 of 2 machines.",
     ]);
     expect(coverageTooltipLead([m("a", "present"), m("b", "error", { error: "disk full" })], { branch: "dev", currentId: "a" })).toEqual([
-      "Exists on 1 of 2 remotes. Failed on b.",
+      "Exists on 1 of 2 machines. Failed on b.",
     ]);
     expect(coverageTooltipLead([m("a", "absent", { deleted: true }), m("b", "present")], { branch: "dev", currentId: "a" })).toEqual([
       "Deleted on a but still on b.",
@@ -200,17 +200,17 @@ describe("coverageTooltipLead", () => {
     // Unknown there: the badge stays, so nothing to explain.
     expect(coverageTooltipLead([m("a", "absent", { deleted: true }), m("b", "present")], { branch: "dev", currentId: "b", primaryId: "a" })).toEqual([
       "Deleted on a but still on b.",
-      "No merge status: no workspace dev on primary remote a.",
+      "No merge status: no workspace dev on primary machine a.",
     ]);
     expect(coverageTooltipLead([m("a", "error", { error: "disk full" }), m("b", "present")], { branch: "dev", currentId: "b", primaryId: "a" })).toEqual([
-      "Exists on 1 of 2 remotes. Failed on a.",
-      "No merge status: no workspace dev on primary remote a.",
+      "Exists on 1 of 2 machines. Failed on a.",
+      "No merge status: no workspace dev on primary machine a.",
     ]);
     expect(coverageTooltipLead([m("a", "unknown"), m("b", "present"), m("c", "absent")], { branch: "dev", currentId: "b", primaryId: "a" })).toEqual([
-      "Exists on 1 of 3 remotes.",
+      "Exists on 1 of 3 machines.",
     ]);
     expect(coverageTooltipLead([m("a", "present"), m("b", "absent")], { branch: "dev", currentId: "b", primaryId: "a" })).toEqual([
-      "Not on b, the current remote. Exists on 1 of 2 remotes.",
+      "Not on b, the current machine. Exists on 1 of 2 machines.",
     ]);
   });
 });

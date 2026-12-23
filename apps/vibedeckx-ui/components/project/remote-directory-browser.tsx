@@ -119,7 +119,7 @@ export function RemoteDirectoryBrowser({
   if (!serverId) {
     return (
       <div className="text-sm text-muted-foreground p-4 text-center border rounded-md">
-        Select a remote server to browse directories
+        Select a machine to browse directories
       </div>
     );
   }

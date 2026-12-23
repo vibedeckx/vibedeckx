@@ -96,7 +96,7 @@ export function RemoteAccessMenuItem({
               <div className="text-xs text-muted-foreground">
                 {/* "another": the session's own machine is never listed, so
                     enabling access on it would not make this list non-empty. */}
-                Enable cross-remote access for another machine in Remote Servers.
+                Enable cross-remote access for another machine on the Machines page.
               </div>
             </div>
           )}

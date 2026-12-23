@@ -65,7 +65,7 @@ const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 60_000;
 
 export const FIX_AUTH =
-  "Get the current token from Settings → Remote Servers, then run `vibedeckx connect setup` " +
+  "Get the current token from the Machines page, then run `vibedeckx connect setup` " +
   "(or replace the token file). The worker picks it up automatically.";
 export const FIX_PIN =
   "If this machine should now serve the token's remote, run `vibedeckx connect setup --force` " +

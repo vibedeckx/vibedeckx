@@ -4,7 +4,7 @@
 # from ./deploy/worker/build.sh instead, set
 # VIBEDECKX_WORKER_IMAGE=vibedeckx-worker:local. Next to this file:
 #   1. put the connect token in ./secrets/connect-token (from the hub:
-#      Settings → Remote Servers). The container user is uid 1000, so make it
+#      Machines page). The container user is uid 1000, so make it
 #      readable by that uid (`chmod 600` + owned by uid 1000, or `chmod 644`
 #      on a single-user host).
 #   2. only for a self-hosted hub: set VIBEDECKX_CONNECT_TO (here or in a .env

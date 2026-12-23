@@ -567,7 +567,7 @@ export class ChatStream {
         this.shortLivedConnections++;
         if (this.shortLivedConnections >= MAX_SHORT_LIVED_CONNECTIONS) {
           if (this.lastStartFailed) {
-            this.set({ error: "Unable to connect to remote server. Please check the server configuration." });
+            this.set({ error: "Unable to connect to the machine. Check that it is online on the Machines page." });
             return;
           }
           // The session id we hold keeps producing sockets the server drops:

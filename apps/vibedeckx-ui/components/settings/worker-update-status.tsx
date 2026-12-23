@@ -9,7 +9,7 @@ import type { RemoteServer, WorkerUpgradeAction } from '@/lib/api';
 import { SettingsToggle } from './settings-shell';
 
 /**
- * The worker version cell of a Remote Servers row
+ * The worker version cell of a Machines row
  * (.dev/worker-auto-upgrade-design.md §7).
  *
  * A worker that updates itself (native service with `self-upgrade:v1`) gets a
@@ -248,7 +248,7 @@ function noAutoUpdateReason(server: RemoteServer): string {
 }
 
 /**
- * The Version cell of a Remote Servers row: the version and a status badge,
+ * The Version cell of a Machines row: the version and a status badge,
  * with one short detail under them when there is one. Vertically centred in a
  * fixed minimum height, so rows with and without a detail are as tall.
  */
@@ -329,7 +329,7 @@ function StatusBadge({ label, tone, spinning, hint }: { label: string; tone: Ton
 }
 
 /**
- * The update action of a Remote Servers row, for the Actions column: Update,
+ * The update action of a Machines row, for the Actions column: Update,
  * Restart now or Retry for a worker that updates itself, How to update (the
  * command to run on the machine) for one that can't. Null when there is
  * nothing to do.

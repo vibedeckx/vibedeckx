@@ -3,7 +3,7 @@ import { buildUrl } from "./url-state";
 /**
  * "Take me to that machine's row" — from places where an outdated worker
  * blocks something (session retention, an executor start that can't retry).
- * The Remote Servers page reads the pending id when it mounts or, if it is
+ * The Machines page reads the pending id when it mounts or, if it is
  * already mounted, from the event. Not a URL parameter: the page rewrites the
  * address bar from its own state and would drop it.
  */

@@ -154,7 +154,7 @@ export function SettingsView() {
             id="proxy"
           Icon={ICONS["proxy"]}
             label="Proxy"
-            description="Outbound network routing for AI providers and remote servers."
+            description="Outbound network routing for AI providers and machines."
           >
             <ProxySettings />
           </SettingsSection>

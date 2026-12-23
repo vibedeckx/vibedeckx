@@ -4138,11 +4138,11 @@ export const api = {
     return res.json();
   },
 
-  // Remote Servers API
+  // Machines API (/api/remote-servers)
   async getRemoteServers(): Promise<RemoteServer[]> {
     const res = await authFetch(`${getApiBase()}/api/remote-servers`);
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to get remote servers"));
+      throw new Error(await responseErrorMessage(res, "Failed to get machines"));
     }
     const data = await res.json();
     return data;
@@ -4155,7 +4155,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to create remote server"));
+      throw new Error(await responseErrorMessage(res, "Failed to create machine"));
     }
     // The POST handler replies with the sanitized server object directly, not { server }.
     return (await res.json()) as RemoteServer;
@@ -4171,7 +4171,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to update remote server"));
+      throw new Error(await responseErrorMessage(res, "Failed to update machine"));
     }
     // The PUT handler replies with the sanitized server object directly, not { server }.
     return (await res.json()) as RemoteServer;
@@ -4182,7 +4182,7 @@ export const api = {
       method: "DELETE",
     });
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to delete remote server"));
+      throw new Error(await responseErrorMessage(res, "Failed to delete machine"));
     }
   },
 
@@ -4204,7 +4204,7 @@ export const api = {
       method: "POST",
     });
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to test remote server"));
+      throw new Error(await responseErrorMessage(res, "Failed to test machine"));
     }
     return res.json();
   },
@@ -4215,7 +4215,7 @@ export const api = {
       method: "POST",
     });
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to get remote server connect token"));
+      throw new Error(await responseErrorMessage(res, "Failed to get machine connect token"));
     }
     return res.json();
   },
@@ -4226,7 +4226,7 @@ export const api = {
       method: "POST",
     });
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to rotate remote server connect token"));
+      throw new Error(await responseErrorMessage(res, "Failed to rotate machine connect token"));
     }
     return res.json();
   },
@@ -4236,7 +4236,7 @@ export const api = {
       method: "DELETE",
     });
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to revoke remote server connect token"));
+      throw new Error(await responseErrorMessage(res, "Failed to revoke machine connect token"));
     }
     return res.json();
   },
@@ -4263,7 +4263,7 @@ export const api = {
   async getProjectRemotes(projectId: string): Promise<ProjectRemote[]> {
     const res = await authFetch(`${getApiBase()}/api/projects/${projectId}/remotes`);
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to get project remotes"));
+      throw new Error(await responseErrorMessage(res, "Failed to get project machines"));
     }
     const data = await res.json();
     return data;
@@ -4280,7 +4280,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to add project remote"));
+      throw new Error(await responseErrorMessage(res, "Failed to add project machine"));
     }
     const data = await res.json();
     return data.remote;
@@ -4296,7 +4296,7 @@ export const api = {
       body: JSON.stringify(opts),
     });
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to update project remote"));
+      throw new Error(await responseErrorMessage(res, "Failed to update project machine"));
     }
     const data = await res.json();
     return data.remote;
@@ -4308,7 +4308,7 @@ export const api = {
       { method: "POST" },
     );
     if (!res.ok) {
-      throw new Error(await responseErrorMessage(res, "Failed to set primary remote"));
+      throw new Error(await responseErrorMessage(res, "Failed to set primary machine"));
     }
   },
 

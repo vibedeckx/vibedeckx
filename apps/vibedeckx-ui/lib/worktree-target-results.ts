@@ -42,13 +42,13 @@ export function targetFailureReason(outcome: WorktreeTargetOutcome): string {
   let reason: string;
   switch (outcome.errorCode) {
     case "timeout":
-      reason = "connection timed out — the remote may be slow or unreachable";
+      reason = "connection timed out — the machine may be slow or unreachable";
       break;
     case "network_error":
-      reason = "remote is not connected — run the connect command on that machine (Settings → Remote Servers → connect token)";
+      reason = "machine is not connected — run the connect command on that machine (Machines → connect token)";
       break;
     case "auth_error":
-      reason = "authentication failed — re-run the connect command on that machine (Settings → Remote Servers → connect token)";
+      reason = "authentication failed — re-run the connect command on that machine (Machines → connect token)";
       break;
     default:
       reason = detail;
@@ -231,13 +231,13 @@ export function coverageTooltipLead(
     // the user's to choose.
     ? `Deleted on ${names((machine) => machine.state === "absent" && !!machine.deleted)} but still on ${names((machine) => machine.state !== "absent" && machine.state !== "unknown")}.`
     : [
-      current?.state === "absent" ? `Not on ${current.name}, the current remote.` : null,
-      `Exists on ${coverage.present} of ${coverage.total} remotes.`,
+      current?.state === "absent" ? `Not on ${current.name}, the current machine.` : null,
+      `Exists on ${coverage.present} of ${coverage.total} machines.`,
       failed ? `Failed on ${failed}.` : null,
     ].filter(Boolean).join(" ");
   const primary = machines.find((machine) => machine.serverId === opts.primaryId);
   const noMergeStatus = primary && (primary.state === "absent" || primary.state === "error")
-    ? `No merge status: no workspace ${opts.branch} on primary remote ${primary.name}.`
+    ? `No merge status: no workspace ${opts.branch} on primary machine ${primary.name}.`
     : null;
   return [lead, noMergeStatus].filter((line): line is string => line !== null);
 }

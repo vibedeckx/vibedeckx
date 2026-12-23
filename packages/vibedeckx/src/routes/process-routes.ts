@@ -183,7 +183,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
           code: "start_unknown",
           retrying: outcome.retrying,
           // No retries only because the worker predates deduped starts: the
-          // UI links to that machine's row on the Remote Servers page.
+          // UI links to that machine's row on the Machines page.
           ...(outcome.retrying ? {} : { workerUpdateServerId: executorMode }),
         });
       case "retry_ended":

@@ -64,7 +64,7 @@ describe("AppSidebar workspace coverage", () => {
     });
 
   const badge = () =>
-    container.querySelector<HTMLButtonElement>('button[aria-label$="remotes"]');
+    container.querySelector<HTMLButtonElement>('button[aria-label$="machines"]');
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -84,7 +84,7 @@ describe("AppSidebar workspace coverage", () => {
     const marker = badge();
     expect(marker).toBeTruthy();
     expect(marker!.textContent).toBe("2/4");
-    expect(marker!.getAttribute("aria-label")).toBe("dev exists on 2 of 4 remotes");
+    expect(marker!.getAttribute("aria-label")).toBe("dev exists on 2 of 4 machines");
     // The count is the row's only marker: no second icon for the gap.
     expect(container.querySelectorAll("button svg.lucide-triangle-alert").length).toBe(0);
 
@@ -176,7 +176,7 @@ describe("AppSidebar workspace coverage", () => {
     };
     render([{ branch: null }, halfDeletedNow, halfDeletedThen]);
 
-    const counts = container.querySelectorAll<HTMLButtonElement>('button[aria-label$="remotes"]');
+    const counts = container.querySelectorAll<HTMLButtonElement>('button[aria-label$="machines"]');
     expect([...counts].map((count) => count.textContent)).toEqual(["1/2", "1/2"]);
     expect(container.querySelector('button[aria-label^="Finish deleting"]')).toBeNull();
 

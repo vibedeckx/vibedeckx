@@ -11,8 +11,7 @@ import {
   X,
   Plus,
   Trash2,
-  Server,
-  Globe,
+  Monitor,
   Crown,
 } from "lucide-react";
 import {
@@ -165,7 +164,7 @@ export function ProjectSettingsForm({
       await refreshRemotes();
       resetAddRemoteFlow();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to add remote");
+      setError(e instanceof Error ? e.message : "Failed to add machine");
     }
   };
 
@@ -184,7 +183,7 @@ export function ProjectSettingsForm({
           ? { kind: "in-use", body: e.body }
           : { kind: "unreachable", remoteId, body: e.body });
       } else {
-        setError(e instanceof Error ? e.message : "Failed to remove remote");
+        setError(e instanceof Error ? e.message : "Failed to remove machine");
       }
     } finally {
       setUnlinking(false);
@@ -198,7 +197,7 @@ export function ProjectSettingsForm({
       await api.setProjectRemotePrimary(project.id, remoteId);
       await refreshRemotes();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to set primary remote");
+      setError(e instanceof Error ? e.message : "Failed to set primary machine");
     } finally {
       setSettingPrimaryRemoteId(null);
     }
@@ -211,7 +210,7 @@ export function ProjectSettingsForm({
     }
 
     if (remotes.length === 0) {
-      setError("Project must have at least one remote server");
+      setError("Project must have at least one machine");
       return;
     }
 
@@ -249,11 +248,11 @@ export function ProjectSettingsForm({
         </div>
 
         <div className="space-y-3">
-          <label className="text-sm font-medium">Remote Servers</label>
+          <label className="text-sm font-medium">Machines</label>
           <p className="text-xs text-muted-foreground">
-            The primary remote is whose Git the sidebar describes: each workspace&apos;s
-            merge status and uncommitted changes, plus the Files and Diff views. Where
-            sessions run is chosen separately, in the session header.
+            The sidebar shows Git status for the primary machine: each workspace&apos;s
+            merge status and uncommitted changes. The Files and Diff views read from it
+            too. Where sessions run is chosen separately, in the session header.
           </p>
 
           {remotes.length > 0 && (
@@ -263,7 +262,7 @@ export function ProjectSettingsForm({
                   key={remote.id}
                   className="flex items-center gap-2 rounded-md border p-2 text-sm"
                 >
-                  <Globe className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <Monitor className="h-4 w-4 shrink-0 text-muted-foreground" />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2">
                       <p className="font-medium truncate">{remote.server_name}</p>
@@ -315,7 +314,7 @@ export function ProjectSettingsForm({
               className="w-full"
             >
               <Plus className="h-4 w-4 mr-1" />
-              Add Remote
+              Add machine
             </Button>
           )}
 
@@ -323,7 +322,7 @@ export function ProjectSettingsForm({
             <div className="rounded-md border p-3 space-y-3">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium">
-                  Select a Remote Server
+                  Select a machine
                 </label>
                 <Button
                   variant="ghost"
@@ -341,7 +340,7 @@ export function ProjectSettingsForm({
                       className="flex items-center gap-2 w-full rounded-md p-2 text-sm text-left hover:bg-muted"
                       onClick={() => handleSelectExistingServer(server)}
                     >
-                      <Server className="h-4 w-4 text-muted-foreground" />
+                      <Monitor className="h-4 w-4 text-muted-foreground" />
                       <div className="flex-1 min-w-0">
                         <p className="truncate">{server.name}</p>
                         <p className="text-xs text-muted-foreground truncate">
@@ -355,8 +354,8 @@ export function ProjectSettingsForm({
                 </div>
               )}
               <p className="text-xs text-muted-foreground">
-                Add new servers in Settings → Remote Servers, then connect
-                the remote machine with a connect token.
+                Add new machines on the Machines page, then connect them
+                with a connect token.
               </p>
             </div>
           )}

@@ -345,7 +345,7 @@ const setupFlags = {
   token: {
     kind: "parsed" as const,
     parse: String,
-    brief: "Connect token, as in the command copied from Settings → Remote Servers. It is saved privately; the worker never runs with it on its command line",
+    brief: "Connect token, as in the command copied from the Machines page. It is saved privately; the worker never runs with it on its command line",
     optional: true as const,
   },
   "token-file": {

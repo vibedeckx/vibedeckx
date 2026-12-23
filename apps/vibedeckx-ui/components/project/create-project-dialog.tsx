@@ -26,7 +26,7 @@ interface CreateProjectDialogProps {
   continueBackdrop?: boolean;
   onOpenChange: (open: boolean) => void;
   onProjectCreated: (project: Project) => void;
-  /** Navigate to the Remote Servers page; shown as a button when no machine can be used. */
+  /** Navigate to the Machines page; shown as a button when no machine can be used. */
   onOpenRemoteServers?: () => void;
 }
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef } from "react";
-import { Anchor, AlertTriangle, Columns3, ListTodo, FolderOpen, Plus, Globe, Settings, WifiOff } from "lucide-react";
+import { Anchor, AlertTriangle, Columns3, ListTodo, FolderOpen, Plus, Monitor, Settings, WifiOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ProjectGlyph } from "@/components/project/project-glyph";
@@ -687,7 +687,7 @@ export function AppSidebar({
                               <TooltipTrigger asChild>
                                 <button
                                   onClick={() => onManageWorkspaceRemotes?.(wt)}
-                                  aria-label={`${branchLabel} exists on ${coverage.present} of ${coverage.total} remotes`}
+                                  aria-label={`${branchLabel} exists on ${coverage.present} of ${coverage.total} machines`}
                                   className="shrink-0 rounded px-0.5 font-mono text-[9.5px] tabular-nums text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
                                 >
                                   {coverage.present}/{coverage.total}
@@ -817,8 +817,8 @@ export function AppSidebar({
       <SidebarSection>
         <div className="flex flex-col gap-0.5">
           <NavItem
-            icon={<Globe className="h-3.5 w-3.5" />}
-            label="Remote Servers"
+            icon={<Monitor className="h-3.5 w-3.5" />}
+            label="Machines"
             active={activeView === "remote-servers"}
             onClick={() => onViewChange("remote-servers")}
           />

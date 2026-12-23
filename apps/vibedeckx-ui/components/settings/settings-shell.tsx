@@ -328,7 +328,7 @@ export interface SettingsWorkerIssue {
   id: string;
   name: string;
   message: string;
-  /** A way to fix it elsewhere (e.g. the machine's Remote Servers row). */
+  /** A way to fix it elsewhere (e.g. its row on the Machines page). */
   link?: { label: string; onClick: () => void };
 }
 

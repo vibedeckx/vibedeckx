@@ -1037,7 +1037,7 @@ export default function Home() {
     if (urlSessionId) {
       const u = new URL(url, window.location.origin);
       // Aliases resolve within the project in the path; a project-less page
-      // (/settings, /remote-servers) keeps the full id so it can still be read.
+      // (/settings, /machines) keeps the full id so it can still be read.
       const scopeProjectId = u.pathname.startsWith('/p/') ? currentProject?.id : undefined;
       u.searchParams.set('session', scopeProjectId ? sessionUrlParam(urlSessionId) : urlSessionId);
       if (scopeProjectId) rememberSessionUrlAlias(scopeProjectId, urlSessionId);
@@ -1526,11 +1526,11 @@ export default function Home() {
             </div>
           )}
 
-          {/* Remote Servers View — only mounted when active to avoid background polling */}
+          {/* Machines View — only mounted when active to avoid background polling */}
           {activeView === 'remote-servers' && (
             <div className="flex-1 overflow-hidden">
               <div className="h-full flex flex-col overflow-auto">
-                <PageHeader title="Remote Servers" />
+                <PageHeader title="Machines" />
                 <div className="flex-1 px-6 py-5 flex justify-center">
                   <div className="w-full max-w-4xl">
                     <RemoteServersSettings />

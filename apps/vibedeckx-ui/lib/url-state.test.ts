@@ -86,3 +86,15 @@ describe("project chat URL state", () => {
       .toBe("/p/project-1/project-info");
   });
 });
+
+describe("Machines URL", () => {
+  it.each(["/machines", "/machines/", "/remote-servers"])("opens the Machines page from %s", (path) => {
+    window.history.replaceState(null, "", path);
+    expect(parseUrlState()).toEqual({ projectId: null, tab: "remote-servers", branch: null, threadId: null });
+  });
+
+  it("writes the new path", () => {
+    expect(buildUrl({ projectId: "project-1", tab: "remote-servers" })).toBe("/machines");
+    expect(buildUrl({ tab: "settings" })).toBe("/settings");
+  });
+});

@@ -16,6 +16,9 @@ export interface UrlState {
   threadId: string | null;
 }
 
+/** The Machines page keeps its original view id; only its URL was renamed. */
+const MACHINES_PATH = "machines";
+
 /**
  * Parse current URL into app state.
  * Supports: /, /p/:id, /p/:id/:tab, plus ?branch= query param.
@@ -43,7 +46,11 @@ export function parseUrlState(): UrlState {
   // New path format: /p/:projectId/:tab?branch=...
   const segments = pathname.split("/").filter(Boolean);
 
-  // Project-independent views: /remote-servers, /settings
+  // Project-independent views: /machines (formerly /remote-servers, still
+  // accepted for old links), /settings
+  if (segments.length === 1 && segments[0] === MACHINES_PATH) {
+    return { projectId: null, tab: "remote-servers", branch: null, threadId: null };
+  }
   if (segments.length === 1 && VALID_TABS.has(segments[0] as ActiveView)) {
     const viewTab = segments[0] as ActiveView;
     if (viewTab === "remote-servers" || viewTab === "settings") {
@@ -89,7 +96,8 @@ export function buildUrl(state: { projectId?: string | null; tab?: ActiveView; b
   const { projectId, tab, branch, threadId } = state;
 
   // Project-independent views always get clean URLs
-  if (tab === "remote-servers" || tab === "settings") return `/${tab}`;
+  if (tab === "remote-servers") return `/${MACHINES_PATH}`;
+  if (tab === "settings") return "/settings";
 
   if (!projectId) {
     return "/";
