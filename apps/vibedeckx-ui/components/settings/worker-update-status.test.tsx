@@ -16,6 +16,7 @@ import {
   WorkerAutoUpdateSwitch,
   WorkerUpdateDetails,
   WorkerVersionSummary,
+  workerUpdateText,
   workerUpdateView,
 } from "./worker-update-status";
 
@@ -228,7 +229,7 @@ describe("what the list and the details show", () => {
     expect(text("version")).toBe("v0.3.69Up to date");
     expect(text("details")).toContain("This is the latest version.");
     expect(toggle()?.getAttribute("aria-checked")).toBe("true");
-    expect(part("version").querySelector("button")).toBeNull();
+    expect(part("version").querySelector("button:not([aria-label])")).toBeNull();
   });
 
   it("not provably current: doesn't claim Up to date", async () => {
@@ -255,7 +256,7 @@ describe("what the list and the details show", () => {
     await render(selfUpgrading({ upgrade_target_version: "0.3.70" }));
     expect(text("version")).toBe("v0.3.69v0.3.70 installs when idle");
     expect(text("details")).toContain("v0.3.70 installs by itself when the machine is idle.");
-    expect(part("version").querySelector("button")).toBeNull();
+    expect(part("version").querySelector("button:not([aria-label])")).toBeNull();
     expect(button("details", "Update")).toBeUndefined();
   });
 
@@ -283,11 +284,24 @@ describe("what the list and the details show", () => {
   it("staged: no Restart now until the worker is waiting on work", async () => {
     await render(withState({ state: "staged", targetVersion: "0.3.70" }));
     expect(text("version")).toBe("v0.3.69v0.3.70 installs when idle");
-    expect(part("version").querySelector("button")).toBeNull();
+    expect(part("version").querySelector("button:not([aria-label])")).toBeNull();
 
     await render(withState({ state: "waiting-idle", targetVersion: "0.3.70" }));
     await click(button("version", "Restart to install v0.3.70"));
     expect(onAction).toHaveBeenCalledWith("restart-now");
+  });
+
+  it("an info icon explains the status and opens the details, but not for Up to date", async () => {
+    const info = () => part("version").querySelector('[aria-label="About this status, box"]');
+    await render(selfUpgrading());
+    expect(info()).toBeNull();
+
+    const waiting = withState({ state: "waiting-idle", targetVersion: "0.3.70" });
+    expect(workerUpdateText(waiting)?.help).toMatch(/installs by itself once no agent is working.*stops that work/);
+    await render(waiting);
+    await click(info());
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(onAction).not.toHaveBeenCalled();
   });
 
   it("rolled back: which version failed, Retry, and the log path to copy", async () => {
@@ -358,7 +372,7 @@ describe("what the list and the details show", () => {
     await render(selfUpgrading({ status: "offline", auto_upgrade: false, upgrade_target_version: "0.3.70" }));
     expect(text("version")).toBe("v0.3.69Last known version");
     expect(text("details")).toContain("v0.3.70 is available. It can be installed once the machine is back online.");
-    expect(part("version").querySelector("button")).toBeNull();
+    expect(part("version").querySelector("button:not([aria-label])")).toBeNull();
     expect(toggle()?.disabled).toBe(true);
   });
 });
