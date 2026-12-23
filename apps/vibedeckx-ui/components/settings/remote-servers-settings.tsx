@@ -19,7 +19,7 @@ import { cn } from '@/lib/utils';
 import { api, type RemoteServer, type CrossRemoteAccess, type WorkerUpgradeAction } from '@/lib/api';
 import { onRemoteServerFocusRequest, takePendingRemoteServerFocus } from '@/lib/remote-server-focus';
 import { ACCESS_LEVELS, MachineDetailPanel, StatusDot, connectionText, neverConnected } from './machine-detail-panel';
-import { TONE_TEXT, WorkerUpdateAction, WorkerVersionSummary, workerUpdateView } from './worker-update-status';
+import { TONE_TEXT, WorkerAutoUpdateSwitch, WorkerUpdateAction, WorkerVersionSummary, workerUpdateView } from './worker-update-status';
 
 const AWAIT_REPORT_POLL_MS = 2000;
 const AWAIT_REPORT_MAX_MS = 60_000;
@@ -321,6 +321,7 @@ export function RemoteServersSettings() {
               >
                 <span className="col-span-2">Machine</span>
                 <span>Version</span>
+                <span className="@max-[800px]/mlist:hidden">Auto-update</span>
                 <span className="@max-[660px]/mlist:hidden">Access from others</span>
               </div>
               {/* Rows bleed out by their own padding, so their content lines up with the title. */}
@@ -335,6 +336,7 @@ export function RemoteServersSettings() {
                     onOpen={() => setSelectedId(server.id)}
                     onToggle={() => setSelectedId(server.id === selected?.id ? null : server.id)}
                     onUpgradeAction={(action) => handleUpgradeAction(server, action)}
+                    onAutoUpgradeChange={(on) => void handleAutoUpgradeChange(server, on)}
                   />
                 ))}
               </ul>
@@ -430,17 +432,18 @@ function findRow(list: HTMLElement | null, id: string): HTMLElement | null {
   return Array.from(rows).find((row) => row.dataset.serverId === id) ?? null;
 }
 
-// Glyph, name, version, access, action. A wide list spreads its columns out; a
-// tight one drops access first (the details still have it), then stacks the
-// version under the name.
+// Glyph, name, version, auto-update, access, action. A wide list spreads its
+// columns out; a tight one drops auto-update, then access (the details still
+// have both), then stacks the version under the name.
 const GRID = cn(
-  'grid items-center gap-x-3 px-2.5 grid-cols-[32px_minmax(0,1fr)_172px_136px_104px]',
-  '@min-[900px]/mlist:gap-x-4 @min-[900px]/mlist:grid-cols-[32px_minmax(0,1.5fr)_minmax(172px,1fr)_minmax(136px,0.9fr)_112px]',
+  'grid items-center gap-x-3 px-2.5 grid-cols-[32px_minmax(0,1fr)_172px_84px_136px_104px]',
+  '@min-[900px]/mlist:gap-x-4 @min-[900px]/mlist:grid-cols-[32px_minmax(0,1.5fr)_minmax(172px,1fr)_minmax(84px,0.6fr)_minmax(136px,0.8fr)_112px]',
+  '@max-[800px]/mlist:grid-cols-[32px_minmax(0,1fr)_172px_136px_104px]',
   '@max-[660px]/mlist:grid-cols-[32px_minmax(0,1fr)_160px_100px]',
   '@max-[480px]/mlist:grid-cols-[32px_minmax(0,1fr)_auto]',
 );
 
-function MachineRow({ server, selected, busy, error, onOpen, onToggle, onUpgradeAction }: {
+function MachineRow({ server, selected, busy, error, onOpen, onToggle, onUpgradeAction, onAutoUpgradeChange }: {
   server: RemoteServer;
   selected: boolean;
   busy: boolean;
@@ -449,6 +452,7 @@ function MachineRow({ server, selected, busy, error, onOpen, onToggle, onUpgrade
   onOpen: () => void;
   onToggle: () => void;
   onUpgradeAction: (action: WorkerUpgradeAction) => void;
+  onAutoUpgradeChange: (on: boolean) => void;
 }) {
   const online = server.status === 'online';
   const access = server.cross_remote_access;
@@ -494,6 +498,9 @@ function MachineRow({ server, selected, busy, error, onOpen, onToggle, onUpgrade
       </div>
       <div className="min-w-0 @max-[480px]/mlist:col-start-2 @max-[480px]/mlist:row-start-2 @max-[480px]/mlist:flex @max-[480px]/mlist:gap-2">
         <WorkerVersionSummary server={server} />
+      </div>
+      <div className="pointer-events-none relative z-10 flex *:pointer-events-auto @max-[800px]/mlist:hidden">
+        <WorkerAutoUpdateSwitch server={server} busy={busy} onChange={onAutoUpgradeChange} />
       </div>
       <div
         className={cn(

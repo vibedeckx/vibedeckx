@@ -145,15 +145,15 @@ describe("worker updates on the Machines page", () => {
     }
   });
 
-  it("the switch saves autoUpgrade for that machine", async () => {
+  it("the switch in the list saves autoUpgrade without opening the details", async () => {
     getRemoteServers.mockResolvedValue([{ ...waiting, worker_upgrade_state: { state: "idle" }, upgrade_target_version: undefined }]);
     updateRemoteServer.mockResolvedValue({ ...waiting, auto_upgrade: false });
     await act(async () => { root.render(<RemoteServersSettings />); });
     await flush();
-    await click(document.querySelector("[data-machine-name]"));
     await click(document.querySelector('[role="switch"]'));
     await flush();
     expect(updateRemoteServer).toHaveBeenCalledWith("a", { autoUpgrade: false });
+    expect(document.querySelector('[data-testid="machine-detail"]')).toBeNull();
   });
 
   it("opens the machine another screen sent the user to", async () => {

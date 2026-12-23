@@ -13,6 +13,7 @@ import {
   MANUAL_RESTART_COMMAND,
   REINSTALL_COMMAND,
   WORKER_LOG_PATH,
+  WorkerAutoUpdateSwitch,
   WorkerUpdateAction,
   WorkerUpdateDetails,
   WorkerVersionSummary,
@@ -199,6 +200,27 @@ describe("what the list and the details show", () => {
   it("nothing for a machine that never connected", async () => {
     await render(server({ worker_version: undefined, last_connected_at: undefined }));
     for (const id of ["version", "action", "details"] as const) expect(part(id).innerHTML).toBe("");
+  });
+
+  it("the list's switch: locked with the reason when it can't be used, absent when it makes no sense", async () => {
+    const renderSwitch = (s: RemoteServer) =>
+      act(async () => { root.render(<WorkerAutoUpdateSwitch server={s} onChange={onAutoUpgradeChange} />); });
+    const reason = () => toggle()?.parentElement?.getAttribute("aria-label");
+
+    await renderSwitch(server({ worker_install_mode: "docker", auto_upgrade: true }));
+    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+    expect(toggle()?.disabled).toBe(true);
+    expect(reason()).toMatch(/Docker/);
+
+    await renderSwitch(selfUpgrading({ status: "offline" }));
+    expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+    expect(toggle()?.disabled).toBe(true);
+    expect(reason()).toMatch(/back online/);
+
+    await renderSwitch(server({ builtin: true }));
+    expect(toggle()).toBeNull();
+    await renderSwitch(server({ worker_version: undefined, last_connected_at: undefined }));
+    expect(toggle()).toBeNull();
   });
 
   it("up to date: the switch on, no action", async () => {

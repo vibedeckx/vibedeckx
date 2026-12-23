@@ -3,6 +3,7 @@
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { RemoteServer, WorkerUpgradeAction } from '@/lib/api';
+import { Hint } from '@/components/ui/hint';
 import { cn } from '@/lib/utils';
 import { CopyField } from './copy-field';
 import { SettingsToggle } from './settings-shell';
@@ -325,6 +326,47 @@ export function WorkerVersionSummary({ server }: { server: RemoteServer }) {
         </div>
       )}
     </>
+  );
+}
+
+/**
+ * The Auto-update column of the list: the switch, off and locked with the
+ * reason on hover for a worker that can't update itself.
+ */
+export function WorkerAutoUpdateSwitch({ server, busy, onChange }: {
+  server: RemoteServer;
+  /** An upgrade request or switch change for this machine is in flight. */
+  busy?: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  if (server.builtin || workerUpdateView(server).kind === 'none') return null;
+  const label = `Auto-update ${server.name}`;
+  const online = server.status === 'online';
+  const locked = !server.self_upgrade_supported
+    ? noAutoUpdateReason(server)
+    : online ? null : 'You can change this once the machine is back online.';
+  if (locked) {
+    return (
+      <Hint label={locked}>
+        {/* A disabled button takes no focus or hover, so the wrapper does. */}
+        <span className="inline-flex rounded-full" tabIndex={0} role="group" aria-label={`${label}: ${locked}`}>
+          {/* The stored setting defaults to on, but has no effect on a worker that can't update itself. */}
+          <SettingsToggle
+            label={label}
+            checked={!!server.self_upgrade_supported && server.auto_upgrade !== false}
+            disabled
+            onCheckedChange={() => {}}
+          />
+        </span>
+      </Hint>
+    );
+  }
+  return (
+    <Hint label="Installs new versions and restarts the worker when the machine is idle.">
+      <span className="inline-flex">
+        <SettingsToggle label={label} checked={server.auto_upgrade !== false} disabled={busy} onCheckedChange={onChange} />
+      </span>
+    </Hint>
   );
 }
 
