@@ -99,12 +99,11 @@ describe("worker updates on the Machines page", () => {
     await act(async () => { root.render(<RemoteServersSettings />); });
     await flush();
 
-    await click(buttonsNamed("Restart now")[0]);
+    await click(buttonsNamed("Restart to install v0.3.70")[0]);
     expect(upgradeRemoteServer).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("Restart alpha now?");
 
-    // The dialog's own button is the second "Restart now".
-    await click(buttonsNamed("Restart now")[1]);
+    await click(buttonsNamed("Restart now")[0]);
     await flush();
     expect(upgradeRemoteServer).toHaveBeenCalledWith("a", "restart-now");
   });
@@ -114,7 +113,7 @@ describe("worker updates on the Machines page", () => {
     upgradeRemoteServer.mockRejectedValue(new Error("No update is available for alpha right now."));
     await act(async () => { root.render(<RemoteServersSettings />); });
     await flush();
-    await click(buttonsNamed("Update")[0]);
+    await click(buttonsNamed("Update to v0.3.70")[0]);
     await flush();
     expect(container.textContent).toContain("No update is available for alpha right now.");
   });
@@ -125,16 +124,16 @@ describe("worker updates on the Machines page", () => {
       const idle = { ...waiting, auto_upgrade: false, worker_upgrade_state: { state: "idle" as const } };
       const staging = { ...idle, worker_upgrade_state: { state: "staging" as const, targetVersion: "0.3.70" } };
       // The hub answers the click before the worker's status frame arrives:
-      // the reload right after it still shows the Update button.
+      // the reload right after it still offers the update.
       getRemoteServers.mockResolvedValueOnce([idle]).mockResolvedValueOnce([idle]).mockResolvedValue([staging]);
       upgradeRemoteServer.mockResolvedValue({ targetVersion: "0.3.70", delivered: true });
       await act(async () => { root.render(<RemoteServersSettings />); });
       await flush();
 
-      await click(buttonsNamed("Update")[0]);
+      await click(buttonsNamed("Update to v0.3.70")[0]);
       await flush();
       expect(upgradeRemoteServer).toHaveBeenCalledTimes(1);
-      const update = buttonsNamed("Update")[0];
+      const update = buttonsNamed("Update to v0.3.70")[0];
       expect(update?.hasAttribute("disabled")).toBe(true);
 
       await act(async () => { vi.advanceTimersByTime(2000); });

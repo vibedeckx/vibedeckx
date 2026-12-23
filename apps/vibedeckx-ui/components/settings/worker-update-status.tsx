@@ -1,6 +1,7 @@
 'use client';
 
-import { Loader2 } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { ArrowUp, Check, Clock, History, Loader2, Plug, RotateCw, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { RemoteServer, WorkerUpgradeAction } from '@/lib/api';
 import { Hint } from '@/components/ui/hint';
@@ -151,7 +152,7 @@ export function workerUpdateView(server: RemoteServer): WorkerUpdateView {
   return { kind: 'version-only', version };
 }
 
-export type UpdateTone = 'muted' | 'warn' | 'busy' | 'bad';
+export type UpdateTone = 'muted' | 'busy' | 'bad';
 
 /** Text colours for a state worth noticing; dark enough to read at 12px. */
 export const TONE_TEXT = {
@@ -160,15 +161,13 @@ export const TONE_TEXT = {
   bad: 'text-[oklch(0.51_0.19_22)] dark:text-[oklch(0.76_0.14_22)]',
 } as const;
 
-const toneText = (tone: UpdateTone) =>
-  tone === 'warn' || tone === 'bad' ? TONE_TEXT[tone] : 'text-muted-foreground';
-
 export interface WorkerUpdateText {
   /** Undefined for a worker that never reported one. */
   version?: string;
   tone: UpdateTone;
-  /** The list: a few words under the version. */
-  line?: string;
+  /** The list, under the version. Says what a click does when there is an action or a command. */
+  line: string;
+  icon: LucideIcon;
   /** The details panel: the same state as a sentence. */
   note: string;
   action?: { label: string; action: WorkerUpgradeAction };
@@ -187,31 +186,36 @@ export function workerUpdateText(server: RemoteServer): WorkerUpdateText | null 
       return null;
     case 'unknown-version':
       return {
-        tone: 'warn',
-        line: 'Update recommended',
+        tone: 'muted',
+        icon: ArrowUp,
+        line: 'How to update',
         note: 'This worker is too old to report its version. Run this on the machine to update it:',
         copy: { value: view.command, kind: 'command' },
       };
     case 'up-to-date':
-      return { version: view.version, tone: 'muted', line: 'Up to date', note: 'This is the latest version.' };
+      return { version: view.version, tone: 'muted', icon: Check, line: 'Up to date', note: 'This is the latest version.' };
     case 'version-only':
       return {
         version: view.version,
         tone: 'muted',
+        icon: Check,
+        line: server.builtin ? 'Updates with the server' : 'No update to install',
         note: server.builtin ? 'Updates together with the Vibedeckx server.' : 'No update to install right now.',
       };
     case 'update-available':
       return {
         version: view.version,
-        tone: 'warn',
-        line: `v${view.target} available`,
+        tone: 'muted',
+        icon: Clock,
+        line: `v${view.target} installs when idle`,
         note: `v${view.target} installs by itself when the machine is idle.`,
       };
     case 'can-update':
       return {
         version: view.version,
-        tone: 'warn',
-        line: `v${view.target} available`,
+        tone: 'muted',
+        icon: ArrowUp,
+        line: `Update to v${view.target}`,
         note: `v${view.target} is available. Automatic updates are off, so it waits for you.`,
         action: { label: 'Update', action: 'update' },
       };
@@ -219,6 +223,7 @@ export function workerUpdateText(server: RemoteServer): WorkerUpdateText | null 
       return {
         version: view.version,
         tone: 'busy',
+        icon: Loader2,
         line: `Downloading v${view.target}`,
         note: `Downloading v${view.target}. Work on this machine carries on meanwhile.`,
       };
@@ -226,21 +231,24 @@ export function workerUpdateText(server: RemoteServer): WorkerUpdateText | null 
       return view.waiting
         ? {
             version: view.version,
-            tone: 'warn',
-            line: `v${view.target} waiting to install`,
+            tone: 'muted',
+            icon: RotateCw,
+            line: `Restart to install v${view.target}`,
             note: `v${view.target} is downloaded and installs when running work finishes.`,
             action: { label: 'Restart now', action: 'restart-now' },
           }
         : {
             version: view.version,
-            tone: 'warn',
-            line: `v${view.target} ready to install`,
+            tone: 'muted',
+            icon: Clock,
+            line: `v${view.target} installs when idle`,
             note: `v${view.target} is downloaded and installs when the machine is idle.`,
           };
     case 'restarting':
       return {
         version: view.version,
         tone: 'busy',
+        icon: Loader2,
         line: view.target ? `Restarting into v${view.target}` : 'Restarting',
         note: `${view.target ? `Restarting into v${view.target}` : 'Restarting'}. The machine reconnects in a moment.`,
       };
@@ -252,7 +260,10 @@ export function workerUpdateText(server: RemoteServer): WorkerUpdateText | null 
       return {
         version: view.version,
         tone: 'bad',
-        line: `${failed} failed to start`,
+        icon: TriangleAlert,
+        line: view.canRetry
+          ? `${failed} failed, retry`
+          : view.canUpdate ? `Update to v${view.newer}` : `${failed} failed to start`,
         note: `${failed} failed to start, so the worker went back to v${view.version}.${newer} The log on that machine says why:`,
         copy: { value: server.worker_upgrade_state?.logPath ?? WORKER_LOG_PATH, kind: 'log' },
         ...(view.canRetry
@@ -266,7 +277,8 @@ export function workerUpdateText(server: RemoteServer): WorkerUpdateText | null 
       return {
         version: view.version,
         tone: 'bad',
-        line: 'Update failed',
+        icon: TriangleAlert,
+        line: view.canUpdate ? 'Update failed, try again' : 'Update failed, see how',
         note: `${what}${why}${view.canUpdate ? '' : ` ${RUN_ON_MACHINE}`}`,
         ...(view.canUpdate
           ? { action: { label: 'Update', action: 'update' as const } }
@@ -279,8 +291,11 @@ export function workerUpdateText(server: RemoteServer): WorkerUpdateText | null 
         : view.latest ? `v${view.latest} is available.` : 'An update is available.';
       return {
         version: view.version,
-        tone: view.required ? 'bad' : 'warn',
-        line: view.required ? 'Update required' : view.latest ? `v${view.latest} available` : 'Update available',
+        tone: view.required ? 'bad' : 'muted',
+        icon: view.required ? TriangleAlert : ArrowUp,
+        line: view.required
+          ? 'Update required, see how'
+          : view.latest ? `How to update to v${view.latest}` : 'How to update',
         note: `${what} ${view.commandLabel ?? RUN_ON_MACHINE}`,
         copy: { value: view.command, kind: 'command' },
       };
@@ -289,6 +304,7 @@ export function workerUpdateText(server: RemoteServer): WorkerUpdateText | null 
       return {
         version: view.version,
         tone: view.required ? 'bad' : 'muted',
+        icon: view.required ? TriangleAlert : History,
         line: view.required ? 'Update required' : 'Last known version',
         note: view.required
           ? 'This version is too old for the server. Update it once the machine is back online.'
@@ -312,20 +328,76 @@ function noAutoUpdateReason(server: RemoteServer): string {
   }
 }
 
-/** The Version column of the list. */
-export function WorkerVersionSummary({ server }: { server: RemoteServer }) {
+/**
+ * The Version column of the list: the version, then one line that is either
+ * the state or, when the machine needs something, the thing to click. The icon
+ * always sits in the same place, so every row lines up.
+ */
+export function WorkerVersionSummary({ server, busy, onAction, onOpen }: {
+  server: RemoteServer;
+  busy?: boolean;
+  /** Restart now is confirmed by the caller before it calls the API. */
+  onAction: (action: WorkerUpgradeAction) => void;
+  /** Opens the details, where the command to run on the machine is. */
+  onOpen: () => void;
+}) {
   const text = workerUpdateText(server);
-  if (!text) return null;
+  if (!text) {
+    // Never connected: that is what this machine needs.
+    return server.builtin ? null : (
+      <StatusLine server={server} icon={Plug} onClick={onOpen}>Connect this machine</StatusLine>
+    );
+  }
+  const { action } = text;
+  const onClick = action
+    ? () => onAction(action.action)
+    : text.copy?.kind === 'command' ? onOpen : undefined;
   return (
     <>
       {text.version && <div className="truncate font-mono text-[12px] text-foreground/80">v{text.version}</div>}
-      {text.line && (
-        <div className={cn('truncate text-[12px]', toneText(text.tone))}>
-          {text.tone === 'busy' && <Spinner />}
-          {text.line}
-        </div>
-      )}
+      <StatusLine server={server} icon={text.icon} bad={text.tone === 'bad'} busy={busy} onClick={onClick}>
+        {text.line}
+      </StatusLine>
     </>
+  );
+}
+
+function StatusLine({ server, icon: Icon, bad, busy, onClick, children }: {
+  server: RemoteServer;
+  icon: LucideIcon;
+  bad?: boolean;
+  busy?: boolean;
+  onClick?: () => void;
+  children: ReactNode;
+}) {
+  const Shown = busy && onClick ? Loader2 : Icon;
+  const content = (
+    <>
+      <Shown
+        aria-hidden
+        className={cn('size-[13px] shrink-0', Shown === Loader2 && 'animate-spin motion-reduce:animate-none', bad && TONE_TEXT.bad)}
+      />
+      <span className="truncate">{children}</span>
+    </>
+  );
+  const line = 'flex max-w-full items-center gap-1.5 text-[12px]';
+  if (!onClick) return <div className={cn(line, bad ? TONE_TEXT.bad : 'text-muted-foreground')}>{content}</div>;
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={onClick}
+      className={cn(
+        line,
+        'pointer-events-auto relative rounded-sm font-medium text-primary underline-offset-2 hover:underline',
+        'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-60',
+        // A larger target than the text itself.
+        'after:absolute after:-inset-x-1 after:-inset-y-1.5',
+      )}
+    >
+      {content}
+      <span className="sr-only"> {server.name}</span>
+    </button>
   );
 }
 
@@ -368,44 +440,6 @@ export function WorkerAutoUpdateSwitch({ server, busy, onChange }: {
       </span>
     </Hint>
   );
-}
-
-/**
- * The list's one update button: Update, Retry or Restart now, or How to update
- * (which opens the details) for a machine the user has to update by hand.
- */
-export function WorkerUpdateAction({
-  server,
-  busy,
-  onAction,
-  onHowTo,
-}: {
-  server: RemoteServer;
-  busy?: boolean;
-  /** Restart now is confirmed by the caller before it calls the API. */
-  onAction: (action: WorkerUpgradeAction) => void;
-  onHowTo: () => void;
-}) {
-  const text = workerUpdateText(server);
-  const action = text?.action;
-  if (action) {
-    return (
-      <Button variant="outline" size="xs" className="h-[26px] text-[12px]" disabled={busy} onClick={() => onAction(action.action)}>
-        {busy && <Loader2 className="animate-spin" />}
-        {action.label}
-        <span className="sr-only"> {server.name}</span>
-      </Button>
-    );
-  }
-  if (text?.copy?.kind === 'command') {
-    return (
-      <Button variant="outline" size="xs" className="h-[26px] text-[12px]" onClick={onHowTo}>
-        How to update
-        <span className="sr-only"> {server.name}</span>
-      </Button>
-    );
-  }
-  return null;
 }
 
 /** The Updates section of the details panel, without its heading. */

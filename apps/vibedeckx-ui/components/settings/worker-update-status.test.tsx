@@ -14,7 +14,6 @@ import {
   REINSTALL_COMMAND,
   WORKER_LOG_PATH,
   WorkerAutoUpdateSwitch,
-  WorkerUpdateAction,
   WorkerUpdateDetails,
   WorkerVersionSummary,
   workerUpdateView,
@@ -157,7 +156,7 @@ describe("what the list and the details show", () => {
   let container: HTMLDivElement;
   let root: Root;
   const onAction = vi.fn();
-  const onHowTo = vi.fn();
+  const onOpen = vi.fn();
   const onAutoUpgradeChange = vi.fn();
 
   beforeEach(() => {
@@ -176,8 +175,7 @@ describe("what the list and the details show", () => {
     await act(async () => {
       root.render(
         <>
-          <div data-testid="version"><WorkerVersionSummary server={s} /></div>
-          <div data-testid="action"><WorkerUpdateAction server={s} onAction={onAction} onHowTo={onHowTo} /></div>
+          <div data-testid="version"><WorkerVersionSummary server={s} onAction={onAction} onOpen={onOpen} /></div>
           <div data-testid="details">
             <WorkerUpdateDetails server={s} onAction={onAction} onAutoUpgradeChange={onAutoUpgradeChange} />
           </div>
@@ -185,9 +183,9 @@ describe("what the list and the details show", () => {
       );
     });
   };
-  const part = (id: "version" | "action" | "details") => container.querySelector(`[data-testid="${id}"]`) as HTMLElement;
-  const text = (id: "version" | "action" | "details") => part(id).textContent ?? "";
-  const button = (id: "action" | "details", label: string) =>
+  const part = (id: "version" | "details") => container.querySelector(`[data-testid="${id}"]`) as HTMLElement;
+  const text = (id: "version" | "details") => part(id).textContent ?? "";
+  const button = (id: "version" | "details", label: string) =>
     Array.from(part(id).querySelectorAll("button")).find((b) => b.textContent?.trim().startsWith(label));
   const toggle = () => container.querySelector('[role="switch"]') as HTMLButtonElement | null;
   const click = async (el: Element | null | undefined) => {
@@ -197,9 +195,11 @@ describe("what the list and the details show", () => {
   const mockClipboard = (writeText: ReturnType<typeof vi.fn>) =>
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
-  it("nothing for a machine that never connected", async () => {
+  it("never connected: offers to connect, nothing about updates", async () => {
     await render(server({ worker_version: undefined, last_connected_at: undefined }));
-    for (const id of ["version", "action", "details"] as const) expect(part(id).innerHTML).toBe("");
+    await click(button("version", "Connect this machine"));
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(part("details").innerHTML).toBe("");
   });
 
   it("the list's switch: locked with the reason when it can't be used, absent when it makes no sense", async () => {
@@ -228,12 +228,12 @@ describe("what the list and the details show", () => {
     expect(text("version")).toBe("v0.3.69Up to date");
     expect(text("details")).toContain("This is the latest version.");
     expect(toggle()?.getAttribute("aria-checked")).toBe("true");
-    expect(part("action").innerHTML).toBe("");
+    expect(part("version").querySelector("button")).toBeNull();
   });
 
   it("not provably current: doesn't claim Up to date", async () => {
     await render(selfUpgrading({ latest_worker_version: undefined }));
-    expect(text("version")).toBe("v0.3.69");
+    expect(text("version")).toBe("v0.3.69No update to install");
     expect(text("details")).toContain("No update to install right now.");
   });
 
@@ -253,16 +253,16 @@ describe("what the list and the details show", () => {
 
   it("auto-update on never shows Update", async () => {
     await render(selfUpgrading({ upgrade_target_version: "0.3.70" }));
-    expect(text("version")).toContain("v0.3.70 available");
+    expect(text("version")).toBe("v0.3.69v0.3.70 installs when idle");
     expect(text("details")).toContain("v0.3.70 installs by itself when the machine is idle.");
-    expect(button("action", "Update")).toBeUndefined();
+    expect(part("version").querySelector("button")).toBeNull();
     expect(button("details", "Update")).toBeUndefined();
   });
 
   it("auto-update off: Update in both places", async () => {
     await render(selfUpgrading({ auto_upgrade: false, upgrade_target_version: "0.3.70" }));
     expect(toggle()?.getAttribute("aria-checked")).toBe("false");
-    await click(button("action", "Update"));
+    await click(button("version", "Update to v0.3.7"));
     await click(button("details", "Update"));
     expect(onAction.mock.calls).toEqual([["update"], ["update"]]);
   });
@@ -282,12 +282,11 @@ describe("what the list and the details show", () => {
 
   it("staged: no Restart now until the worker is waiting on work", async () => {
     await render(withState({ state: "staged", targetVersion: "0.3.70" }));
-    expect(text("version")).toContain("v0.3.70 ready to install");
-    expect(button("action", "Restart now")).toBeUndefined();
+    expect(text("version")).toBe("v0.3.69v0.3.70 installs when idle");
+    expect(part("version").querySelector("button")).toBeNull();
 
     await render(withState({ state: "waiting-idle", targetVersion: "0.3.70" }));
-    expect(text("version")).toContain("v0.3.70 waiting to install");
-    await click(button("action", "Restart now"));
+    await click(button("version", "Restart to install v0.3.70"));
     expect(onAction).toHaveBeenCalledWith("restart-now");
   });
 
@@ -295,11 +294,10 @@ describe("what the list and the details show", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     mockClipboard(writeText);
     await render(withState({ state: "rolled-back", targetVersion: "0.3.70" }, { upgrade_target_version: "0.3.70" }));
-    expect(text("version")).toContain("v0.3.70 failed to start");
     expect(text("details")).toContain("went back to v0.3.69");
     await click(container.querySelector('[aria-label="Copy log path"]'));
     expect(writeText).toHaveBeenCalledWith(WORKER_LOG_PATH);
-    await click(button("action", "Retry"));
+    await click(button("version", "v0.3.70 failed, retry"));
     expect(onAction).toHaveBeenCalledWith("retry");
   });
 
@@ -312,26 +310,24 @@ describe("what the list and the details show", () => {
   it("rolled back with a newer target: Update to it when auto-update is off, no Retry", async () => {
     await render(withState({ state: "rolled-back", targetVersion: "0.3.70" }, { upgrade_target_version: "0.3.71", auto_upgrade: false }));
     expect(text("details")).toContain("v0.3.71 is available.");
-    expect(button("action", "Retry")).toBeUndefined();
-    await click(button("action", "Update"));
+    expect(text("version")).not.toContain("retry");
+    await click(button("version", "Update to v0.3.7"));
     expect(onAction).toHaveBeenCalledWith("update");
   });
 
   it("failed: the reason, and the command for that machine", async () => {
     await render(withState({ state: "failed", targetVersion: "0.3.70", error: "Needs Node 22" }));
-    expect(text("version")).toContain("Update failed");
     expect(text("details")).toContain("Couldn’t update to v0.3.70. Needs Node 22. Run this");
     expect(text("details")).toContain(CONNECT_UPGRADE_COMMAND);
-    await click(button("action", "How to update"));
-    expect(onHowTo).toHaveBeenCalledOnce();
+    await click(button("version", "Update failed, see how"));
+    expect(onOpen).toHaveBeenCalledOnce();
   });
 
   it("updated by hand: the command for how it was installed", async () => {
     const behind = { worker_update_status: "behind-latest" as const, latest_worker_version: "0.3.70" };
     await render(server({ ...behind, worker_install_mode: "docker" }));
-    expect(text("version")).toContain("v0.3.70 available");
     expect(text("details")).toContain(DOCKER_UPGRADE_COMMAND);
-    expect(button("action", "How to update")).toBeDefined();
+    expect(button("version", "How to update to v0.3.70")).toBeDefined();
 
     await render(server({ ...behind, worker_install_mode: "manual" }));
     expect(text("details")).toContain(MANUAL_RESTART_COMMAND);
@@ -349,7 +345,7 @@ describe("what the list and the details show", () => {
 
   it("old worker that never reported a version: the reinstall command", async () => {
     await render(server({ worker_version: undefined }));
-    expect(text("version")).toBe("Update recommended");
+    expect(button("version", "How to update")).toBeDefined();
     expect(text("details")).toContain(REINSTALL_COMMAND);
   });
 
@@ -362,7 +358,7 @@ describe("what the list and the details show", () => {
     await render(selfUpgrading({ status: "offline", auto_upgrade: false, upgrade_target_version: "0.3.70" }));
     expect(text("version")).toBe("v0.3.69Last known version");
     expect(text("details")).toContain("v0.3.70 is available. It can be installed once the machine is back online.");
-    expect(part("action").innerHTML).toBe("");
+    expect(part("version").querySelector("button")).toBeNull();
     expect(toggle()?.disabled).toBe(true);
   });
 });

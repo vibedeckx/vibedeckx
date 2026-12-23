@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef, type FormEvent } from 'react';
-import { Loader2, Monitor, Plus, Server } from 'lucide-react';
+import { ChevronRight, Loader2, Monitor, Plus, Server } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -18,8 +18,8 @@ import { publishRemoteServerNames } from '@/hooks/use-remote-server-names';
 import { cn } from '@/lib/utils';
 import { api, type RemoteServer, type CrossRemoteAccess, type WorkerUpgradeAction } from '@/lib/api';
 import { onRemoteServerFocusRequest, takePendingRemoteServerFocus } from '@/lib/remote-server-focus';
-import { ACCESS_LEVELS, MachineDetailPanel, StatusDot, connectionText, neverConnected } from './machine-detail-panel';
-import { TONE_TEXT, WorkerAutoUpdateSwitch, WorkerUpdateAction, WorkerVersionSummary, workerUpdateView } from './worker-update-status';
+import { ACCESS_LEVELS, MachineDetailPanel, StatusDot, connectionText } from './machine-detail-panel';
+import { TONE_TEXT, WorkerAutoUpdateSwitch, WorkerVersionSummary, workerUpdateView } from './worker-update-status';
 
 const AWAIT_REPORT_POLL_MS = 2000;
 const AWAIT_REPORT_MAX_MS = 60_000;
@@ -432,15 +432,15 @@ function findRow(list: HTMLElement | null, id: string): HTMLElement | null {
   return Array.from(rows).find((row) => row.dataset.serverId === id) ?? null;
 }
 
-// Glyph, name, version, auto-update, access, action. A wide list spreads its
+// Glyph, name, version, auto-update, access, arrow. A wide list spreads its
 // columns out; a tight one drops auto-update, then access (the details still
 // have both), then stacks the version under the name.
 const GRID = cn(
-  'grid items-center gap-x-3 px-2.5 grid-cols-[32px_minmax(0,1fr)_172px_84px_136px_104px]',
-  '@min-[900px]/mlist:gap-x-4 @min-[900px]/mlist:grid-cols-[32px_minmax(0,1.5fr)_minmax(172px,1fr)_minmax(84px,0.6fr)_minmax(136px,0.8fr)_112px]',
-  '@max-[800px]/mlist:grid-cols-[32px_minmax(0,1fr)_172px_136px_104px]',
-  '@max-[660px]/mlist:grid-cols-[32px_minmax(0,1fr)_160px_100px]',
-  '@max-[480px]/mlist:grid-cols-[32px_minmax(0,1fr)_auto]',
+  'grid items-center gap-x-3 px-2.5 grid-cols-[32px_minmax(0,1fr)_200px_84px_124px_14px]',
+  '@min-[900px]/mlist:gap-x-4 @min-[900px]/mlist:grid-cols-[32px_minmax(0,1.3fr)_minmax(200px,1.1fr)_minmax(84px,0.6fr)_minmax(124px,0.6fr)_14px]',
+  '@max-[800px]/mlist:grid-cols-[32px_minmax(0,1fr)_200px_124px_14px]',
+  '@max-[660px]/mlist:grid-cols-[32px_minmax(0,1fr)_200px_14px]',
+  '@max-[480px]/mlist:grid-cols-[32px_minmax(0,1fr)_14px]',
 );
 
 function MachineRow({ server, selected, busy, error, onOpen, onToggle, onUpgradeAction, onAutoUpgradeChange }: {
@@ -496,8 +496,9 @@ function MachineRow({ server, selected, busy, error, onOpen, onToggle, onUpgrade
           {server.builtin && ' · built in'}
         </div>
       </div>
-      <div className="min-w-0 @max-[480px]/mlist:col-start-2 @max-[480px]/mlist:row-start-2 @max-[480px]/mlist:flex @max-[480px]/mlist:gap-2">
-        <WorkerVersionSummary server={server} />
+      {/* Above the row's click target, but only where there is a button. */}
+      <div className="pointer-events-none relative z-10 min-w-0 @max-[480px]/mlist:col-start-2 @max-[480px]/mlist:row-start-2 @max-[480px]/mlist:flex @max-[480px]/mlist:gap-2">
+        <WorkerVersionSummary server={server} busy={busy} onAction={onUpgradeAction} onOpen={onOpen} />
       </div>
       <div className="pointer-events-none relative z-10 flex *:pointer-events-auto @max-[800px]/mlist:hidden">
         <WorkerAutoUpdateSwitch server={server} busy={busy} onChange={onAutoUpgradeChange} />
@@ -513,17 +514,13 @@ function MachineRow({ server, selected, busy, error, onOpen, onToggle, onUpgrade
         <span className="sr-only">Access from other machines: </span>
         {ACCESS_LEVELS.find((level) => level.value === access)?.label}
       </div>
-      {/* Above the row's click target, but only where there is a button. */}
-      <div className="pointer-events-none relative z-10 flex justify-end *:pointer-events-auto @max-[480px]/mlist:col-start-3 @max-[480px]/mlist:row-start-1">
-        {neverConnected(server) && !server.builtin ? (
-          <Button variant="outline" size="xs" className="h-[26px] text-[12px]" onClick={onOpen}>
-            Connect
-            <span className="sr-only"> {server.name}</span>
-          </Button>
-        ) : (
-          <WorkerUpdateAction server={server} busy={busy} onAction={onUpgradeAction} onHowTo={onOpen} />
+      <ChevronRight
+        aria-hidden
+        className={cn(
+          'size-[14px] @max-[480px]/mlist:col-start-3 @max-[480px]/mlist:row-start-1',
+          selected ? 'text-foreground' : 'text-muted-foreground/60',
         )}
-      </div>
+      />
       {error && <p role="alert" className={cn('col-start-2 -col-end-1 text-[12px]', TONE_TEXT.bad)}>{error}</p>}
     </li>
   );
