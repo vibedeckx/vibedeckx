@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Copy, Loader2, RefreshCw } from "lucide-react";
+import { Check, Copy, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-} from "@/components/ui/dialog";
+import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, type ConnectTokenResult, type RemoteServer } from "@/lib/api";
 
 interface MachineConnectPanelProps {
@@ -14,36 +12,14 @@ interface MachineConnectPanelProps {
   onClose: () => void;
   initialCommands?: ConnectTokenResult | null;
   statusError?: boolean;
-  management?: {
-    busy: boolean;
-    setBusy: (busy: boolean) => void;
-    onTokenChanged: () => void;
-  };
 }
 
-// Settings owns a standalone dialog and token management. Onboarding uses
-// the same panel inside its existing dialog.
-export function MachineConnectDialog({ server, onClose, onTokenChanged }: {
-  server: RemoteServer;
-  onClose: () => void;
-  onTokenChanged: () => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  return (
-    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg" showCloseButton={!busy}>
-        <MachineConnectPanel server={server} onClose={onClose} management={{ busy, setBusy, onTokenChanged }} />
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-export function MachineConnectPanel({ server, onClose, initialCommands, management, statusError }: MachineConnectPanelProps) {
+// The connect step of onboarding, inside its dialog. The Machines page shows
+// the same commands in its details panel (machine-detail-panel.tsx).
+export function MachineConnectPanel({ server, onClose, initialCommands, statusError }: MachineConnectPanelProps) {
   const [commands, setCommands] = useState<ConnectTokenResult | null>(initialCommands ?? null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const [rotateConfirm, setRotateConfirm] = useState(false);
-  const busy = management?.busy ?? false;
 
   useEffect(() => {
     if (initialCommands) return;
@@ -55,38 +31,13 @@ export function MachineConnectPanel({ server, onClose, initialCommands, manageme
     return () => { cancelled = true; };
   }, [server.id, attempt, initialCommands]);
 
-  const changeToken = async (action: "rotate" | "revoke") => {
-    if (!management) return;
-    management.setBusy(true);
-    setError("");
-    try {
-      if (action === "rotate") {
-        setCommands(await api.rotateRemoteServerConnectToken(server.id));
-        setRotateConfirm(false);
-      } else {
-        await api.revokeRemoteServerConnectToken(server.id);
-        onClose();
-      }
-      management.onTokenChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not update token");
-    } finally {
-      management.setBusy(false);
-    }
-  };
-
   return (
     <>
       <DialogHeader className="min-w-0">
-        <DialogTitle>{management ? "Connect Token" : "Connect a machine"}</DialogTitle>
+        <DialogTitle>Connect a machine</DialogTitle>
         <DialogDescription className="wrap-anywhere">
-          {management ? (
-            <>Use this token to connect a remote node to <strong>{server.name}</strong>.
-              The token stays the same until you rotate or revoke it.</>
-          ) : (
-            <>Run one command in a terminal on <strong>{server.name}</strong>.
-              Use Node.js 22 or later with npx. Keep the command private because it contains your token.</>
-          )}
+          Run one command in a terminal on <strong>{server.name}</strong>.
+          Use Node.js 22 or later with npx. Keep the command private because it contains your token.
         </DialogDescription>
       </DialogHeader>
       {commands ? (
@@ -103,12 +54,6 @@ export function MachineConnectPanel({ server, onClose, initialCommands, manageme
             value={commands.connectCommand}
             hint="Works on any OS. Keep the terminal open while you work."
           />
-          {rotateConfirm && (
-            <p className="text-xs text-destructive">
-              Rotating invalidates the current token immediately. Run <code>vibedeckx connect setup</code> for
-              an installed service or run the new command to reconnect.
-            </p>
-          )}
         </div>
       ) : !error && (
         <Loader2 aria-label="Loading commands" className="mx-auto size-5 animate-spin text-muted-foreground" />
@@ -122,32 +67,11 @@ export function MachineConnectPanel({ server, onClose, initialCommands, manageme
         </div>
       )}
       <DialogFooter className="items-center">
-        {management ? commands && (
-          <div className="mr-auto flex items-center gap-2">
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => rotateConfirm ? void changeToken("rotate") : setRotateConfirm(true)}
-            >
-              <RefreshCw className="size-4" />
-              {rotateConfirm ? "Confirm rotate" : "Rotate Token"}
-            </Button>
-            <Button
-              variant="outline"
-              className="text-destructive hover:text-destructive"
-              disabled={busy}
-              onClick={() => void changeToken("revoke")}
-            >
-              Revoke Token
-            </Button>
-          </div>
-        ) : (
-          <p role="status" className="mr-auto flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="size-4 shrink-0 animate-spin" />
-            {statusError ? "Couldn’t check the connection. Retrying…" : "Waiting for your machine…"}
-          </p>
-        )}
-        <Button variant="outline" disabled={busy} onClick={onClose}>Close</Button>
+        <p role="status" className="mr-auto flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-4 shrink-0 animate-spin" />
+          {statusError ? "Couldn’t check the connection. Retrying…" : "Waiting for your machine…"}
+        </p>
+        <Button variant="outline" onClick={onClose}>Close</Button>
       </DialogFooter>
     </>
   );

@@ -41,7 +41,7 @@ import { ProjectRemotesProvider } from '@/hooks/project-remotes-context';
 import { MainConversation, type MainConversationHandle } from '@/components/conversation';
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/components/ui/resizable';
 import type { ImperativePanelHandle } from 'react-resizable-panels';
-import { AppSidebar, PageHeader, type ActiveView } from '@/components/layout';
+import { AppSidebar, type ActiveView } from '@/components/layout';
 import { TasksView, type TasksOpenRequest } from '@/components/task';
 import { TaskDetailDialog } from '@/components/task/task-detail-dialog';
 import { requestProposalCardFocus } from '@/lib/proposal-card-focus';
@@ -1529,14 +1529,7 @@ export default function Home() {
           {/* Machines View — only mounted when active to avoid background polling */}
           {activeView === 'remote-servers' && (
             <div className="flex-1 overflow-hidden">
-              <div className="h-full flex flex-col overflow-auto">
-                <PageHeader title="Machines" />
-                <div className="flex-1 px-6 py-5 flex justify-center">
-                  <div className="w-full max-w-4xl">
-                    <RemoteServersSettings />
-                  </div>
-                </div>
-              </div>
+              <RemoteServersSettings />
             </div>
           )}
 

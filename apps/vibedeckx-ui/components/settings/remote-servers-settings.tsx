@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, type FormEvent } from 'react';
+import { Loader2, Monitor, Plus, Server } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -10,77 +11,40 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { MachineConnectDialog } from './machine-connect-dialog';
 import { Input } from '@/components/ui/input';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { PageHeader } from '@/components/layout/page-header';
+import { useGlobalEventStream } from '@/hooks/global-event-stream';
+import { publishRemoteServerNames } from '@/hooks/use-remote-server-names';
+import { cn } from '@/lib/utils';
 import { api, type RemoteServer, type CrossRemoteAccess, type WorkerUpgradeAction } from '@/lib/api';
 import { onRemoteServerFocusRequest, takePendingRemoteServerFocus } from '@/lib/remote-server-focus';
-import { WorkerAutoUpdateCell, WorkerUpdateAction, WorkerVersionCell, workerUpdateView } from './worker-update-status';
+import { ACCESS_LEVELS, MachineDetailPanel, StatusDot, connectionText, neverConnected } from './machine-detail-panel';
+import { TONE_TEXT, WorkerUpdateAction, WorkerVersionSummary, workerUpdateView } from './worker-update-status';
 
 const AWAIT_REPORT_POLL_MS = 2000;
 const AWAIT_REPORT_MAX_MS = 60_000;
-import { useGlobalEventStream } from '@/hooks/global-event-stream';
-import { publishRemoteServerNames } from '@/hooks/use-remote-server-names';
-import {
-  Monitor,
-  Plus,
-  Pencil,
-  Trash2,
-  PlugZap,
-  Check,
-  X,
-  Loader2,
-  KeyRound,
-  Copy,
-} from 'lucide-react';
+// Status events only reach projects linked to the machine; one that no project
+// links is polled while its details are open.
+const UNLINKED_POLL_MS = 3000;
 
-type TestStatus = 'idle' | 'testing' | 'success' | 'error';
-
-interface ServerFormState {
-  name: string;
-}
-
-const emptyForm: ServerFormState = { name: '' };
-
+/**
+ * The Machines page: every machine in a full-width list, and the details of
+ * the one that was clicked beside it (in place of it when there is no room).
+ */
 export function RemoteServersSettings() {
   const [servers, setServers] = useState<RemoteServer[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // Add/Edit dialog
-  const [isFormOpen, setIsFormOpen] = useState(false);
-  const [editingServer, setEditingServer] = useState<RemoteServer | null>(null);
-  const [form, setForm] = useState<ServerFormState>(emptyForm);
-  const [formError, setFormError] = useState('');
+  // The machine whose details are open; null = just the list.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Add dialog
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [addError, setAddError] = useState('');
   const [saving, setSaving] = useState(false);
-
-  // Delete confirmation
-  const [deleteTarget, setDeleteTarget] = useState<RemoteServer | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState('');
-  const [revokingForDelete, setRevokingForDelete] = useState(false);
-  const [copiedStopCommand, setCopiedStopCommand] = useState<string | null>(null);
-
-  // Test connection status per server
-  const [testStatuses, setTestStatuses] = useState<Record<string, TestStatus>>({});
-  const [testErrors, setTestErrors] = useState<Record<string, string>>({});
-
-  // Token dialog
-  const [tokenDialogServer, setTokenDialogServer] = useState<RemoteServer | null>(null);
 
   // Worker updates: the request in flight per machine, and Restart now's confirmation.
   const [upgradeBusy, setUpgradeBusy] = useState<Record<string, boolean>>({});
@@ -93,9 +57,8 @@ export function RemoteServersSettings() {
   // row moves on.
   const [awaitingReport, setAwaitingReport] = useState<Record<string, { kind: string; since: number }>>({});
 
-  // The row another screen sent the user to ("update this worker").
-  const [focusedServerId, setFocusedServerId] = useState<string | null>(null);
-  const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
+  // A machine another screen sent the user to: scrolled to once its row exists.
+  const [scrollToId, setScrollToId] = useState<string | null>(null);
 
   const loadServers = useCallback(async () => {
     try {
@@ -173,155 +136,67 @@ export function RemoteServersSettings() {
   useEffect(() => {
     const take = () => {
       const id = takePendingRemoteServerFocus();
-      if (id) setFocusedServerId(id);
+      if (!id) return;
+      setSelectedId(id);
+      setScrollToId(id);
     };
     take();
     return onRemoteServerFocusRequest(take);
   }, []);
 
-  // Scroll once the row exists (the list may still be loading), then let the
-  // highlight fade.
-  const focusedRowReady = focusedServerId !== null && servers.some((server) => server.id === focusedServerId);
+  const scrollReady = scrollToId !== null && servers.some((server) => server.id === scrollToId);
   useEffect(() => {
-    if (!focusedServerId || !focusedRowReady) return;
-    rowRefs.current.get(focusedServerId)?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
-    const timer = setTimeout(() => setFocusedServerId(null), 4000);
-    return () => clearTimeout(timer);
-  }, [focusedServerId, focusedRowReady]);
+    if (!scrollToId || !scrollReady) return;
+    findRow(listRef.current, scrollToId)?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    setScrollToId(null);
+  }, [scrollToId, scrollReady]);
 
-  // --- Add / Edit ---
+  const selected = servers.find((server) => server.id === selectedId) ?? null;
 
-  const openAddDialog = () => {
-    setEditingServer(null);
-    setForm(emptyForm);
-    setFormError('');
-    setIsFormOpen(true);
+  const pollSelected = !!selected && !selected.builtin && !selected.projects?.length;
+  useEffect(() => {
+    if (!pollSelected) return;
+    const interval = setInterval(loadServers, UNLINKED_POLL_MS);
+    return () => clearInterval(interval);
+  }, [pollSelected, loadServers]);
+
+  const closeDetails = () => {
+    const id = selectedId;
+    setSelectedId(null);
+    // Hand keyboard focus back to the row the details were opened from.
+    requestAnimationFrame(() => {
+      if (id) findRow(listRef.current, id)?.querySelector<HTMLElement>('[data-machine-name]')?.focus();
+    });
   };
 
-  const openEditDialog = (server: RemoteServer) => {
-    setEditingServer(server);
-    setForm({ name: server.name });
-    setFormError('');
-    setIsFormOpen(true);
-  };
-
-  const handleFormSubmit = async () => {
-    if (!form.name.trim()) {
-      setFormError('Name is required');
-      return;
-    }
-
+  const handleAdd = async (e: FormEvent) => {
+    e.preventDefault();
+    const name = newName.trim();
+    if (!name || saving) return;
     setSaving(true);
-    setFormError('');
+    setAddError('');
     try {
-      if (editingServer) {
-        if (form.name.trim() !== editingServer.name) {
-          await api.updateRemoteServer(editingServer.id, { name: form.name.trim() });
-        }
-      } else {
-        await api.createRemoteServer({ name: form.name.trim() });
-      }
-      setIsFormOpen(false);
+      const created = await api.createRemoteServer({ name });
+      setAdding(false);
       await loadServers();
-    } catch (e) {
-      setFormError(e instanceof Error ? e.message : 'Failed to save machine');
+      // Its details open on the commands to run there.
+      setSelectedId(created.id);
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : 'Failed to add machine');
     } finally {
       setSaving(false);
     }
   };
 
-  // --- Delete ---
-
-  // The list is the source of truth for the target's live status; the dialog's
-  // snapshot would never see the worker go offline.
-  const deleteTargetLive = deleteTarget
-    ? servers.find((server) => server.id === deleteTarget.id) ?? deleteTarget
-    : null;
-  const deleteTargetOnline = deleteTargetLive?.status === 'online';
-
-  // A connected worker blocks the delete until it goes offline. Status events
-  // only fan out to projects linking the server — and a deletable server links
-  // none — so poll while the dialog waits.
-  useEffect(() => {
-    if (!deleteTarget || !deleteTargetOnline) return;
-    const interval = setInterval(loadServers, 3000);
-    return () => clearInterval(interval);
-  }, [deleteTarget, deleteTargetOnline, loadServers]);
-
-  const handleRevokeForDelete = async () => {
-    if (!deleteTarget) return;
-    setRevokingForDelete(true);
-    setDeleteError('');
-    try {
-      await api.revokeRemoteServerConnectToken(deleteTarget.id);
-      await loadServers();
-    } catch (e) {
-      setDeleteError(e instanceof Error ? e.message : 'Failed to revoke token');
-    } finally {
-      setRevokingForDelete(false);
-    }
-  };
-
-  const copyStopCommand = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedStopCommand(text);
-    setTimeout(() => setCopiedStopCommand((current) => (current === text ? null : current)), 2000);
-  };
-
-  const handleDelete = async () => {
-    if (!deleteTarget) return;
-    setDeleting(true);
-    setDeleteError('');
-    try {
-      await api.deleteRemoteServer(deleteTarget.id);
-      setDeleteTarget(null);
-      await loadServers();
-    } catch (e) {
-      // The refusal names the projects that still link the server.
-      setDeleteError(e instanceof Error ? e.message : 'Failed to delete machine');
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  // --- Test Connection ---
-
-  const handleTestConnection = async (server: RemoteServer) => {
-    setTestStatuses((prev) => ({ ...prev, [server.id]: 'testing' }));
-    setTestErrors((prev) => {
-      const next = { ...prev };
-      delete next[server.id];
-      return next;
-    });
-    try {
-      const result = await api.testRemoteServer(server.id);
-      setTestStatuses((prev) => ({
-        ...prev,
-        [server.id]: result.success ? 'success' : 'error',
-      }));
-      if (!result.success) {
-        setTestErrors((prev) => ({ ...prev, [server.id]: 'Connection failed' }));
-      }
-    } catch (e) {
-      setTestStatuses((prev) => ({ ...prev, [server.id]: 'error' }));
-      setTestErrors((prev) => ({
-        ...prev,
-        [server.id]: e instanceof Error ? e.message : 'Test failed',
-      }));
-    }
-  };
-
-  // --- Cross-remote access ---
-
-  const handleAccessChange = async (server: RemoteServer, access: CrossRemoteAccess) => {
-    try {
-      const updated = await api.updateRemoteServer(server.id, { crossRemoteAccess: access });
-      // Merge: the PUT reply carries only the row, not list-time fields
-      // (builtin, worker update status).
-      setServers((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update access');
-    }
+  const saveServer = async (
+    server: RemoteServer,
+    changes: { name?: string; crossRemoteAccess?: CrossRemoteAccess },
+  ) => {
+    const updated = await api.updateRemoteServer(server.id, changes);
+    // Merge: the PUT reply carries only the row, not list-time fields
+    // (builtin, projects, worker update status).
+    setServers((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
+    if (changes.name !== undefined) publishRemoteServerNames([updated]);
   };
 
   // --- Worker updates ---
@@ -366,269 +241,166 @@ export function RemoteServersSettings() {
       await loadServers();
     });
 
-  const renderStatusDot = (server: RemoteServer) => {
-    const isOnline = server.status === 'online';
-    return (
-      <span
-        className={`inline-block h-2.5 w-2.5 rounded-full mr-2 ${
-          isOnline ? 'bg-green-500' : 'bg-gray-400'
-        }`}
-        title={isOnline ? 'Online' : 'Offline'}
-      />
-    );
-  };
-
-  const renderTestButton = (server: RemoteServer) => {
-    const status = testStatuses[server.id] || 'idle';
-    return (
-      <Button
-        variant="ghost"
-        size="icon"
-        onClick={() => handleTestConnection(server)}
-        disabled={status === 'testing'}
-        title="Test connection"
-        className="h-8 w-8"
-      >
-        {status === 'testing' ? (
-          <Loader2 className="h-4 w-4 animate-spin" />
-        ) : status === 'success' ? (
-          <Check className="h-4 w-4 text-green-500" />
-        ) : status === 'error' ? (
-          <X className="h-4 w-4 text-red-500" />
-        ) : (
-          <PlugZap className="h-4 w-4" />
-        )}
-      </Button>
-    );
-  };
-
-  // --- Render ---
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-8">
-        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
+  const updateBusy = (server: RemoteServer) => !!upgradeBusy[server.id] || !!awaitingReport[server.id];
+  const online = servers.filter((server) => server.status === 'online').length;
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <p className="text-xs text-muted-foreground">
-          Machines your projects and agents run on
-        </p>
-        <Button variant="outline" size="sm" onClick={openAddDialog}>
-          <Plus className="h-4 w-4 mr-1.5" />
-          Add machine
-        </Button>
-      </div>
+    <div className="flex h-full flex-col">
+      <PageHeader
+        title="Machines"
+        count={servers.length > 0 ? `${online} of ${servers.length} connected` : undefined}
+        actions={
+          <Button
+            variant="accent"
+            size="sm"
+            className="text-[12px]"
+            onClick={() => {
+              setNewName('');
+              setAddError('');
+              setAdding(true);
+            }}
+          >
+            <Plus />
+            Add machine
+          </Button>
+        }
+      />
 
       {error && (
-        <p className="text-sm text-red-500">{error}</p>
+        <p role="alert" className={cn('border-b border-border px-5 py-2 text-[12.5px]', TONE_TEXT.bad)}>{error}</p>
       )}
 
-      {servers.length === 0 ? (
-        <div className="text-center py-8 text-sm text-muted-foreground border rounded-md">
-          <Monitor className="h-8 w-8 mx-auto mb-2 opacity-40" />
-          No machines yet
+      {loading ? (
+        <div className="flex justify-center py-8">
+          <Loader2 aria-label="Loading machines" className="size-5 animate-spin text-muted-foreground" />
         </div>
+      ) : servers.length === 0 ? (
+        !error && (
+          <div className="flex flex-col items-center px-6 py-16 text-center">
+            <Monitor aria-hidden className="mb-3 size-8 text-muted-foreground/50" />
+            <p className="text-[13px] font-medium">No machines yet</p>
+            <p className="mt-1 text-[12.5px] text-muted-foreground">
+              Add a computer or server to run projects and agents on it from here.
+            </p>
+          </div>
+        )
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Version</TableHead>
-              <TableHead>Auto-update</TableHead>
-              <TableHead>Cross-remote access</TableHead>
-              <TableHead className="text-right">Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {servers.map((server) => (
-              <TableRow
-                key={server.id}
-                ref={(el) => {
-                  if (el) rowRefs.current.set(server.id, el);
-                  else rowRefs.current.delete(server.id);
-                }}
-                data-server-id={server.id}
-                data-focused={focusedServerId === server.id || undefined}
-                className={focusedServerId === server.id ? 'bg-primary/10 transition-colors duration-700' : 'transition-colors duration-700'}
+        <div className="@container/machines min-h-0 flex-1">
+          <div
+            className={cn(
+              'grid h-full grid-rows-[minmax(0,1fr)]',
+              selected
+                ? 'grid-cols-[minmax(0,1fr)_clamp(360px,38%,520px)] @max-[840px]/machines:grid-cols-[minmax(0,1fr)]'
+                : 'grid-cols-[minmax(0,1fr)]',
+            )}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && selected) closeDetails();
+            }}
+          >
+            <div
+              ref={listRef}
+              className={cn(
+                '@container/mlist overflow-y-auto pt-1.5 pb-8',
+                selected
+                  ? 'px-3 @max-[840px]/machines:hidden'
+                  : 'px-[max(12px,calc((100%-1200px)/2))]',
+              )}
+            >
+              <div
+                aria-hidden
+                className={cn(
+                  GRID,
+                  'mb-1 h-8 border-b border-border/60 text-[11.5px] font-medium text-muted-foreground @max-[480px]/mlist:hidden',
+                )}
               >
-                <TableCell className="font-medium">
-                  <div className="flex items-center">
-                    {renderStatusDot(server)}
-                    {server.name}
-                    {server.builtin && (
-                      <span className="ml-2 text-[11px] font-normal text-muted-foreground">Built-in</span>
-                    )}
-                  </div>
-                </TableCell>
-                <TableCell className="font-mono text-xs text-muted-foreground">
-                  {server.status === 'online' ? 'Connected' : 'Waiting for connection...'}
-                </TableCell>
-                <TableCell className="min-w-[200px] max-w-[300px] whitespace-normal">
-                  <WorkerVersionCell server={server} />
-                  {upgradeErrors[server.id] && (
-                    <p className="mb-1 text-[11px] text-red-500">{upgradeErrors[server.id]}</p>
-                  )}
-                </TableCell>
-                <TableCell>
-                  <WorkerAutoUpdateCell
+                <span className="col-span-2">Machine</span>
+                <span>Version</span>
+                <span className="@max-[660px]/mlist:hidden">Access from others</span>
+              </div>
+              <ul className="space-y-px">
+                {servers.map((server) => (
+                  <MachineRow
+                    key={server.id}
                     server={server}
-                    busy={upgradeBusy[server.id] || !!awaitingReport[server.id]}
-                    onAutoUpgradeChange={(on) => void handleAutoUpgradeChange(server, on)}
+                    selected={server.id === selected?.id}
+                    busy={updateBusy(server)}
+                    error={server.id === selected?.id ? undefined : upgradeErrors[server.id]}
+                    onOpen={() => setSelectedId(server.id)}
+                    onToggle={() => setSelectedId(server.id === selected?.id ? null : server.id)}
+                    onUpgradeAction={(action) => handleUpgradeAction(server, action)}
                   />
-                </TableCell>
-                <TableCell>
-                  <Select
-                    value={server.cross_remote_access}
-                    onValueChange={(value) => handleAccessChange(server, value as CrossRemoteAccess)}
-                  >
-                    <SelectTrigger className="w-[190px] text-[12.5px]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="off" className="text-[12.5px]">Off</SelectItem>
-                      <SelectItem value="read" className="text-[12.5px]">Diagnostic read</SelectItem>
-                      <SelectItem value="exec" className="text-[12.5px]">Command execution</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </TableCell>
-                <TableCell className="text-right">
-                  <div className="flex items-center justify-end gap-1">
-                    <span className="mr-1 inline-flex">
-                      <WorkerUpdateAction
-                        server={server}
-                        busy={upgradeBusy[server.id] || !!awaitingReport[server.id]}
-                        onAction={(action) => handleUpgradeAction(server, action)}
-                      />
-                    </span>
-                    {/* The built-in worker's token and lifetime belong to the
-                        server process that starts it. */}
-                    {!server.builtin && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => setTokenDialogServer(server)}
-                        title="Connect token"
-                        className="h-8 w-8"
-                      >
-                        <KeyRound className="h-4 w-4" />
-                      </Button>
-                    )}
-                    {renderTestButton(server)}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => openEditDialog(server)}
-                      title="Edit machine"
-                      className="h-8 w-8"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </Button>
-                    {!server.builtin && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => {
-                          setDeleteError('');
-                          setDeleteTarget(server);
-                        }}
-                        title="Delete machine"
-                        className="h-8 w-8 text-destructive hover:text-destructive"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    )}
-                  </div>
-                  {testErrors[server.id] && (
-                    <p className="text-xs text-red-500 mt-1 text-right">
-                      {testErrors[server.id]}
-                    </p>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
-
-      <p className="text-xs text-muted-foreground">
-        When enabled, agents running on your other machines can reach this one.
-        <strong> Diagnostic read</strong> exposes files, directories and the process list —
-        including any secrets in logs and config files.
-        <strong> Command execution</strong> additionally allows arbitrary shell commands.
-        Off by default.
-      </p>
-
-      {/* Add/Edit Machine Dialog */}
-      <Dialog open={isFormOpen} onOpenChange={setIsFormOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              {editingServer ? 'Edit machine' : 'Add machine'}
-            </DialogTitle>
-            <DialogDescription>
-              {editingServer
-                ? 'Update the machine name.'
-                : 'Give the machine a name, then generate a connect token and run the connect command on it.'}
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Name</label>
-              <Input
-                value={form.name}
-                onChange={(e) => {
-                  setForm((f) => ({ ...f, name: e.target.value }));
-                  setFormError('');
-                }}
-                placeholder="My machine"
-              />
+                ))}
+              </ul>
+              {servers.length === 1 && (
+                <p className="px-2.5 py-3.5 text-[12.5px] text-muted-foreground">
+                  Add another computer or server to run projects and agents on it from here.
+                </p>
+              )}
             </div>
-
-            {formError && (
-              <p className="text-sm text-red-500">{formError}</p>
+            {selected && (
+              <MachineDetailPanel
+                key={selected.id}
+                server={selected}
+                updateBusy={updateBusy(selected)}
+                updateError={upgradeErrors[selected.id]}
+                onUpgradeAction={(action) => handleUpgradeAction(selected, action)}
+                onAutoUpgradeChange={(on) => void handleAutoUpgradeChange(selected, on)}
+                onSave={(changes) => saveServer(selected, changes)}
+                onReload={loadServers}
+                onDeleted={() => {
+                  setSelectedId(null);
+                  void loadServers();
+                }}
+                onClose={closeDetails}
+              />
             )}
           </div>
+        </div>
+      )}
 
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsFormOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={handleFormSubmit} disabled={saving}>
-              {saving && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-              {editingServer ? 'Save Changes' : 'Add machine'}
-            </Button>
-          </DialogFooter>
+      {/* Add machine */}
+      <Dialog open={adding} onOpenChange={(open) => { if (!saving) setAdding(open); }}>
+        <DialogContent className="sm:max-w-md">
+          <form onSubmit={(e) => void handleAdd(e)} className="grid gap-4">
+            <DialogHeader>
+              <DialogTitle>Add machine</DialogTitle>
+              <DialogDescription>Name it, then run the command you get on that machine.</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              <label htmlFor="new-machine-name" className="text-sm font-medium">Machine name</label>
+              <Input
+                id="new-machine-name"
+                autoFocus
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="My laptop"
+              />
+              {addError && <p role="alert" className={cn('text-[12.5px]', TONE_TEXT.bad)}>{addError}</p>}
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={saving} onClick={() => setAdding(false)}>Cancel</Button>
+              <Button type="submit" variant="accent" disabled={saving || !newName.trim()}>
+                {saving && <Loader2 className="animate-spin" />}
+                Get command
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       {/* Restart now confirmation */}
-      <Dialog
-        open={restartTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setRestartTarget(null);
-        }}
-      >
+      <Dialog open={restartTarget !== null} onOpenChange={(open) => { if (!open) setRestartTarget(null); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Restart {restartTarget?.name} now?</DialogTitle>
             <DialogDescription>
-              The update is ready, but the machine is busy. Restarting now stops
-              any agent in the middle of a turn and any executor or terminal
-              running there. Idle agents pick up where they left off on your
-              next message.
+              This stops any agent in the middle of a turn, and any executor or
+              terminal running there. Idle agents pick up where they left off on
+              your next message.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setRestartTarget(null)}>
-              Cancel
-            </Button>
+            <Button variant="outline" onClick={() => setRestartTarget(null)}>Wait until idle</Button>
             <Button
               variant="destructive"
               onClick={() => {
@@ -642,123 +414,103 @@ export function RemoteServersSettings() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {tokenDialogServer && (
-        <MachineConnectDialog
-          key={tokenDialogServer.id}
-          server={tokenDialogServer}
-          onClose={() => setTokenDialogServer(null)}
-          onTokenChanged={loadServers}
-        />
-      )}
-
-      {/* Delete Confirmation Dialog */}
-      <Dialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Delete machine</DialogTitle>
-            {deleteTargetOnline ? (
-              <DialogDescription>
-                <span className="font-semibold">{deleteTargetLive?.name}</span> is
-                still connected. Stop the worker on that machine first, then
-                delete it.
-              </DialogDescription>
-            ) : (
-              <DialogDescription>
-                Delete <span className="font-semibold">{deleteTargetLive?.name}</span>?
-                Its connect token stops working, so the worker can&apos;t reconnect;
-                to use it again, add it as a new machine. A machine that
-                projects still link cannot be deleted: unlink it in each
-                project&apos;s settings first.
-              </DialogDescription>
-            )}
-          </DialogHeader>
-          {deleteTargetOnline ? (
-            <div className="space-y-3">
-              <StopCommand
-                command="vibedeckx connect disable"
-                label="If it's installed as a service:"
-                copied={copiedStopCommand === 'vibedeckx connect disable'}
-                onCopy={copyStopCommand}
-              />
-              <StopCommand
-                command="vibedeckx connect stop"
-                label="If it runs in the background:"
-                copied={copiedStopCommand === 'vibedeckx connect stop'}
-                onCopy={copyStopCommand}
-              />
-              <p className="text-xs text-muted-foreground">
-                If it runs in a terminal, press Ctrl+C there.
-              </p>
-              <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
-                <p className="text-xs text-muted-foreground">
-                  Can&apos;t reach the machine? Revoking its token disconnects it now.
-                </p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0 text-destructive hover:text-destructive"
-                  onClick={handleRevokeForDelete}
-                  disabled={revokingForDelete}
-                >
-                  {revokingForDelete && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-                  Revoke token
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              If the worker is still installed on that machine, run{' '}
-              <code className="font-mono">vibedeckx connect disable</code> there.
-            </p>
-          )}
-          {deleteError && (
-            <p className="text-sm text-red-500">{deleteError}</p>
-          )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleDelete}
-              disabled={deleting || deleteTargetOnline}
-            >
-              {deleting && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-              Delete
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
 
-function StopCommand({
-  command,
-  label,
-  copied,
-  onCopy,
-}: {
-  command: string;
-  label: string;
-  copied: boolean;
-  onCopy: (command: string) => void;
+function findRow(list: HTMLElement | null, id: string): HTMLElement | null {
+  const rows = list?.querySelectorAll<HTMLElement>('[data-server-id]') ?? [];
+  return Array.from(rows).find((row) => row.dataset.serverId === id) ?? null;
+}
+
+// Glyph, name, version, access, action. A wide list spreads its columns out; a
+// tight one drops access first (the details still have it), then stacks the
+// version under the name.
+const GRID = cn(
+  'grid items-center gap-x-3 px-2.5 grid-cols-[32px_minmax(0,1fr)_172px_136px_104px]',
+  '@min-[900px]/mlist:gap-x-4 @min-[900px]/mlist:grid-cols-[32px_minmax(0,1.5fr)_minmax(172px,1fr)_minmax(136px,0.9fr)_112px]',
+  '@max-[660px]/mlist:grid-cols-[32px_minmax(0,1fr)_160px_100px]',
+  '@max-[480px]/mlist:grid-cols-[32px_minmax(0,1fr)_auto]',
+);
+
+function MachineRow({ server, selected, busy, error, onOpen, onToggle, onUpgradeAction }: {
+  server: RemoteServer;
+  selected: boolean;
+  busy: boolean;
+  /** A refused update; shown in the details instead while they are open. */
+  error?: string;
+  onOpen: () => void;
+  onToggle: () => void;
+  onUpgradeAction: (action: WorkerUpgradeAction) => void;
 }) {
+  const online = server.status === 'online';
+  const access = server.cross_remote_access;
   return (
-    <div className="space-y-1">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <div className="flex gap-2">
-        <Input readOnly value={command} aria-label={command} className="font-mono text-xs" />
-        <Button variant="outline" size="icon" className="shrink-0" onClick={() => onCopy(command)} title="Copy command">
-          {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
-        </Button>
+    <li
+      data-server-id={server.id}
+      data-selected={selected || undefined}
+      className={cn(
+        GRID,
+        'relative min-h-[58px] rounded-[8px] py-2',
+        selected ? 'bg-accent inset-ring inset-ring-primary/15' : 'hover:bg-muted/60',
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          'relative grid size-[32px] place-items-center rounded-[8px] border border-border',
+          online ? 'bg-card text-foreground/80' : 'text-muted-foreground',
+        )}
+      >
+        <Server className="size-[15px]" />
+        <StatusDot online={online} className="absolute -right-[3px] -bottom-[3px] size-[10px] ring-2 ring-background" />
+      </span>
+      <div className="min-w-0">
+        {/* The whole row opens the details: the button's ::after covers it. */}
+        <button
+          type="button"
+          data-machine-name
+          aria-expanded={selected}
+          onClick={onToggle}
+          className={cn(
+            'block max-w-full truncate text-left text-[13px] font-medium outline-none',
+            'after:absolute after:inset-0 after:rounded-[8px] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring',
+            !online && 'text-foreground/80',
+          )}
+        >
+          {server.name}
+        </button>
+        <div className="truncate text-[12px] text-muted-foreground">
+          {connectionText(server)}
+          {server.builtin && ' · built in'}
+        </div>
       </div>
-    </div>
+      <div className="min-w-0 @max-[480px]/mlist:col-start-2 @max-[480px]/mlist:row-start-2 @max-[480px]/mlist:flex @max-[480px]/mlist:gap-2">
+        <WorkerVersionSummary server={server} />
+      </div>
+      <div
+        className={cn(
+          'text-[12px] @max-[660px]/mlist:hidden',
+          access === 'off' && 'text-muted-foreground',
+          access === 'read' && 'text-foreground/80',
+          access === 'exec' && cn('font-medium', TONE_TEXT.warn),
+        )}
+      >
+        <span className="sr-only">Access from other machines: </span>
+        {ACCESS_LEVELS.find((level) => level.value === access)?.label}
+      </div>
+      {/* Above the row's click target, but only where there is a button. */}
+      <div className="pointer-events-none relative z-10 flex justify-end *:pointer-events-auto @max-[480px]/mlist:col-start-3 @max-[480px]/mlist:row-start-1">
+        {neverConnected(server) && !server.builtin ? (
+          <Button variant="outline" size="xs" className="h-[26px] text-[12px]" onClick={onOpen}>
+            Connect
+            <span className="sr-only"> {server.name}</span>
+          </Button>
+        ) : (
+          <WorkerUpdateAction server={server} busy={busy} onAction={onUpgradeAction} onHowTo={onOpen} />
+        )}
+      </div>
+      {error && <p role="alert" className={cn('col-start-2 -col-end-1 text-[12px]', TONE_TEXT.bad)}>{error}</p>}
+    </li>
   );
 }

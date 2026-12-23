@@ -1,16 +1,15 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
-import { Check, Copy, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Hint } from '@/components/ui/hint';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import type { RemoteServer, WorkerUpgradeAction } from '@/lib/api';
+import { cn } from '@/lib/utils';
+import { CopyField } from './copy-field';
 import { SettingsToggle } from './settings-shell';
 
 /**
- * The worker version cell of a Machines row
- * (.dev/worker-auto-upgrade-design.md §7).
+ * A machine's worker updates (.dev/worker-auto-upgrade-design.md §7): one line
+ * in the Machines list, and the Updates section of its details panel.
  *
  * A worker that updates itself (native service with `self-upgrade:v1`) gets a
  * per-machine Auto-update switch. While it is on there is no Update button —
@@ -28,8 +27,6 @@ export const REINSTALL_COMMAND = 'npx vibedeckx@latest connect install';
 export const MANUAL_RESTART_COMMAND = 'npx vibedeckx@latest connect';
 /** The worker's default data dir; Windows resolves `~` to %USERPROFILE%. */
 export const WORKER_LOG_PATH = '~/.vibedeckx/logs/vibedeckx.log';
-
-export const OFFLINE_ACTION_HINT = 'Can be updated once the machine is back online.';
 
 export type WorkerUpdateView =
   /** Never connected: nothing to report yet. */
@@ -69,7 +66,7 @@ function manualCommand(server: RemoteServer): string {
   }
 }
 
-/** Pure: everything the cell shows follows from the list row. */
+/** Pure: everything the page shows follows from the list row. */
 export function workerUpdateView(server: RemoteServer): WorkerUpdateView {
   const version = server.worker_version;
   if (!version) {
@@ -153,304 +150,287 @@ export function workerUpdateView(server: RemoteServer): WorkerUpdateView {
   return { kind: 'version-only', version };
 }
 
-type Tone = 'muted' | 'amber' | 'red' | 'primary';
+export type UpdateTone = 'muted' | 'warn' | 'busy' | 'bad';
 
-const BADGE_TONE: Record<Tone, string> = {
-  muted: 'text-muted-foreground',
-  amber: 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400',
-  red: 'border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400',
-  primary: 'border-primary/30 bg-primary/10 text-primary',
-};
+/** Text colours for a state worth noticing; dark enough to read at 12px. */
+export const TONE_TEXT = {
+  ok: 'text-[oklch(0.47_0.12_152)] dark:text-[oklch(0.78_0.14_152)]',
+  warn: 'text-[oklch(0.49_0.11_65)] dark:text-[oklch(0.82_0.13_75)]',
+  bad: 'text-[oklch(0.51_0.19_22)] dark:text-[oklch(0.76_0.14_22)]',
+} as const;
 
-interface CellParts {
-  /** The version on line one; undefined for a worker that never reported one. */
+const toneText = (tone: UpdateTone) =>
+  tone === 'warn' || tone === 'bad' ? TONE_TEXT[tone] : 'text-muted-foreground';
+
+export interface WorkerUpdateText {
+  /** Undefined for a worker that never reported one. */
   version?: string;
-  badge?: { label: string; tone: Tone; spinning?: boolean; hint?: string };
-  /** Line two, left: one short sentence. Anything long goes into a hint. */
-  detail?: ReactNode;
+  tone: UpdateTone;
+  /** The list: a few words under the version. */
+  line?: string;
+  /** The details panel: the same state as a sentence. */
+  note: string;
+  action?: { label: string; action: WorkerUpgradeAction };
+  /** Something to copy under the note. A command means the user updates it on the machine. */
+  copy?: { value: string; kind: 'command' | 'log' };
 }
 
-/** What the two lines of the cell say, for each view. */
-function cellParts(view: Exclude<WorkerUpdateView, { kind: 'none' }>, logPath: string): CellParts {
+const RUN_ON_MACHINE = 'Run this on the machine to install it:';
+const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
+
+/** Pure: what the list and the panel say about a machine's updates. Null = never connected. */
+export function workerUpdateText(server: RemoteServer): WorkerUpdateText | null {
+  const view = workerUpdateView(server);
   switch (view.kind) {
+    case 'none':
+      return null;
     case 'unknown-version':
-      return { badge: { label: 'Update recommended', tone: 'amber' }, detail: 'Version unknown' };
+      return {
+        tone: 'warn',
+        line: 'Update recommended',
+        note: 'This worker is too old to report its version. Run this on the machine to update it:',
+        copy: { value: view.command, kind: 'command' },
+      };
     case 'up-to-date':
-      return { version: view.version, badge: { label: 'Up to date', tone: 'muted' } };
+      return { version: view.version, tone: 'muted', line: 'Up to date', note: 'This is the latest version.' };
     case 'version-only':
-      return { version: view.version };
-    case 'update-available':
-      return { version: view.version, badge: { label: 'Update available', tone: 'amber' }, detail: `v${view.target} installs when idle` };
-    case 'can-update':
-      return { version: view.version, badge: { label: 'Update available', tone: 'amber' }, detail: `→ v${view.target}` };
-    case 'staging':
-      return { version: view.version, badge: { label: 'Updating', tone: 'primary', spinning: true }, detail: `Downloading v${view.target}…` };
-    case 'ready':
       return {
         version: view.version,
-        badge: { label: 'Ready', tone: 'primary' },
-        detail: view.waiting ? `v${view.target} waits for running work` : `v${view.target} installs when idle`,
+        tone: 'muted',
+        note: server.builtin ? 'Updates together with the Vibedeckx server.' : 'No update to install right now.',
       };
+    case 'update-available':
+      return {
+        version: view.version,
+        tone: 'warn',
+        line: `v${view.target} available`,
+        note: `v${view.target} installs by itself when the machine is idle.`,
+      };
+    case 'can-update':
+      return {
+        version: view.version,
+        tone: 'warn',
+        line: `v${view.target} available`,
+        note: `v${view.target} is available. Automatic updates are off, so it waits for you.`,
+        action: { label: 'Update', action: 'update' },
+      };
+    case 'staging':
+      return {
+        version: view.version,
+        tone: 'busy',
+        line: `Downloading v${view.target}`,
+        note: `Downloading v${view.target}. Work on this machine carries on meanwhile.`,
+      };
+    case 'ready':
+      return view.waiting
+        ? {
+            version: view.version,
+            tone: 'warn',
+            line: `v${view.target} waiting to install`,
+            note: `v${view.target} is downloaded and installs when running work finishes.`,
+            action: { label: 'Restart now', action: 'restart-now' },
+          }
+        : {
+            version: view.version,
+            tone: 'warn',
+            line: `v${view.target} ready to install`,
+            note: `v${view.target} is downloaded and installs when the machine is idle.`,
+          };
     case 'restarting':
       return {
         version: view.version,
-        badge: { label: 'Restarting', tone: 'primary', spinning: true },
-        detail: view.target ? `Into v${view.target}…` : undefined,
+        tone: 'busy',
+        line: view.target ? `Restarting into v${view.target}` : 'Restarting',
+        note: `${view.target ? `Restarting into v${view.target}` : 'Restarting'}. The machine reconnects in a moment.`,
       };
-    case 'rolled-back':
+    case 'rolled-back': {
+      const failed = view.failed ? `v${view.failed}` : 'The update';
+      const newer = view.newer
+        ? view.canUpdate ? ` v${view.newer} is available.` : ` v${view.newer} installs by itself when the machine is idle.`
+        : '';
       return {
         version: view.version,
-        badge: { label: 'Rolled back', tone: 'red' },
-        detail: (
-          <span className="inline-flex min-w-0 items-center gap-1">
-            <span className="truncate">
-              {view.failed ? `v${view.failed} failed to start` : 'The update failed to start'}
-              {view.newer ? ` · v${view.newer} available` : ''}
-            </span>
-            <CopyButton value={logPath} what="log path" hint={`Logs on that machine: ${logPath}`} />
-          </span>
-        ),
+        tone: 'bad',
+        line: `${failed} failed to start`,
+        note: `${failed} failed to start, so the worker went back to v${view.version}.${newer} The log on that machine says why:`,
+        copy: { value: server.worker_upgrade_state?.logPath ?? WORKER_LOG_PATH, kind: 'log' },
+        ...(view.canRetry
+          ? { action: { label: 'Retry', action: 'retry' as const } }
+          : view.canUpdate ? { action: { label: 'Update', action: 'update' as const } } : {}),
       };
-    case 'failed':
+    }
+    case 'failed': {
+      const what = view.target ? `Couldn’t update to v${view.target}.` : 'The update failed.';
+      const why = view.error ? ` ${sentence(view.error)}` : '';
       return {
         version: view.version,
-        badge: { label: 'Update failed', tone: 'red', hint: view.error },
-        detail: view.target ? `To v${view.target}` : undefined,
+        tone: 'bad',
+        line: 'Update failed',
+        note: `${what}${why}${view.canUpdate ? '' : ` ${RUN_ON_MACHINE}`}`,
+        ...(view.canUpdate
+          ? { action: { label: 'Update', action: 'update' as const } }
+          : { copy: { value: view.command, kind: 'command' as const } }),
       };
-    case 'manual':
-      return view.required
-        ? { version: view.version, badge: { label: 'Upgrade required', tone: 'red' } }
-        : { version: view.version, badge: { label: 'Update available', tone: 'amber' }, detail: view.latest ? `→ v${view.latest}` : undefined };
+    }
+    case 'manual': {
+      const what = view.required
+        ? 'This version is too old for the server.'
+        : view.latest ? `v${view.latest} is available.` : 'An update is available.';
+      return {
+        version: view.version,
+        tone: view.required ? 'bad' : 'warn',
+        line: view.required ? 'Update required' : view.latest ? `v${view.latest} available` : 'Update available',
+        note: `${what} ${view.commandLabel ?? RUN_ON_MACHINE}`,
+        copy: { value: view.command, kind: 'command' },
+      };
+    }
     case 'offline':
       return {
         version: view.version,
-        badge: view.required
-          ? { label: 'Upgrade required', tone: 'red' }
+        tone: view.required ? 'bad' : 'muted',
+        line: view.required ? 'Update required' : 'Last known version',
+        note: view.required
+          ? 'This version is too old for the server. Update it once the machine is back online.'
           : view.behind
-            ? { label: 'Update available', tone: 'amber' }
-            : undefined,
-        detail: !view.required && view.behind ? `→ v${view.behind}` : undefined,
+            ? `v${view.behind} is available. It can be installed once the machine is back online.`
+            : 'Updates can be installed once the machine is back online.',
       };
   }
 }
 
-/** Why a worker's Auto-update switch can't be turned on. */
+/** Why a worker can't update itself. */
 function noAutoUpdateReason(server: RemoteServer): string {
   switch (server.worker_install_mode) {
     case 'docker':
-      return "Runs in Docker, so it can't update itself. Pull the new image and recreate the container.";
+      return 'This machine runs the worker in Docker, so it can’t update itself. Pull the new image, then recreate the container.';
     case 'manual':
-      return "Started by hand, so it can't update itself. Install it as a service to get automatic updates.";
+      return 'The worker was started by hand, so it can’t update itself. Install it as a service to get automatic updates.';
     // Predates self-upgrade, and usually the install-mode report too.
     default:
       return 'This version is too old to update itself. Update it once on the machine to get automatic updates.';
   }
 }
 
-/**
- * The Version cell of a Machines row: the version and a status badge,
- * with one short detail under them when there is one. Vertically centred in a
- * fixed minimum height, so rows with and without a detail are as tall.
- */
-export function WorkerVersionCell({ server }: { server: RemoteServer }) {
-  const view = workerUpdateView(server);
-  if (view.kind === 'none') return null;
-  const parts = cellParts(view, server.worker_upgrade_state?.logPath ?? WORKER_LOG_PATH);
+/** The Version column of the list. */
+export function WorkerVersionSummary({ server }: { server: RemoteServer }) {
+  const text = workerUpdateText(server);
+  if (!text) return null;
   return (
-    <div
-      className="flex min-h-10 flex-col justify-center gap-0.5 text-[11px]"
-      data-testid="worker-update-status"
-      data-state={view.kind}
-    >
-      <div className="flex items-center gap-1.5">
-        {parts.version && <span className="font-mono text-xs text-foreground/80">v{parts.version}</span>}
-        {parts.badge && <StatusBadge {...parts.badge} />}
-      </div>
-      {parts.detail && <div className="truncate font-sans text-muted-foreground">{parts.detail}</div>}
-    </div>
+    <>
+      {text.version && <div className="truncate font-mono text-[12px] text-foreground/80">v{text.version}</div>}
+      {text.line && (
+        <div className={cn('truncate text-[12px]', toneText(text.tone))}>
+          {text.tone === 'busy' && <Spinner />}
+          {text.line}
+        </div>
+      )}
+    </>
   );
 }
 
 /**
- * The Auto-update cell: the switch, off and locked with the reason on hover
- * for a worker that can't update itself.
- */
-export function WorkerAutoUpdateCell({
-  server,
-  busy,
-  onAutoUpgradeChange,
-}: {
-  server: RemoteServer;
-  /** An upgrade request or switch change for this machine is in flight. */
-  busy?: boolean;
-  onAutoUpgradeChange: (on: boolean) => void;
-}) {
-  if (server.builtin || workerUpdateView(server).kind === 'none') return null;
-  if (!server.self_upgrade_supported) {
-    const reason = noAutoUpdateReason(server);
-    return (
-      <Hint label={reason}>
-        {/* A disabled button takes no focus, so the wrapper does: the reason is reachable by keyboard. */}
-        <span className="inline-flex rounded-full" tabIndex={0} role="group" aria-label={reason}>
-          {/* The stored setting defaults to on, but has no effect here. */}
-          <SettingsToggle label="Auto-update" checked={false} disabled onCheckedChange={() => {}} />
-        </span>
-      </Hint>
-    );
-  }
-  const online = server.status === 'online';
-  return (
-    <Hint label={online ? 'Install updates on this machine automatically, restarting it when it is idle.' : OFFLINE_ACTION_HINT}>
-      <span className="inline-flex">
-        <SettingsToggle
-          label="Auto-update"
-          checked={server.auto_upgrade !== false}
-          disabled={!online || busy}
-          onCheckedChange={onAutoUpgradeChange}
-        />
-      </span>
-    </Hint>
-  );
-}
-
-function StatusBadge({ label, tone, spinning, hint }: { label: string; tone: Tone; spinning?: boolean; hint?: string }) {
-  const badge = (
-    <span
-      className={`inline-flex items-center gap-1 whitespace-nowrap font-sans ${
-        tone === 'muted' ? BADGE_TONE.muted : `rounded-full border px-1.5 py-px text-[10.5px] font-medium ${BADGE_TONE[tone]}`
-      }`}
-      tabIndex={hint ? 0 : undefined}
-    >
-      {spinning && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-      {label}
-    </span>
-  );
-  return hint ? <Hint label={hint}>{badge}</Hint> : badge;
-}
-
-/**
- * The update action of a Machines row, for the Actions column: Update,
- * Restart now or Retry for a worker that updates itself, How to update (the
- * command to run on the machine) for one that can't. Null when there is
- * nothing to do.
+ * The list's one update button: Update, Retry or Restart now, or How to update
+ * (which opens the details) for a machine the user has to update by hand.
  */
 export function WorkerUpdateAction({
   server,
   busy,
   onAction,
+  onHowTo,
 }: {
   server: RemoteServer;
   busy?: boolean;
   /** Restart now is confirmed by the caller before it calls the API. */
   onAction: (action: WorkerUpgradeAction) => void;
+  onHowTo: () => void;
 }) {
-  const view = workerUpdateView(server);
-  switch (view.kind) {
-    case 'can-update':
-      return <ActionButton label="Update" busy={busy} onClick={() => onAction('update')} />;
-    case 'ready':
-      return view.waiting ? <ActionButton label="Restart now" busy={busy} onClick={() => onAction('restart-now')} /> : null;
-    case 'rolled-back':
-      if (view.canRetry) return <ActionButton label="Retry" busy={busy} onClick={() => onAction('retry')} />;
-      return view.canUpdate ? <ActionButton label="Update" busy={busy} onClick={() => onAction('update')} /> : null;
-    case 'failed':
-      return view.canUpdate
-        ? <ActionButton label="Update" busy={busy} onClick={() => onAction('update')} />
-        : <HowToUpdate command={view.command} label="On that machine, run:" />;
-    case 'manual':
-      return <HowToUpdate command={view.command} label={view.commandLabel ?? 'On that machine, run:'} />;
-    case 'unknown-version':
-      return <HowToUpdate command={view.command} label="On that machine, run:" />;
-    case 'offline':
-      return view.canUpdate ? <ActionButton label="Update" disabledHint={OFFLINE_ACTION_HINT} onClick={() => {}} /> : null;
-    default:
-      return null;
+  const text = workerUpdateText(server);
+  const action = text?.action;
+  if (action) {
+    return (
+      <Button variant="outline" size="xs" className="h-[26px] text-[12px]" disabled={busy} onClick={() => onAction(action.action)}>
+        {busy && <Loader2 className="animate-spin" />}
+        {action.label}
+        <span className="sr-only"> {server.name}</span>
+      </Button>
+    );
   }
+  if (text?.copy?.kind === 'command') {
+    return (
+      <Button variant="outline" size="xs" className="h-[26px] text-[12px]" onClick={onHowTo}>
+        How to update
+        <span className="sr-only"> {server.name}</span>
+      </Button>
+    );
+  }
+  return null;
 }
 
-function HowToUpdate({ command, label }: { command: string; label: string }) {
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" className="h-7 px-2.5 text-[12px]">
-          How to update
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-auto max-w-[360px] space-y-1.5 p-3 text-[12px]">
-        <div className="text-muted-foreground">{label}</div>
-        <CommandChip command={command} />
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-function ActionButton({
-  label,
+/** The Updates section of the details panel, without its heading. */
+export function WorkerUpdateDetails({
+  server,
   busy,
-  disabledHint,
-  onClick,
+  error,
+  onAction,
+  onAutoUpgradeChange,
 }: {
-  label: string;
+  server: RemoteServer;
+  /** An upgrade request or switch change for this machine is in flight. */
   busy?: boolean;
-  /** Disabled, with the reason as a tooltip. */
-  disabledHint?: string;
-  onClick: () => void;
+  error?: string;
+  onAction: (action: WorkerUpgradeAction) => void;
+  onAutoUpgradeChange: (on: boolean) => void;
 }) {
-  const button = (
-    <Button
-      variant="outline"
-      size="sm"
-      className="h-7 px-2.5 font-sans text-[12px]"
-      disabled={busy || !!disabledHint}
-      onClick={onClick}
-    >
-      {busy && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
-      {label}
-    </Button>
-  );
-  if (!disabledHint) return button;
-  // A disabled button gets no hover events: the tooltip hangs on a span.
+  const text = workerUpdateText(server);
+  if (!text) return null;
+  const { action, copy } = text;
   return (
-    <Hint label={disabledHint}>
-      <span className="inline-flex" tabIndex={0}>{button}</span>
-    </Hint>
-  );
-}
-
-function CommandChip({ command, label }: { command: string; label?: string }) {
-  return (
-    <div className="flex flex-wrap items-center gap-1">
-      {label && <span className="font-sans text-muted-foreground">{label}</span>}
-      <code className="rounded border border-border/60 bg-muted/60 px-1 py-px font-mono text-[10.5px] text-foreground/80">
-        {command}
-      </code>
-      <CopyButton value={command} what={command} hint="Copy command" />
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-5">
+        <div className="min-w-0">
+          {text.version && <div className="font-mono text-[13px]">v{text.version}</div>}
+          <p
+            role="status"
+            className={cn(
+              'text-[12.5px] leading-normal text-pretty',
+              text.tone === 'bad' ? TONE_TEXT.bad : 'text-muted-foreground',
+            )}
+          >
+            {text.tone === 'busy' && <Spinner />}
+            {text.note}
+          </p>
+        </div>
+        {action && (
+          <Button variant="accent" size="sm" className="text-[12px]" disabled={busy} onClick={() => onAction(action.action)}>
+            {busy && <Loader2 className="animate-spin" />}
+            {action.label}
+          </Button>
+        )}
+      </div>
+      {copy && <CopyField value={copy.value} label={copy.kind === 'command' ? 'update command' : 'log path'} />}
+      {error && <p role="alert" className={cn('text-[12.5px]', TONE_TEXT.bad)}>{error}</p>}
+      {!server.builtin && (server.self_upgrade_supported ? (
+        <div className="flex items-center justify-between gap-5">
+          <div className="min-w-0">
+            <div className="text-[12.5px] font-medium">Update automatically</div>
+            <p className="text-[12.5px] leading-normal text-muted-foreground text-pretty">
+              Installs new versions and restarts the worker when the machine is idle.
+            </p>
+          </div>
+          <SettingsToggle
+            label="Update automatically"
+            checked={server.auto_upgrade !== false}
+            disabled={server.status !== 'online' || busy}
+            onCheckedChange={onAutoUpgradeChange}
+          />
+        </div>
+      ) : (
+        <p className="text-[12.5px] leading-normal text-muted-foreground text-pretty">{noAutoUpdateReason(server)}</p>
+      ))}
     </div>
   );
 }
 
-/** A copy icon; says Copied only after a write that went through. */
-function CopyButton({ value, what, hint }: { value: string; what: string; hint: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-    } catch {
-      return;
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-  return (
-    <Hint label={copied ? 'Copied' : hint} identifier={hint.length > 60}>
-      <button
-        type="button"
-        aria-label={`Copy ${what}`}
-        onClick={() => void copy()}
-        className="shrink-0 rounded-sm p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-      >
-        {copied ? <Check className="h-3 w-3 text-green-500" /> : <Copy className="h-3 w-3" />}
-      </button>
-    </Hint>
-  );
+function Spinner() {
+  return <Loader2 aria-hidden className="mr-1.5 inline-block size-3 animate-spin align-[-2px] motion-reduce:animate-none" />;
 }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // Worker updates on the Machines page: Restart now asks before it
-// interrupts the machine, and another screen can send the user to a row.
+// interrupts the machine, and another screen can send the user to a machine.
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -73,7 +73,12 @@ const click = async (el: Element | null | undefined) => {
   await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 };
 const buttonsNamed = (label: string) =>
-  Array.from(document.querySelectorAll("button")).filter((b) => b.textContent?.trim() === label);
+  Array.from(document.querySelectorAll("button")).filter((b) => {
+    // Row buttons end with the machine's name for screen readers.
+    const visible = b.cloneNode(true) as HTMLElement;
+    visible.querySelectorAll(".sr-only").forEach((el) => el.remove());
+    return visible.textContent?.trim() === label;
+  });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -134,7 +139,7 @@ describe("worker updates on the Machines page", () => {
 
       await act(async () => { vi.advanceTimersByTime(2000); });
       await flush();
-      expect(container.textContent).toContain("Downloading v0.3.70…");
+      expect(container.textContent).toContain("Downloading v0.3.70");
     } finally {
       vi.useRealTimers();
     }
@@ -145,17 +150,19 @@ describe("worker updates on the Machines page", () => {
     updateRemoteServer.mockResolvedValue({ ...waiting, auto_upgrade: false });
     await act(async () => { root.render(<RemoteServersSettings />); });
     await flush();
+    await click(document.querySelector("[data-machine-name]"));
     await click(document.querySelector('[role="switch"]'));
     await flush();
     expect(updateRemoteServer).toHaveBeenCalledWith("a", { autoUpgrade: false });
   });
 
-  it("highlights the row another screen sent the user to", async () => {
+  it("opens the machine another screen sent the user to", async () => {
     getRemoteServers.mockResolvedValue([waiting, { ...waiting, id: "b", name: "bravo" }]);
     openRemoteServerRow("b");
     await act(async () => { root.render(<RemoteServersSettings />); });
     await flush();
-    expect(document.querySelector('[data-focused]')?.getAttribute("data-server-id")).toBe("b");
+    expect(document.querySelector('[data-selected]')?.getAttribute("data-server-id")).toBe("b");
+    expect(document.querySelector('[data-testid="machine-detail"]')?.getAttribute("aria-label")).toBe("bravo");
     expect(window.location.pathname).toBe("/machines");
   });
 });

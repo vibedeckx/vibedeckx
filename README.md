@@ -390,7 +390,7 @@ Vibedeckx supports connecting remote worker machines to a central server, allowi
 
 1. In the UI, open **Machines** in the sidebar and click **Add machine** (a name is all that's needed).
 
-2. Click the key icon to **generate a connect token**. Copy the printed command, e.g.:
+2. The machine's details open with its **connect commands**. Copy one, e.g.:
 
 ```bash
 npx vibedeckx@latest connect --connect-to https://your-server.example.com --token <token>

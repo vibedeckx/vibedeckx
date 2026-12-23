@@ -5,7 +5,9 @@ description: Run agent sessions on your own hardware from vibedeckx.dev.
 
 Agents run on machines you connect. The machine dials out to the Vibedeckx server, so it needs no open ports or public address.
 
-Open **Machines** in the sidebar (formerly **Remote Servers**; older workers still use that name in their messages), add the machine and open its connect token. The dialog shows two commands to copy and run on that machine.
+Open **Machines** in the sidebar (formerly **Remote Servers**; older workers still use that name in their messages), click **Add machine** and name it. Its details open with two commands; copy one and run it on that machine. The page updates when the machine connects.
+
+Click a machine in the list to open its details: rename it, manage updates and [remote access](/remote-access), see which projects use it, or show the connect command again.
 
 ## Install and sign in to an agent
 
@@ -133,7 +135,7 @@ On Windows the worker's logs are in `%USERPROFILE%\.vibedeckx\logs`: `vibedeckx.
 
 A worker installed as a service (`connect install`) can upgrade itself when the Vibedeckx server rolls out a new version to it. It downloads and checks the new version in the background while it keeps working. It switches over only when the machine is idle: no agent is in the middle of a turn, no executor or terminal is running, and no agent install or sign-in is in progress. Then it restarts on the new version. Agents that were idle between turns pick up where they left off on your next message. During the few seconds of the restart, requests that would start work (a new message, session, executor or terminal) are refused with a "try again" error; viewing stays available until the worker goes down. A worker started by hand, or in Docker, never upgrades itself. To turn self-upgrades off on one machine, set `VIBEDECKX_NO_SELF_UPGRADE=1` in the worker's environment.
 
-**Machines** shows each machine's version and update progress. A machine that can upgrade itself has an **Auto-update** switch, on by default. For a machine that can't, the switch stays off and locked; hover over it to see why. Turn auto-update off for a machine that runs something you don't want restarted. Then it shows `v0.3.69 → v0.3.70` with an **Update** button, and upgrades only when you click it. If an update is ready but the machine stays busy, **Restart now** switches over right away; it stops any agent mid-turn and any executor or terminal running there. After a rollback, that version is no longer offered to any machine until it has been checked; if it is offered again, **Retry** tries it again. Machines that can't upgrade themselves show the command to run instead.
+**Machines** shows each machine's version and update progress. Click a machine to open its details. A machine that can upgrade itself has an **Update automatically** switch there, on by default; for one that can't, the details say why. Turn it off for a machine that runs something you don't want restarted. Then the list shows the available version with an **Update** button, and the machine upgrades only when you click it. If an update is ready but the machine stays busy, **Restart now** switches over right away; it stops any agent mid-turn and any executor or terminal running there. After a rollback, that version is no longer offered to any machine until it has been checked; if it is offered again, **Retry** tries it again. For machines that can't upgrade themselves, **How to update** shows the command to run instead.
 
 To upgrade by hand, for example when `vibedeckx connect status --check-update` reports an update, run:
 
@@ -157,7 +159,7 @@ Either way, the restart stops any agent that is running on this machine, so upgr
 
 ### Changing the token
 
-If you rotate the token in **Machines**, save the new one on the machine:
+If you rotate the token (in the machine's details, under **Connection** → **Show command**), save the new one on the machine:
 
 ```bash
 vibedeckx connect setup
@@ -324,7 +326,7 @@ Your projects will usually need more tools than the image has (language toolchai
 
 ## Run in the terminal only
 
-The dialog's second command runs the worker until you close the terminal. It also works on systems where `connect install` is not available yet:
+The second command runs the worker until you close the terminal. It also works on systems where `connect install` is not available yet:
 
 ```bash
 npx vibedeckx@latest connect --connect-to https://vibedeckx.dev --token <token>
@@ -332,7 +334,7 @@ npx vibedeckx@latest connect --connect-to https://vibedeckx.dev --token <token>
 
 ## Remove a machine
 
-Deleting a machine in **Machines** also deletes its token, so the worker can never reconnect. To use it again, add it as a new machine and connect it with the new token.
+To delete a machine, open its details in **Machines** and click **Delete…**. This also deletes its token, so the worker can never reconnect. To use it again, add it as a new machine and connect it with the new token.
 
 You can only delete a machine that no project links and that is offline. Stop its worker first:
 
@@ -344,4 +346,4 @@ You can only delete a machine that no project links and that is offline. Stop it
 
 `disable` keeps the worker installed but off, even after a reboot. To connect the machine under another entry later, run `vibedeckx connect setup --force` with that entry's token, then `vibedeckx connect enable`. If you won't use the machine again, run `vibedeckx connect uninstall` as well.
 
-The delete dialog waits for the worker to go offline. If you can't reach the machine, use **Revoke token** in the dialog. This disconnects the worker immediately, and you can then delete the server.
+The delete button appears once the worker is offline. If you can't reach the machine, use **Revoke token…** in the same place. This disconnects the worker immediately, and you can then delete the machine.

@@ -137,4 +137,19 @@ describe("remote server user-facing ownership", () => {
     })).statusCode).toBe(404);
     expect((await storage.remoteServers.getById(foreign.id, "user-2"))?.name).toBe("Theirs");
   });
+
+  it("lists each machine with the caller's projects on it", async () => {
+    const machine = await storage.remoteServers.create({ name: "Mine" }, "user-1");
+    const empty = await storage.remoteServers.create({ name: "Empty" }, "user-1");
+    await storage.projects.create({ id: "p1", name: "web" }, "user-1");
+    await storage.projects.create({ id: "p2", name: "not yours" }, "user-2");
+    await storage.projectRemotes.add({ project_id: "p1", remote_server_id: machine.id, remote_path: "/srv/web" });
+    await storage.projectRemotes.add({ project_id: "p2", remote_server_id: machine.id, remote_path: "/srv/other" });
+    await app.close();
+    app = await buildApp(true);
+
+    const list = (await app.inject({ method: "GET", url: "/api/remote-servers" })).json() as Array<{ id: string; projects: unknown }>;
+    expect(list.find(({ id }) => id === machine.id)?.projects).toEqual([{ id: "p1", name: "web", path: "/srv/web" }]);
+    expect(list.find(({ id }) => id === empty.id)?.projects).toEqual([]);
+  });
 });

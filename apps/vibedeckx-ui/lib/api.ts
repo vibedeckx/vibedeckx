@@ -495,6 +495,8 @@ export interface RemoteServer {
   self_upgrade_supported?: boolean;
   /** The version this machine's rollout would take it to now; absent = nothing to install. List-time only. */
   upgrade_target_version?: string;
+  /** The user's projects linked to this machine, and their folder on it. List-time only. */
+  projects?: Array<{ id: string; name: string; path: string }>;
 }
 
 export type WorkerInstallMode = "native-service" | "docker" | "manual";

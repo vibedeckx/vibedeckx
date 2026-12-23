@@ -71,6 +71,11 @@ const routes: FastifyPluginAsync = async (fastify) => {
     const servers = await fastify.storage.remoteServers.getAll(userId);
     const latest = getLatestWorkerVersion();
     const targets = await Promise.all(servers.map((server) => fastify.workerUpgrades.targetFor(server)));
+    // Which of the user's projects each machine holds, and where: the Machines
+    // page shows them, and a machine that still has any can't be deleted.
+    const projects = await fastify.storage.projects.getAll(userId);
+    const projectNames = new Map(projects.map((project) => [project.id, project.name]));
+    const links = await fastify.storage.projectRemotes.listByProjects(projects.map((project) => project.id));
     return reply.send(servers.map((server, index) => ({
       ...sanitizeServer(server),
       // Auto-upgrade (.dev/worker-auto-upgrade-design.md §7): whether this
@@ -84,6 +89,9 @@ const routes: FastifyPluginAsync = async (fastify) => {
       ...(isBuiltinServer(server.id) ? { hostname: os.hostname() } : {}),
       latest_worker_version: latest,
       worker_update_status: workerUpdateStatus(server.worker_version, latest),
+      projects: links
+        .filter((link) => link.remote_server_id === server.id)
+        .map((link) => ({ id: link.project_id, name: projectNames.get(link.project_id), path: link.remote_path })),
     })));
   });
 
