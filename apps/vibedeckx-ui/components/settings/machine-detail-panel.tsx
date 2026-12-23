@@ -102,7 +102,7 @@ export function MachineDetailPanel({
     <section
       aria-label={server.name}
       data-testid="machine-detail"
-      className="relative overflow-y-auto border-l border-border bg-card px-6 pt-5 pb-12 @max-[840px]/machines:border-l-0"
+      className="relative overflow-y-auto border-l border-border bg-card px-6 pt-5 pb-12 @max-[840px]/machines:border-l-0 @max-[840px]/machines:px-7"
     >
       <Button variant="outline" size="xs" className="mb-3.5 hidden h-[26px] text-[12px] @max-[840px]/machines:inline-flex" onClick={onClose}>
         <ChevronLeft />

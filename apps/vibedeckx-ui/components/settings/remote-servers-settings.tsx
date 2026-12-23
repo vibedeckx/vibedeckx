@@ -27,6 +27,12 @@ const AWAIT_REPORT_MAX_MS = 60_000;
 // links is polled while its details are open.
 const UNLINKED_POLL_MS = 3000;
 
+// The Project page's column (1200px, centred), for the title and the list
+// alike. Measured from the whole page, so the left edge stays put when the
+// details open beside the list.
+const GUTTER_LEFT = 'pl-[calc(max(0px,(100cqw-1200px)/2)+1.75rem)]';
+const GUTTER_RIGHT = 'pr-[calc(max(0px,(100cqw-1200px)/2)+1.75rem)]';
+
 /**
  * The Machines page: every machine in a full-width list, and the details of
  * the one that was clicked beside it (in place of it when there is no room).
@@ -245,8 +251,9 @@ export function RemoteServersSettings() {
   const online = servers.filter((server) => server.status === 'online').length;
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="@container/machines flex h-full flex-col">
       <PageHeader
+        className={cn(GUTTER_LEFT, GUTTER_RIGHT)}
         title="Machines"
         count={servers.length > 0 ? `${online} of ${servers.length} connected` : undefined}
         actions={
@@ -267,7 +274,7 @@ export function RemoteServersSettings() {
       />
 
       {error && (
-        <p role="alert" className={cn('border-b border-border px-5 py-2 text-[12.5px]', TONE_TEXT.bad)}>{error}</p>
+        <p role="alert" className={cn('border-b border-border py-2 text-[12.5px]', GUTTER_LEFT, GUTTER_RIGHT, TONE_TEXT.bad)}>{error}</p>
       )}
 
       {loading ? (
@@ -285,7 +292,7 @@ export function RemoteServersSettings() {
           </div>
         )
       ) : (
-        <div className="@container/machines min-h-0 flex-1">
+        <div className="min-h-0 flex-1">
           <div
             className={cn(
               'grid h-full grid-rows-[minmax(0,1fr)]',
@@ -301,23 +308,23 @@ export function RemoteServersSettings() {
               ref={listRef}
               className={cn(
                 '@container/mlist overflow-y-auto pt-1.5 pb-8',
-                selected
-                  ? 'px-3 @max-[840px]/machines:hidden'
-                  : 'px-[max(12px,calc((100%-1200px)/2))]',
+                GUTTER_LEFT,
+                selected ? 'pr-7 @max-[840px]/machines:hidden' : GUTTER_RIGHT,
               )}
             >
               <div
                 aria-hidden
                 className={cn(
                   GRID,
-                  'mb-1 h-8 border-b border-border/60 text-[11.5px] font-medium text-muted-foreground @max-[480px]/mlist:hidden',
+                  'mb-1 h-8 border-b border-border/60 px-0 text-[11.5px] font-medium text-muted-foreground @max-[480px]/mlist:hidden',
                 )}
               >
                 <span className="col-span-2">Machine</span>
                 <span>Version</span>
                 <span className="@max-[660px]/mlist:hidden">Access from others</span>
               </div>
-              <ul className="space-y-px">
+              {/* Rows bleed out by their own padding, so their content lines up with the title. */}
+              <ul className="-mx-2.5 space-y-px">
                 {servers.map((server) => (
                   <MachineRow
                     key={server.id}
@@ -332,7 +339,7 @@ export function RemoteServersSettings() {
                 ))}
               </ul>
               {servers.length === 1 && (
-                <p className="px-2.5 py-3.5 text-[12.5px] text-muted-foreground">
+                <p className="py-3.5 text-[12.5px] text-muted-foreground">
                   Add another computer or server to run projects and agents on it from here.
                 </p>
               )}
