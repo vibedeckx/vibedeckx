@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState } from "react";
 import { Quote } from "lucide-react";
 
 /**
@@ -30,7 +29,33 @@ interface QuotePopoverProps {
 
 interface SelectionState {
   text: string;
-  rect: { top: number; bottom: number; left: number; width: number };
+  position: { top: number; left: number };
+}
+
+type Box = Pick<DOMRect, "top" | "bottom" | "left" | "width">;
+
+const BTN_GAP = 8;
+const BTN_HEIGHT = 30;
+const BTN_HALF_WIDTH = 40;
+const EDGE = 8;
+
+/**
+ * Where the button goes for a selection at `sel` inside the messages area
+ * `host` (both viewport rects), in the host's coordinates; `left` is the
+ * button's centre. Null once the selection is scrolled out of the host.
+ * Prefers above the selection, then below it, then pinned to the host's top
+ * when a long selection fills the whole area.
+ */
+export function placeQuoteButton(sel: Box, host: Box): { top: number; left: number } | null {
+  if (sel.bottom <= host.top || sel.top >= host.bottom) return null;
+  const above = sel.top - host.top - BTN_GAP - BTN_HEIGHT;
+  const below = sel.bottom - host.top + BTN_GAP;
+  const maxTop = host.bottom - host.top - BTN_HEIGHT - EDGE;
+  const top = above >= EDGE ? Math.min(above, maxTop) : below <= maxTop ? below : EDGE;
+  const center = sel.left - host.left + sel.width / 2;
+  const min = EDGE + BTN_HALF_WIDTH;
+  const left = Math.max(min, Math.min(host.width - min, center));
+  return { top, left };
 }
 
 /**
@@ -50,13 +75,20 @@ function findMessageIdx(node: Node | null, boundary: HTMLElement): string | null
   return null;
 }
 
+/**
+ * Must be rendered inside the positioned element that frames the messages
+ * scroller. Deliberately not portalled to the body: the Agent tab is hidden by
+ * CSS while other tabs show, and the button has to be hidden along with it.
+ */
 export function QuotePopover({ containerRef, onQuote }: QuotePopoverProps) {
+  const hostRef = useRef<HTMLDivElement>(null);
   const [sel, setSel] = useState<SelectionState | null>(null);
 
   useEffect(() => {
     function recompute() {
       const container = containerRef.current;
-      if (!container) {
+      const host = hostRef.current;
+      if (!container || !host) {
         setSel(null);
         return;
       }
@@ -91,10 +123,8 @@ export function QuotePopover({ containerRef, onQuote }: QuotePopoverProps) {
         setSel(null);
         return;
       }
-      setSel({
-        text,
-        rect: { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width },
-      });
+      const position = placeQuoteButton(rect, host.getBoundingClientRect());
+      setSel(position && { text, position });
     }
 
     // Hide-only handler: collapses the popover the instant the user clears the
@@ -123,42 +153,26 @@ export function QuotePopover({ containerRef, onQuote }: QuotePopoverProps) {
     };
   }, [containerRef]);
 
-  if (!sel) return null;
-  if (typeof document === "undefined") return null;
-
-  // Position centered above the selection. If the top would be off-screen,
-  // flip below. Clamp horizontally to the viewport.
-  const BTN_GAP = 8;
-  const BTN_HEIGHT = 30;
-  const flipBelow = sel.rect.top - BTN_GAP - BTN_HEIGHT < 8;
-  const top = flipBelow ? sel.rect.bottom + BTN_GAP : sel.rect.top - BTN_GAP - BTN_HEIGHT;
-  const rawLeft = sel.rect.left + sel.rect.width / 2;
-  const left = Math.max(8, Math.min(window.innerWidth - 8, rawLeft));
-
-  return createPortal(
-    <button
-      type="button"
-      onMouseDown={(e) => {
-        // Prevent the textarea-or-elsewhere focus shift that would clear the
-        // browser selection before our handler reads it.
-        e.preventDefault();
-        const text = sel.text;
-        onQuote(text);
-        window.getSelection()?.removeAllRanges();
-        setSel(null);
-      }}
-      style={{
-        position: "fixed",
-        top,
-        left,
-        transform: "translateX(-50%)",
-        zIndex: 50,
-      }}
-      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-popover px-3 py-1.5 text-xs font-medium text-popover-foreground shadow-2xl hover:bg-accent"
-    >
-      <Quote className="h-3 w-3" />
-      Quote
-    </button>,
-    document.body
+  return (
+    <div ref={hostRef} className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+      {sel && (
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            // Prevent the textarea-or-elsewhere focus shift that would clear the
+            // browser selection before our handler reads it.
+            e.preventDefault();
+            onQuote(sel.text);
+            window.getSelection()?.removeAllRanges();
+            setSel(null);
+          }}
+          style={{ top: sel.position.top, left: sel.position.left }}
+          className="pointer-events-auto absolute inline-flex -translate-x-1/2 select-none items-center gap-1.5 rounded-md border border-border bg-popover px-3 py-1.5 text-xs font-medium text-popover-foreground shadow-2xl hover:bg-accent"
+        >
+          <Quote className="h-3 w-3" />
+          Quote
+        </button>
+      )}
+    </div>
   );
 }
