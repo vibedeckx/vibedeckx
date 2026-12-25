@@ -116,6 +116,28 @@ describe("RemoteExecutorMonitor", () => {
     expect(h.monitor.getRecentOutput(h.localProcessId)).toBe("building\ndone\n");
   });
 
+  it("keeps only the end of a long-running process's output", async () => {
+    const h = createHarness();
+    h.monitor.watch(h.localProcessId, h.info);
+    const send = (data: string) => h.adapters[0].deliverMessage(JSON.stringify({ type: "pty", data }));
+
+    // ~600k raw characters: several times what is buffered.
+    const line = (i: number) => `\x1B[32mline ${String(i).padStart(6, "0")}\x1B[0m\n`;
+    for (let i = 0; i < 30_000; i++) send(line(i));
+
+    const plain = Array.from({ length: 30_000 }, (_, i) => `line ${String(i).padStart(6, "0")}\n`).join("");
+    expect(h.monitor.getRecentOutput(h.localProcessId)).toBe(plain.slice(-10_000));
+    const { liveOutput } = h.monitor as unknown as { liveOutput: Map<string, { raw: string }> };
+    expect(liveOutput.get(h.localProcessId)!.raw.length).toBeLessThanOrEqual(128 * 1024);
+
+    h.adapters[0].deliverMessage(JSON.stringify({ type: "finished", exitCode: 0 }));
+    await Promise.resolve();
+    expect(h.events).toContainEqual(expect.objectContaining({
+      type: "executor:stopped",
+      tailOutput: plain.slice(-10_000),
+    }));
+  });
+
   it("defers a watch created while offline and attaches it when the server comes online", () => {
     const h = createHarness(false);
 

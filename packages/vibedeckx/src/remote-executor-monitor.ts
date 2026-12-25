@@ -28,6 +28,34 @@ import type { RemoteExecutorInfo } from "./server-types.js";
 /** How many finished processes keep their output tail for status reads. */
 const FINISHED_TAIL_LIMIT = 200;
 
+/** Most characters of (ANSI-stripped) output a reader gets. */
+const OUTPUT_TAIL_CHARS = 10_000;
+
+/**
+ * Raw characters kept per live process. Larger than the tail handed out because
+ * escape sequences are stripped only on read.
+ */
+const LIVE_OUTPUT_CHARS = 64 * 1024;
+
+/**
+ * The end of a running process's output. Bounded because a dev server can print
+ * for days and only its tail is ever read.
+ */
+class OutputTail {
+  private raw = "";
+
+  append(data: string): void {
+    this.raw += data;
+    // Cut at twice the limit, not at the limit, so a stream of small chunks
+    // does not copy the whole buffer for each one.
+    if (this.raw.length > LIVE_OUTPUT_CHARS * 2) this.raw = this.raw.slice(-LIVE_OUTPUT_CHARS);
+  }
+
+  read(): string {
+    return this.raw.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, "").slice(-OUTPUT_TAIL_CHARS);
+  }
+}
+
 export class RemoteExecutorMonitor {
   /**
    * Processes that still need a terminal observation.  This registry is
@@ -39,8 +67,8 @@ export class RemoteExecutorMonitor {
   /** localProcessId → cleanup for the currently-open virtual channel */
   private activeMonitors = new Map<string, () => void>();
 
-  /** localProcessId → output chunks of the currently-open channel. */
-  private liveOutput = new Map<string, string[]>();
+  /** localProcessId → output tail of the currently-open channel. */
+  private liveOutput = new Map<string, OutputTail>();
   /**
    * Output tails of recently finished processes, so a status read right after
    * a run ends still has something to show. Bounded; oldest dropped first.
@@ -102,7 +130,7 @@ export class RemoteExecutorMonitor {
       if (cleanedUp) return;
       cleanedUp = true;
       this.activeMonitors.delete(localProcessId);
-      if (this.liveOutput.get(localProcessId) === outputChunks) this.liveOutput.delete(localProcessId);
+      if (this.liveOutput.get(localProcessId) === output) this.liveOutput.delete(localProcessId);
       if (closeChannel) {
         try { remoteWs.close(); } catch { /* already closed */ }
       }
@@ -110,14 +138,14 @@ export class RemoteExecutorMonitor {
 
     // Collect output so the executor:stopped event can carry a tail (mirrors the
     // log proxy / local ProcessManager behavior).
-    const outputChunks: string[] = [];
-    this.liveOutput.set(localProcessId, outputChunks);
+    const output = new OutputTail();
+    this.liveOutput.set(localProcessId, output);
 
     remoteWs.on("message", (data) => {
       try {
         const parsed = JSON.parse(data.toString());
         if ((parsed.type === "pty" || parsed.type === "stdout" || parsed.type === "stderr") && parsed.data) {
-          outputChunks.push(parsed.data);
+          output.append(parsed.data);
         }
         if (parsed.type === "finished") {
           this.watched.delete(localProcessId);
@@ -131,9 +159,7 @@ export class RemoteExecutorMonitor {
           const eventExitCode = hasKnownExitCode ? parsed.exitCode : 1;
           if (info && !info.stoppedEmitted) {
             info.stoppedEmitted = true;
-            let raw = outputChunks.join("");
-            raw = raw.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, "");
-            const tailOutput = raw.length > 10000 ? raw.slice(-10000) : raw;
+            const tailOutput = output.read();
             this.rememberFinishedTail(localProcessId, tailOutput);
             this.eventBus.emit({
               type: "executor:stopped",
@@ -184,10 +210,7 @@ export class RemoteExecutorMonitor {
    */
   getRecentOutput(localProcessId: string): string | undefined {
     const live = this.liveOutput.get(localProcessId);
-    if (live) {
-      const raw = live.join("").replace(/\x1B\[[0-9;]*[a-zA-Z]/g, "");
-      return raw.length > 10000 ? raw.slice(-10000) : raw;
-    }
+    if (live) return live.read();
     return this.finishedTails.get(localProcessId);
   }
 
