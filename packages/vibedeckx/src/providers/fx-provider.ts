@@ -2,6 +2,7 @@ import type { AgentProvider, AgentInitializationContext, ParsedAgentEvent, Spawn
 import type { ContentPart } from "../agent-types.js";
 import type { CrossRemoteMcpConfig } from "../cross-remote-mcp-config.js";
 import type { SessionToolsMcpConfig } from "../session-tools-mcp.js";
+import { WORKSPACE_INSTRUCTIONS } from "../workspace-instructions.js";
 import { detectAgentBinary } from "../protocol/install-specs.js";
 import { execFile } from "child_process";
 import { buildFxModelsSpawnConfig, buildFxSpawnConfig, parseFxModelsResult } from "../protocol/fx/cli.js";
@@ -166,7 +167,7 @@ export class FxProvider implements AgentProvider {
       state.pending.delete(incoming.id);
       if (method === FX_METHODS.initialize) {
         if (!FxInitializeResultSchema.safeParse(incoming.result).success) return this.fail(state, "fx returned an invalid initialize response (ACP v1 required).");
-        return [{ type: "stdin_write", content: this.request(state, FX_METHODS.newSession, n => buildSessionNew(n, state.options)) }];
+        return [{ type: "stdin_write", content: this.request(state, FX_METHODS.newSession, n => buildSessionNew(n, { systemPrompt: WORKSPACE_INSTRUCTIONS, ...state.options })) }];
       }
       if (method === FX_METHODS.newSession) {
         const result = FxNewResultSchema.safeParse(incoming.result);

@@ -1,3 +1,4 @@
+import { WORKSPACE_INSTRUCTIONS } from "../workspace-instructions.js";
 import { describe, it, expect } from "vitest";
 import { ClaudeCodeProvider } from "./claude-code-provider.js";
 
@@ -297,6 +298,7 @@ describe("ClaudeCodeProvider background-task lifecycle parsing", () => {
 
     const hint = config.args[config.args.indexOf("--append-system-prompt") + 1];
     expect(hint).toContain("mcp__vibedeckx__propose_schedule");
+    expect(hint).toContain(WORKSPACE_INSTRUCTIONS);
   });
 
   it("allowlists and describes only the proposals for a worker's proposals-only config", () => {
@@ -317,7 +319,9 @@ describe("ClaudeCodeProvider background-task lifecycle parsing", () => {
   it("says nothing about scheduling when the session tool is absent", () => {
     // Advertising a tool the session doesn't have would be worse than silence.
     const config = new ClaudeCodeProvider().buildSpawnConfig("/tmp", "edit");
-    expect(config.args).not.toContain("--append-system-prompt");
+    const hint = config.args[config.args.indexOf("--append-system-prompt") + 1];
+    // The workspace rules don't depend on any tool, so they are still there.
+    expect(hint).toBe(WORKSPACE_INSTRUCTIONS);
   });
 
   // The frame shape is the contract with the CLI, verified live against

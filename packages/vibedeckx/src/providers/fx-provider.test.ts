@@ -1,3 +1,4 @@
+import { WORKSPACE_INSTRUCTIONS } from "../workspace-instructions.js";
 import { describe, expect, it, vi } from "vitest";
 import { FxProvider } from "./fx-provider.js";
 import { FX_PLAN_MODE_INSTRUCTIONS } from "../protocol/fx/codec.js";
@@ -22,6 +23,7 @@ describe("FxProvider lifecycle", () => {
     expect(p.formatUserInput("next", "a")).toBe("");
     const newSession = writes(p.parseStdoutLine(response(1, { protocolVersion: 1 }), "a"))[0];
     expect(newSession.params.cwd).toBe("/a");
+    expect(newSession.params).toMatchObject({ systemPrompt: [{ type: "text", text: WORKSPACE_INSTRUCTIONS }], systemPromptMode: "append" });
     const created = p.parseStdoutLine(response(2, { sessionId: "new-native", modes: { currentModeId: "full-access" } }), "a");
     expect(created[0]).toEqual({ type: "native_session_id", id: "new-native" });
     const prompt = writes(created)[0];

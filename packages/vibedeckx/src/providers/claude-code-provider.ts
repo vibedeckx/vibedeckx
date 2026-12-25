@@ -9,6 +9,7 @@ import {
   sessionToolsSystemPromptHint,
   type SessionToolsMcpConfig,
 } from "../session-tools-mcp.js";
+import { WORKSPACE_INSTRUCTIONS } from "../workspace-instructions.js";
 import { detectAgentBinary } from "../protocol/install-specs.js";
 import { claudeAuthSpec } from "../protocol/claude-code/auth.js";
 import { runLineProbe } from "../protocol/shared/line-probe.js";
@@ -86,7 +87,7 @@ export class ClaudeCodeProvider implements AgentProvider {
       Object.keys(mcpServers).length > 0 ? buildClaudeMcpConfigArg(mcpServers) : undefined,
       model,
       sessionToolsMcp ? [...(proposalsOnly ? SESSION_TOOLS_PROPOSAL_NAMES : SESSION_TOOLS_CANONICAL_NAMES)] : undefined,
-      sessionToolsMcp ? sessionToolsSystemPromptHint(proposalsOnly) : undefined,
+      [WORKSPACE_INSTRUCTIONS, ...(sessionToolsMcp ? [sessionToolsSystemPromptHint(proposalsOnly)] : [])].join("\n\n"),
     );
   }
 

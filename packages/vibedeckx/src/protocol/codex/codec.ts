@@ -70,8 +70,13 @@ export function threadStartParamsFor(mode: "plan" | "edit"): { sandbox: SandboxM
   return { sandbox: "danger-full-access", approvalPolicy: "never" };
 }
 
-export function buildThreadStart(id: number, mode: "plan" | "edit"): string {
-  return rpcLine({ id, method: CODEX_CLIENT_METHODS.threadStart, params: threadStartParamsFor(mode) });
+/** `developerInstructions` add to Codex's own base instructions; they don't replace them. */
+export function buildThreadStart(id: number, mode: "plan" | "edit", developerInstructions?: string): string {
+  return rpcLine({
+    id,
+    method: CODEX_CLIENT_METHODS.threadStart,
+    params: { ...threadStartParamsFor(mode), ...(developerInstructions ? { developerInstructions } : {}) },
+  });
 }
 
 export function buildCodexInput(content: string | ContentPart[]): unknown[] {

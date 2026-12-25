@@ -3,6 +3,7 @@ import type { AgentProvider, SpawnConfig, ParsedAgentEvent } from "../agent-prov
 import type { CrossRemoteMcpConfig } from "../cross-remote-mcp-config.js";
 import { canonicalizeSessionToolName, type SessionToolsMcpConfig } from "../session-tools-mcp.js";
 import { qualifiedMcpToolName } from "../protocol/mcp/tool-names.js";
+import { WORKSPACE_INSTRUCTIONS } from "../workspace-instructions.js";
 import { detectAgentBinary } from "../protocol/install-specs.js";
 import { codexAuthSpec, codexErrorHttpStatus, isCodexLoginTransportWarning } from "../protocol/codex/auth.js";
 import { runLineProbe } from "../protocol/shared/line-probe.js";
@@ -589,7 +590,7 @@ export class CodexProvider implements AgentProvider {
     state.pendingRequests.set(id2, CODEX_CLIENT_METHODS.threadStart);
     state.initialized = true;
 
-    return buildInitialize(id1) + buildThreadStart(id2, state.permissionMode);
+    return buildInitialize(id1) + buildThreadStart(id2, state.permissionMode, WORKSPACE_INSTRUCTIONS);
   }
 
   // ============ Task 5.10: formatUserInput — JSON-RPC message construction ============
@@ -614,7 +615,7 @@ export class CodexProvider implements AgentProvider {
       state.pendingRequests.set(id2, CODEX_CLIENT_METHODS.threadStart);
       state.initialized = true;
       state.pendingTurnContent = content;
-      return buildInitialize(id1) + buildThreadStart(id2, state.permissionMode);
+      return buildInitialize(id1) + buildThreadStart(id2, state.permissionMode, WORKSPACE_INSTRUCTIONS);
     }
 
     // Initialized but threadId not yet available (race: user sent message before thread/start responded)

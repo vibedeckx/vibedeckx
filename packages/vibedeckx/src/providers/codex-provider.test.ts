@@ -1,3 +1,4 @@
+import { WORKSPACE_INSTRUCTIONS } from "../workspace-instructions.js";
 import { describe, expect, it } from "vitest";
 import { CodexProvider } from "./codex-provider.js";
 
@@ -229,6 +230,16 @@ describe("CodexProvider", () => {
         toolUseId: "image-1",
       },
     ]);
+  });
+
+  it.each(["getInitializationMessages", "formatUserInput"] as const)("sends the workspace rules on thread/start via %s", (path) => {
+    const provider = new CodexProvider();
+    provider.onSessionCreated("session-1", "edit");
+    const payload = path === "formatUserInput"
+      ? provider.formatUserInput("hello", "session-1")
+      : provider.getInitializationMessages("session-1");
+    const threadStart = payload!.trim().split("\n").map((line) => JSON.parse(line)).find((m) => m.method === "thread/start");
+    expect(threadStart.params.developerInstructions).toBe(WORKSPACE_INSTRUCTIONS);
   });
 
   it("surfaces thread/start's thread.id as native_session_id, before any buffered-turn flush", () => {
