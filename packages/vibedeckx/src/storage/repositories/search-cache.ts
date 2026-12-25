@@ -772,13 +772,31 @@ export const createSearchCacheRepos = (
         ]));
       if (q) cacheBase = cacheBase.where(sql<boolean>`lower(coalesce(c.title, '')) like ${pattern} escape '\\'`);
 
+      const workspaceMatches = kdb.selectFrom("workspace_search_cache as w")
+        .leftJoin("project_remotes as pr", (join) => join
+          .onRef("pr.project_id", "=", "w.project_id")
+          .onRef("pr.remote_server_id", "=", "w.target_id"))
+        .select(["w.project_id", "w.branch"])
+        .where("w.project_id", "in", projectIds)
+        .where("w.deleted_at", "is", null)
+        .where((eb) => eb.or([
+          eb("w.target_id", "=", "local"),
+          eb("pr.id", "is not", null),
+        ]))
+        // One row per workspace, not per machine: a branch checked out on
+        // several remotes is still one workspace, and opening it behaves like
+        // the sidebar row (the project's current remote is left alone).
+        .groupBy(["w.project_id", "w.branch"]);
+
       // Independent reads, issued together: against a remote database they then
-      // cost one round trip instead of five.
-      const [localRows, localFavRows, cacheRows, cacheFavRows, danglingLocal, danglingRemote] = await Promise.all([
+      // cost one round trip instead of six.
+      const [localRows, localFavRows, cacheRows, cacheFavRows, wsRows, danglingLocal, danglingRemote] = await Promise.all([
         localRecent.execute(),
         localFavorites.execute(),
         cacheBase.orderBy("c.last_active_at", "desc").limit(200).execute(),
         cacheBase.where("c.favorited_at", "is not", null).execute(),
+        // Without a query term the result is recents only, which lists no workspaces.
+        q ? workspaceMatches.execute() : [],
         kdb.selectFrom("agent_sessions as s")
           .leftJoin("workspace_checkouts as checkout", "checkout.id", "s.workspace_checkout_id")
           .select(kdb.fn.countAll<number>().as("count"))
@@ -866,22 +884,6 @@ export const createSearchCacheRepos = (
         recency: 0,
       })), limitPerGroup);
 
-      const wsRows = await kdb.selectFrom("workspace_search_cache as w")
-        .leftJoin("project_remotes as pr", (join) => join
-          .onRef("pr.project_id", "=", "w.project_id")
-          .onRef("pr.remote_server_id", "=", "w.target_id"))
-        .select(["w.project_id", "w.branch"])
-        .where("w.project_id", "in", projectIds)
-        .where("w.deleted_at", "is", null)
-        .where((eb) => eb.or([
-          eb("w.target_id", "=", "local"),
-          eb("pr.id", "is not", null),
-        ]))
-        // One row per workspace, not per machine: a branch checked out on
-        // several remotes is still one workspace, and opening it behaves like
-        // the sidebar row (the project's current remote is left alone).
-        .groupBy(["w.project_id", "w.branch"])
-        .execute();
       const workspaces: SearchResultWorkspaceRow[] = rankAndCap(wsRows.map((w) => ({
         item: {
           projectId: w.project_id,
