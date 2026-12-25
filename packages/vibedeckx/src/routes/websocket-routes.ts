@@ -475,8 +475,13 @@ const routes: FastifyPluginAsync = async (fastify) => {
           // Until the history is ready nothing below has registered a `close`
           // handler, and the browser may leave while it is being read back.
           socket.once("close", stopHeartbeat);
-          whenRemoteHistoryReady(sessionId, remoteInfo, cache, fastify.reverseConnectManager, (refilled) => {
+          whenRemoteHistoryReady(sessionId, remoteInfo, cache, fastify.reverseConnectManager, (outcome) => {
             if (socket.readyState !== socket.OPEN) return;
+            if (outcome === "deleted") {
+              socket.send(JSON.stringify({ error: "Session not found" }));
+              socket.close();
+              return;
+            }
             const cacheEntry = cache.getOrCreate(sessionId);
 
             console.log(`[AgentWS] WS connect: cacheEntry for ${sessionId} has messages.length=${cacheEntry.messages.length} finished=${cacheEntry.finished} remoteWsOpen=${!!cache.getRemoteWs(sessionId)}`);
@@ -484,7 +489,7 @@ const routes: FastifyPluginAsync = async (fastify) => {
             // --- Phase 1: Replay cached data to this frontend ---
             // A history just read back is replayed even when empty: the live
             // channel is past its own `Ready`, so nothing else would send one.
-            if (refilled || cacheEntry.messages.length > 0) {
+            if (outcome === "refilled" || cacheEntry.messages.length > 0) {
               const { epochMatches, replayAfter } = resolveRemoteReplayCursor(
                 historyEpoch, cacheEntry.historyEpoch, afterEntryIndex,
               );

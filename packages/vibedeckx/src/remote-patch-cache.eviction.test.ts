@@ -108,6 +108,7 @@ describe("opening an evicted session", () => {
   let sockets: WebSocket[];
   let eventBus: EventBus;
   let reverse: Record<string, unknown>;
+  const updateActivity = vi.fn(async (): Promise<boolean> => true);
 
   beforeEach(async () => {
     channels = [];
@@ -130,7 +131,7 @@ describe("opening an evicted session", () => {
     app.decorate("authEnabled", false);
     app.decorate("storage", {
       remoteServers: { getById: async () => ({ id: "server-1" }) },
-      searchCache: { updateRemoteSessionActivity: async () => true },
+      searchCache: { updateRemoteSessionActivity: updateActivity },
     } as never);
     app.decorate("eventBus", eventBus as never);
     app.decorate("agentSessionManager", { emitBranchActivityIfChanged: vi.fn() } as never);
@@ -143,7 +144,7 @@ describe("opening an evicted session", () => {
     await app.listen({ host: "127.0.0.1", port: 0 });
 
     // A finished turn, streamed once and then evicted. Its channel stays open.
-    connectPersistentRemoteWs(sessionId, remoteInfo, cache, reverse as never, eventBus);
+    connectPersistentRemoteWs(sessionId, remoteInfo, cache, reverse as never, eventBus, undefined, app.storage);
     const live = channels[0].adapter;
     for (const frame of [
       sync(1), entry(0, "question", "user"), entry(1, "answer"), entry(2, "", "turn_end"), ready(1), status("stopped"),
@@ -276,6 +277,47 @@ describe("opening an evicted session", () => {
     for (const frame of [sync(1), entry(0, "question", "user"), entry(1, "answer"), ready(1)]) channels[2].adapter.deliverMessage(frame);
     await vi.waitFor(() => expect(isReady(frames)).toBe(true));
     expect(transcript(frames)).toEqual(["question", "answer"]);
+  });
+
+  it("asks for the whole history after a failed read, whatever the retired connection still had queued", async () => {
+    let releaseWrite!: () => void;
+    updateActivity.mockImplementationOnce(() => new Promise((resolve) => { releaseWrite = () => resolve(true); }));
+    const live = channels[0].adapter;
+    const { frames } = await open();
+    const refill = await refillChannel();
+    // Writing the status holds up the frame behind it.
+    live.deliverMessage(status("stopped"));
+    live.deliverMessage(entry(3, "", "turn_end"));
+
+    refill.deliverClose(1011);
+    await vi.waitFor(() => expect(cache.get(sessionId)!.subscribers.size).toBe(1));
+    releaseWrite();
+    await vi.waitFor(() => expect(cache.get(sessionId)!.latestEntryIndex).toBe(3));
+
+    await vi.waitFor(() => expect(channels).toHaveLength(3), { timeout: 5000 });
+    expect(channels[2].path).toBe(streamPath);
+    for (const frame of [sync(1), entry(0, "question", "user"), entry(1, "answer"), entry(2, "", "turn_end"), entry(3, "", "turn_end"), ready(1)]) {
+      channels[2].adapter.deliverMessage(frame);
+    }
+    await vi.waitFor(() => expect(isReady(frames)).toBe(true));
+    expect(transcript(frames)).toEqual(["question", "answer", "", ""]);
+    expect(cache.get(sessionId)!.coverage).toEqual({ epoch: 1, start: 0 });
+  });
+
+  it("turns away waiting browsers when the session is deleted, without bringing it back", async () => {
+    const first = await open();
+    const refill = await refillChannel();
+    const second = await open();
+    await vi.waitFor(() => expect(cache.get(sessionId)!.refill!.waiters).toHaveLength(2));
+    const closed = [first, second].map(({ socket }) => new Promise((resolve) => socket.once("close", resolve)));
+
+    cache.delete(sessionId);
+
+    await Promise.all(closed);
+    for (const { frames } of [first, second]) expect(frames).toContain(JSON.stringify({ error: "Session not found" }));
+    expect(refill.readyState).toBe(3);
+    expect(cache.get(sessionId)).toBeUndefined();
+    expect(channels).toHaveLength(2);
   });
 
   it("while nobody looks: a reconnect asks only for what is new and still announces a finished turn", async () => {

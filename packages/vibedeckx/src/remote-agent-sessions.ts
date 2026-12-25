@@ -907,6 +907,11 @@ export function connectPersistentRemoteWs(
   storage?: Storage,
   requestedHistory?: { afterEntryIndex?: number; historyEpoch?: number },
 ): void {
+  // Viewers of an evicted session need its history, not just what is new.
+  if (reverseConnectManager?.isConnected(remoteInfo.remoteServerId)
+    && (cache.get(sessionId)?.subscribers.size ?? 0) > 0) {
+    cache.restartHistory(sessionId);
+  }
   const hasCachedData = cache.hasData(sessionId);
   console.log(`[AgentWS] Opening persistent remote WS for ${sessionId} (cached=${hasCachedData})`);
 
@@ -1341,7 +1346,7 @@ export function whenRemoteHistoryReady(
 ): void {
   const entry = cache.get(sessionId);
   if (!entry || entry.history === "present") {
-    onReady(false);
+    onReady("cached");
     return;
   }
   if (entry.refill) {
@@ -1349,9 +1354,10 @@ export function whenRemoteHistoryReady(
     return;
   }
   if (!cache.getRemoteWs(sessionId)) {
-    // No live channel to preserve: connecting from cold streams everything.
-    cache.resetToCold(sessionId);
-    onReady(false);
+    // No live channel to preserve: with a viewer attached, the next connection
+    // streams everything. `finished` would keep it from being re-established.
+    entry.finished = false;
+    onReady("cold");
     return;
   }
 
@@ -1373,11 +1379,12 @@ export function whenRemoteHistoryReady(
     if (settled) return;
     console.warn(`[AgentWS] Reading back evicted history failed for ${sessionId}; reconnecting from cold`);
     settle();
-    const waiters = cache.resetToCold(sessionId);
-    // The live channel only carries what is new. Replace it with a cold
-    // connection, which replays the history first.
+    const waiters = cache.abandonRefill(sessionId);
+    // The live channel only carries what is new. Replace it with a connection
+    // that replays the history first; `finished` would keep it from reopening.
+    entry.finished = false;
     cache.getRemoteWs(sessionId)?.close();
-    for (const waiter of waiters) waiter(false);
+    for (const waiter of waiters) waiter("cold");
   };
 
   channel.on("message", (data) => {

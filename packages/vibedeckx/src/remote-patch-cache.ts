@@ -138,7 +138,7 @@ export interface RemotePatchCacheStats {
   evicted_sessions: number;
   /** Evictions since start. */
   evictions: number;
-  /** Evicted transcripts someone then opened: the reloads eviction caused. */
+  /** Reloads eviction caused. One that fails and starts over counts twice. */
   reopened_after_eviction: number;
   per_session_approx_bytes: { p50: number; p95: number; p99: number; max: number };
 }
@@ -206,8 +206,15 @@ export interface CacheEntry {
   lastViewedAt: number;
 }
 
-/** Told whether the transcript was read back (`true`) or must be streamed cold. */
-export type HistoryWaiter = (refilled: boolean) => void;
+/**
+ * How waiting for a transcript ended:
+ * - `cached`: nothing was evicted; use the cache as it is.
+ * - `refilled`: read back whole.
+ * - `cold`: not available; the next connection streams the whole history.
+ * - `deleted`: the session was deleted meanwhile.
+ */
+export type HistoryOutcome = "cached" | "refilled" | "cold" | "deleted";
+export type HistoryWaiter = (outcome: HistoryOutcome) => void;
 
 interface HistoryRefill {
   pending: Array<{ raw: string; isJsonPatch: boolean }>;
@@ -293,21 +300,31 @@ export class RemotePatchCache {
       this.appendMessage(sessionId, JSON.stringify({ JsonPatch: ConversationPatch.updateStatus(entry.sessionStatus) }), true);
     }
     for (const frame of pending) this.appendMessage(sessionId, frame.raw, frame.isJsonPatch);
-    for (const waiter of waiters) waiter(true);
+    for (const waiter of waiters) waiter("refilled");
   }
 
   /**
-   * Give up on an evicted transcript and make the session look never-cached, so
-   * the next connection streams its whole history. Returns the viewers that
-   * were waiting for a refill; the caller notifies them.
+   * Give up on a refill. The transcript is evicted again rather than empty:
+   * frames of the connection being retired may still be queued, and an evicted
+   * transcript does not collect them. Returns the viewers to notify.
    */
-  resetToCold(sessionId: string): HistoryWaiter[] {
+  abandonRefill(sessionId: string): HistoryWaiter[] {
     const entry = this.cache.get(sessionId);
-    if (!entry || entry.history === "present") return [];
-    if (entry.history === "evicted") this.reopenedAfterEviction++;
+    if (!entry?.refill) return [];
     const waiters = this.endRefill(entry);
-    entry.finished = false;
+    entry.history = "evicted";
     return waiters;
+  }
+
+  /**
+   * Let an evicted transcript collect frames again, from the start. Only for a
+   * connection about to be opened that replays the whole history.
+   */
+  restartHistory(sessionId: string): void {
+    const entry = this.cache.get(sessionId);
+    if (entry?.history !== "evicted") return;
+    this.reopenedAfterEviction++;
+    entry.history = "present";
   }
 
   private endRefill(entry: CacheEntry): HistoryWaiter[] {
@@ -488,7 +505,7 @@ export class RemotePatchCache {
     const refill = entry.refill;
     const waiters = this.endRefill(entry);
     refill?.cancel();
-    for (const waiter of waiters) waiter(true);
+    for (const waiter of waiters) waiter("refilled");
   }
 
   setLastTurnEndEntryIndex(sessionId: string, index: number): void {
@@ -701,5 +718,6 @@ export class RemotePatchCache {
     if (entry.remoteWs) {
       try { entry.remoteWs.close(); } catch { /* ignore */ }
     }
+    for (const waiter of entry.refill?.waiters ?? []) waiter("deleted");
   }
 }
