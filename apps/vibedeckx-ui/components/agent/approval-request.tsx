@@ -93,7 +93,7 @@ export function CommandApprovalUI({ requestId, command, cwd, messageIndex }: Com
         <Button
           onClick={() => handleDecision("accept")}
           disabled={isSubmitting}
-          className="bg-green-600 hover:bg-green-700 text-white"
+          className="border-transparent bg-green-600 hover:bg-green-700 text-white"
           size="sm"
         >
           {isSubmitting && decision === "accept" ? (
@@ -106,7 +106,7 @@ export function CommandApprovalUI({ requestId, command, cwd, messageIndex }: Com
         <Button
           onClick={() => handleDecision("decline")}
           disabled={isSubmitting}
-          variant="destructive"
+          variant="outline"
           size="sm"
         >
           {isSubmitting && decision === "decline" ? (
@@ -231,7 +231,7 @@ export function FileChangeApprovalUI({ requestId, changes, messageIndex }: FileC
         <Button
           onClick={() => handleDecision("accept")}
           disabled={isSubmitting}
-          className="bg-green-600 hover:bg-green-700 text-white"
+          className="border-transparent bg-green-600 hover:bg-green-700 text-white"
           size="sm"
         >
           {isSubmitting && decision === "accept" ? (
@@ -244,7 +244,7 @@ export function FileChangeApprovalUI({ requestId, changes, messageIndex }: FileC
         <Button
           onClick={() => handleDecision("decline")}
           disabled={isSubmitting}
-          variant="destructive"
+          variant="outline"
           size="sm"
         >
           {isSubmitting && decision === "decline" ? (

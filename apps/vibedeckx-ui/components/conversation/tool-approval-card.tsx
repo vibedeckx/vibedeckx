@@ -130,7 +130,7 @@ export function ToolApprovalCard({
             <Button
               onClick={() => decide(true)}
               disabled={pending !== null}
-              className="h-auto min-h-8 min-w-0 whitespace-normal py-1.5 bg-green-600 hover:bg-green-700 text-white"
+              className="h-auto min-h-8 min-w-0 whitespace-normal py-1.5 border-transparent bg-green-600 hover:bg-green-700 text-white"
               size="sm"
             >
               {pending === "approve" ? (
@@ -143,7 +143,7 @@ export function ToolApprovalCard({
             <Button
               onClick={() => decide(false)}
               disabled={pending !== null}
-              variant="destructive"
+              variant="outline"
               className="h-auto min-h-8 min-w-0 whitespace-normal py-1.5"
               size="sm"
             >

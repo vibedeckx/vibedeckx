@@ -145,7 +145,7 @@ export function ExitPlanModeUI({ input, messageIndex }: ExitPlanModeUIProps) {
       <Button
         onClick={handleAccept}
         disabled={isAccepting}
-        className="bg-green-600 hover:bg-green-700 text-white"
+        className="border-transparent bg-green-600 hover:bg-green-700 text-white"
         size="sm"
       >
         {isAccepting ? (

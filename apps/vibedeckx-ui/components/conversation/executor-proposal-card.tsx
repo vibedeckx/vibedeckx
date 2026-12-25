@@ -163,7 +163,7 @@ export function ExecutorProposalCard({ sessionId, approvalId, proposal, resolved
             <Button
               onClick={() => decide(true)}
               disabled={pending !== null || !valid}
-              className="h-auto min-h-8 min-w-0 whitespace-normal py-1.5 bg-green-600 hover:bg-green-700 text-white"
+              className="h-auto min-h-8 min-w-0 whitespace-normal py-1.5 border-transparent bg-green-600 hover:bg-green-700 text-white"
               size="sm"
             >
               {pending === "approve" ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5 mr-1" />}
@@ -172,7 +172,7 @@ export function ExecutorProposalCard({ sessionId, approvalId, proposal, resolved
             <Button
               onClick={() => decide(false)}
               disabled={pending !== null}
-              variant="destructive"
+              variant="outline"
               className="h-auto min-h-8 min-w-0 whitespace-normal py-1.5"
               size="sm"
             >
