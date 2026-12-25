@@ -433,12 +433,13 @@ function findRow(list: HTMLElement | null, id: string): HTMLElement | null {
 }
 
 // Glyph, name, version, auto-update, access, arrow. A wide list spreads its
-// columns out; a tight one drops auto-update, then access (the details still
+// columns out; a tight one drops auto-update (the rest share its room, so the
+// name is not left with a gap after it), then access (the details still
 // have both), then stacks the version under the name.
 const GRID = cn(
   'grid items-center gap-x-3 px-2.5 grid-cols-[32px_minmax(0,1fr)_200px_84px_124px_14px]',
   '@min-[900px]/mlist:gap-x-4 @min-[900px]/mlist:grid-cols-[32px_minmax(0,1.3fr)_minmax(200px,1.1fr)_minmax(84px,0.6fr)_minmax(124px,0.6fr)_14px]',
-  '@max-[800px]/mlist:grid-cols-[32px_minmax(0,1fr)_200px_124px_14px]',
+  '@max-[800px]/mlist:grid-cols-[32px_minmax(0,1.1fr)_minmax(200px,1fr)_minmax(124px,0.7fr)_14px]',
   '@max-[660px]/mlist:grid-cols-[32px_minmax(0,1fr)_200px_14px]',
   '@max-[480px]/mlist:grid-cols-[32px_minmax(0,1fr)_14px]',
 );
