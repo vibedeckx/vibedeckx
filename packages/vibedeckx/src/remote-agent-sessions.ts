@@ -980,7 +980,9 @@ export function connectPersistentRemoteWs(
     // (it arrives every 30s on every open stream).
     if ("keepalive" in parsed) return;
 
-    // DEBUG: trace every message arriving from remote, with status-patch detail
+    // Trace lifecycle frames only. Entry patches arrive many times a second per
+    // running session, and a synchronous log line for each is a real share of
+    // the hub's event loop.
     const kind = "JsonPatch" in parsed ? "JsonPatch"
       : "finished" in parsed ? "finished"
       : "taskCompleted" in parsed ? "taskCompleted"
@@ -995,8 +997,6 @@ export function connectPersistentRemoteWs(
       const statusOp = ops.find(o => o.path === "/status");
       if (statusOp) {
         console.log(`[AgentWS:remote→local] ${sessionId} /status patch:`, statusOp.value?.content);
-      } else {
-        console.log(`[AgentWS:remote→local] ${sessionId} JsonPatch paths:`, ops.map(o => o.path));
       }
     } else {
       console.log(`[AgentWS:remote→local] ${sessionId} ${kind}`);
