@@ -1,7 +1,5 @@
-import { execFileSync } from "child_process";
 import type { ReviewSpan, Storage } from "../storage/types.js";
-
-const MAX_BUFFER = 10 * 1024 * 1024;
+import { GitTimeoutError, logIfSlow, rethrowGitTimeout, runGitSync } from "./git-exec.js";
 
 /** Sentinel content hash for a path that does not exist at a boundary. */
 export const ABSENT = "absent";
@@ -10,16 +8,6 @@ export interface SnapshotState {
   head: string;
   /** path -> git blob sha of the uncommitted content, or ABSENT for a deletion. */
   dirty: Record<string, string>;
-}
-
-function git(cwd: string, args: string[], input?: string): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf-8",
-    maxBuffer: MAX_BUFFER,
-    input,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
 }
 
 /**
@@ -46,23 +34,25 @@ function chunk<T>(items: T[], size: number): T[][] {
  * read as "not dirty" downstream and quietly drop a changed file from the
  * review scope, which is worse than degrading to no scope at all. The
  * per-path retry only exists to surface which path a batch failure came from.
+ * A timeout is not retried: hundreds of paths would each wait it out again.
  */
 function hashObjects(worktreePath: string, paths: string[]): Map<string, string> {
   const hashes = new Map<string, string>();
   for (const batch of chunk(paths, PATHS_PER_BATCH)) {
     let shas: string[] = [];
     try {
-      shas = git(worktreePath, ["hash-object", "--", ...batch])
+      shas = runGitSync(worktreePath, ["hash-object", "--", ...batch])
         .split("\n")
         .map((l) => l.trim())
         .filter(Boolean);
-    } catch {
+    } catch (err) {
+      rethrowGitTimeout(err);
       shas = [];
     }
     if (shas.length !== batch.length) {
       // Batch failed, or git returned a line count we can't align with the
       // arguments. Redo it one path at a time; the offending path throws.
-      for (const p of batch) hashes.set(p, git(worktreePath, ["hash-object", "--", p]).trim());
+      for (const p of batch) hashes.set(p, runGitSync(worktreePath, ["hash-object", "--", p]).trim());
       continue;
     }
     batch.forEach((p, i) => hashes.set(p, shas[i]!));
@@ -77,8 +67,12 @@ function hashObjects(worktreePath: string, paths: string[]): Map<string, string>
  * Returns null on any git failure (no commits, not a repo) — callers degrade.
  */
 export function captureSnapshot(worktreePath: string): SnapshotState | null {
+  return logIfSlow("turn snapshot", worktreePath, () => takeSnapshot(worktreePath));
+}
+
+function takeSnapshot(worktreePath: string): SnapshotState | null {
   try {
-    const head = git(worktreePath, ["rev-parse", "HEAD"]).trim();
+    const head = runGitSync(worktreePath, ["rev-parse", "HEAD"]).trim();
     const dirty: Record<string, string> = {};
 
     // Tracked changes vs HEAD (staged + unstaged), no rename detection.
@@ -90,7 +84,7 @@ export function captureSnapshot(worktreePath: string): SnapshotState | null {
     // double-quote, backslash, tab, or newline is still git-quoted
     // regardless of this setting — accepted as far rarer than accented
     // filenames.
-    const nameStatus = git(worktreePath, [
+    const nameStatus = runGitSync(worktreePath, [
       "-c",
       "core.quotepath=false",
       "diff",
@@ -110,7 +104,7 @@ export function captureSnapshot(worktreePath: string): SnapshotState | null {
     }
 
     // Untracked files (never added) — always additions.
-    const untracked = git(worktreePath, [
+    const untracked = runGitSync(worktreePath, [
       "-c",
       "core.quotepath=false",
       "ls-files",
@@ -125,7 +119,10 @@ export function captureSnapshot(worktreePath: string): SnapshotState | null {
     for (const [p, sha] of hashObjects(worktreePath, toHash)) dirty[p] = sha;
 
     return { head, dirty };
-  } catch {
+  } catch (err) {
+    if (err instanceof GitTimeoutError) {
+      console.warn(`[ReviewSnapshot] snapshot of ${worktreePath} skipped: ${err.message}`);
+    }
     return null;
   }
 }
@@ -133,8 +130,9 @@ export function captureSnapshot(worktreePath: string): SnapshotState | null {
 /** Blob sha of `path` at `head`, or ABSENT if it does not exist there. */
 function blobShaOrAbsent(worktreePath: string, head: string, filePath: string): string {
   try {
-    return git(worktreePath, ["rev-parse", `${head}:${filePath}`]).trim();
-  } catch {
+    return runGitSync(worktreePath, ["rev-parse", `${head}:${filePath}`]).trim();
+  } catch (err) {
+    rethrowGitTimeout(err);
     return ABSENT;
   }
 }
@@ -153,7 +151,8 @@ const BATCH_CHECK_FOUND = /^([0-9a-f]{40,64}) [a-z]+ \d+$/;
  * output doesn't line up falls back the same way. ABSENT is a legitimate
  * answer here (the file didn't exist at that boundary), so unlike hashObjects
  * a failure degrades rather than throws — exactly what the per-file
- * blobShaOrAbsent already did.
+ * blobShaOrAbsent already did. A timeout is the exception and throws: it says
+ * nothing about whether the file existed.
  */
 function blobShasAt(worktreePath: string, head: string, paths: string[]): Map<string, string> {
   const out = new Map<string, string>();
@@ -166,10 +165,11 @@ function blobShasAt(worktreePath: string, head: string, paths: string[]): Map<st
     let lines: string[] = [];
     try {
       const stdin = batch.map((p) => `${head}:${p}`).join("\n") + "\n";
-      lines = git(worktreePath, ["cat-file", "--batch-check"], stdin)
+      lines = runGitSync(worktreePath, ["cat-file", "--batch-check"], { input: stdin })
         .split("\n")
         .filter((l) => l.length > 0);
-    } catch {
+    } catch (err) {
+      rethrowGitTimeout(err);
       lines = [];
     }
     if (lines.length !== batch.length) {
@@ -196,12 +196,20 @@ export function computeScope(
   end: SnapshotState,
   worktreePath: string,
 ): { changedFiles: string[]; startHead: string } {
+  return logIfSlow("review scope", worktreePath, () => diffSnapshots(start, end, worktreePath));
+}
+
+function diffSnapshots(
+  start: SnapshotState,
+  end: SnapshotState,
+  worktreePath: string,
+): { changedFiles: string[]; startHead: string } {
   const candidates = new Set<string>();
 
   if (start.head !== end.head) {
     // -c core.quotepath=false: see captureSnapshot's name-status call above —
     // same rationale, this is another git call that emits paths.
-    const committed = git(worktreePath, [
+    const committed = runGitSync(worktreePath, [
       "-c",
       "core.quotepath=false",
       "diff",
@@ -242,7 +250,8 @@ export function computeScope(
  *
  * `captured` lets a caller that already snapshotted this worktree moments ago
  * hand the result over instead of walking it again — see the reviewer spawn in
- * WorkflowEngine.startAdhocReview.
+ * WorkflowEngine.startAdhocReview. Null means that capture failed; it is not
+ * tried again, so a hung git is waited out once.
  */
 export async function recordTurnSnapshot(
   storage: Storage,
@@ -252,7 +261,7 @@ export async function recordTurnSnapshot(
   captured?: SnapshotState | null,
 ): Promise<void> {
   try {
-    const snap = captured ?? captureSnapshot(worktreePath);
+    const snap = captured === undefined ? captureSnapshot(worktreePath) : captured;
     if (!snap) return;
     await storage.turnSnapshots.create({
       session_id: sessionId,

@@ -1,4 +1,4 @@
-import { execFile } from "child_process";
+import { execFile, execFileSync } from "child_process";
 import { promisify } from "util";
 
 const execFileAsync = promisify(execFile);
@@ -52,4 +52,51 @@ export async function runGit(cwd: string, args: string[], timeoutMs = GIT_TIMEOU
 /** For catch blocks that read a git failure as "no": let a timeout through instead. */
 export function rethrowGitTimeout(err: unknown): void {
   if (err instanceof GitTimeoutError) throw err;
+}
+
+/**
+ * Run a read-only git command synchronously, with a timeout. It blocks the
+ * event loop, so prefer runGit; this is for callers that rely on nothing else
+ * running meanwhile (a turn snapshot must not pick up the next turn's edits).
+ * The timeout turns a hung git into an ordinary failure instead of a worker
+ * that never comes back. Not for commands that modify the repository: the
+ * timeout would stop them halfway.
+ */
+export function runGitSync(
+  cwd: string,
+  args: string[],
+  opts: { input?: string; timeoutMs?: number } = {},
+): string {
+  const timeoutMs = opts.timeoutMs ?? GIT_TIMEOUT_MS;
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf-8",
+      maxBuffer: MAX_BUFFER,
+      input: opts.input,
+      timeout: timeoutMs,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT") {
+      throw new GitTimeoutError(args, timeoutMs);
+    }
+    throw err;
+  }
+}
+
+/** Synchronous git work longer than this is logged: it stalled the whole process. */
+export const SLOW_SYNC_GIT_MS = 1_000;
+
+/** Run `work` (synchronous git calls) and log it when it was slow. */
+export function logIfSlow<T>(label: string, cwd: string, work: () => T): T {
+  const startedAt = performance.now();
+  try {
+    return work();
+  } finally {
+    const ms = Math.round(performance.now() - startedAt);
+    if (ms >= SLOW_SYNC_GIT_MS) {
+      console.warn(`[SlowGit] ${label} blocked the event loop for ${ms}ms in ${cwd}`);
+    }
+  }
 }

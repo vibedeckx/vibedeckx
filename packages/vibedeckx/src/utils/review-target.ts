@@ -1,16 +1,5 @@
-import { execFileSync } from "child_process";
 import { createHash } from "crypto";
-
-const MAX_BUFFER = 10 * 1024 * 1024;
-
-function git(cwd: string, args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf-8",
-    maxBuffer: MAX_BUFFER,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-}
+import { GitTimeoutError, logIfSlow, runGitSync } from "./git-exec.js";
 
 /**
  * Lightweight capture of the workspace state at review time (spec §3.3).
@@ -26,18 +15,25 @@ export interface ReviewTarget {
 }
 
 export function captureReviewTarget(worktreePath: string): ReviewTarget {
+  return logIfSlow("review target", worktreePath, () => readReviewTarget(worktreePath));
+}
+
+function readReviewTarget(worktreePath: string): ReviewTarget {
   try {
-    const baseHead = git(worktreePath, ["rev-parse", "HEAD"]).trim();
-    const diff = git(worktreePath, ["diff"]);
-    const status = git(worktreePath, ["status", "--porcelain"]);
+    const baseHead = runGitSync(worktreePath, ["rev-parse", "HEAD"]).trim();
+    const diff = runGitSync(worktreePath, ["diff"]);
+    const status = runGitSync(worktreePath, ["status", "--porcelain"]);
     const diffDigest = createHash("sha256")
       .update(diff)
       .update("\0")
       .update(status)
       .digest("hex");
-    const diffStat = git(worktreePath, ["diff", "--shortstat"]).trim() || null;
+    const diffStat = runGitSync(worktreePath, ["diff", "--shortstat"]).trim() || null;
     return { baseHead, diffDigest, diffStat, capturedAt: Date.now() };
-  } catch {
+  } catch (err) {
+    if (err instanceof GitTimeoutError) {
+      console.warn(`[ReviewTarget] capture of ${worktreePath} skipped: ${err.message}`);
+    }
     return {
       baseHead: null,
       diffDigest: null,
