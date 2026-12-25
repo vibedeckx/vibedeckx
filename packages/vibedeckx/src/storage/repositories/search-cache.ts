@@ -703,10 +703,10 @@ export const createSearchCacheRepos = (
           ),
         ]));
       if (q) localBase = localBase.where(sql<boolean>`lower(coalesce(s.title, '')) like ${pattern} escape '\\'`);
-      const localRows = await localBase.orderBy("s.updated_at", "desc").limit(200).execute();
+      const localRecent = localBase.orderBy("s.updated_at", "desc").limit(200);
       // Favorites are exempt from the recency window: the contract includes
       // ALL favorited sessions, and favorites are inherently few — no cap.
-      const localFavRows = await localBase.where("s.favorited_at", "is not", null).execute();
+      const localFavorites = localBase.where("s.favorited_at", "is not", null);
 
       // ---- remote sessions (session_search_cache) ------------------------
       // Self-heal: a cache row for a non-local target ONLY surfaces while a
@@ -771,10 +771,14 @@ export const createSearchCacheRepos = (
           ]),
         ]));
       if (q) cacheBase = cacheBase.where(sql<boolean>`lower(coalesce(c.title, '')) like ${pattern} escape '\\'`);
-      const cacheRows = await cacheBase.orderBy("c.last_active_at", "desc").limit(200).execute();
-      const cacheFavRows = await cacheBase.where("c.favorited_at", "is not", null).execute();
 
-      const [danglingLocal, danglingRemote] = await Promise.all([
+      // Independent reads, issued together: against a remote database they then
+      // cost one round trip instead of five.
+      const [localRows, localFavRows, cacheRows, cacheFavRows, danglingLocal, danglingRemote] = await Promise.all([
+        localRecent.execute(),
+        localFavorites.execute(),
+        cacheBase.orderBy("c.last_active_at", "desc").limit(200).execute(),
+        cacheBase.where("c.favorited_at", "is not", null).execute(),
         kdb.selectFrom("agent_sessions as s")
           .leftJoin("workspace_checkouts as checkout", "checkout.id", "s.workspace_checkout_id")
           .select(kdb.fn.countAll<number>().as("count"))

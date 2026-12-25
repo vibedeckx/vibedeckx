@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
@@ -36,6 +36,26 @@ describe("search refresh", () => {
     await storage.projects.create({ id: "p2", name: "local-proj", path: "/tmp/p2" });
     targets = await listSearchTargets(storage);
     expect(targets.map((t) => t.targetId)).toEqual([serverId]);
+  });
+
+  it("listSearchTargets: reads every project's machines in one query", async () => {
+    const second = await storage.remoteServers.create({ name: "W2", url: "http://w2" });
+    for (const id of ["p2", "p3"]) {
+      await storage.projects.create({ id, name: id, path: null });
+      await storage.projectRemotes.add({ project_id: id, remote_server_id: second.id, remote_path: `/${id}` });
+    }
+    await storage.projectRemotes.add({ project_id: "p2", remote_server_id: serverId, remote_path: "/p2-w1", sort_order: 1 });
+    const list = vi.spyOn(storage.projectRemotes, "listByProjects");
+    const single = vi.spyOn(storage.projectRemotes, "getByProject");
+
+    const targets = await listSearchTargets(storage);
+
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(single).not.toHaveBeenCalled();
+    const projectOrder = (await storage.projects.getAll()).map((p) => p.id);
+    expect([...new Set(targets.map((t) => t.projectId))]).toEqual(projectOrder);
+    expect(targets.filter((t) => t.projectId === "p2").map((t) => t.remote.remotePath)).toEqual(["/p2", "/p2-w1"]);
+    expect(targets).toHaveLength(4);
   });
 
   it("fetches due targets and applies snapshots", async () => {

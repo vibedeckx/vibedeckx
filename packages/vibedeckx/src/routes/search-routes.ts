@@ -248,8 +248,10 @@ const searchRoutes: FastifyPluginAsync = async (fastify) => {
       const query = (req.query.q ?? "").slice(0, 256);
       const parsed = parseInt(req.query.limitPerGroup ?? "10", 10);
       const limitPerGroup = Math.min(Math.max(Number.isNaN(parsed) ? 10 : parsed, 1), 50);
-      const results = await fastify.storage.searchCache.search({ userId, query, limitPerGroup });
-      const cacheState = await currentCacheState(userId);
+      const [results, cacheState] = await Promise.all([
+        fastify.storage.searchCache.search({ userId, query, limitPerGroup }),
+        currentCacheState(userId),
+      ]);
       return reply.code(200).send({ ...results, cacheState });
     },
   );

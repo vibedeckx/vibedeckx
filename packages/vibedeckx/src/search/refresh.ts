@@ -14,21 +14,19 @@ export interface SearchTarget {
 
 export async function listSearchTargets(storage: Storage, userId?: string): Promise<SearchTarget[]> {
   const projects = await storage.projects.getAll(userId);
-  const targets: SearchTarget[] = [];
-  for (const p of projects) {
-    const remotes = await storage.projectRemotes.getByProject(p.id);
-    for (const r of remotes) {
-      targets.push({
-        projectId: p.id,
-        targetId: r.remote_server_id,
-        remote: {
-          serverId: r.remote_server_id,
-          remotePath: r.remote_path,
-        },
-      });
-    }
+  const remotes = await storage.projectRemotes.listByProjects(projects.map((p) => p.id));
+  const remotesByProject = new Map<string, typeof remotes>();
+  for (const r of remotes) {
+    const group = remotesByProject.get(r.project_id);
+    if (group) group.push(r);
+    else remotesByProject.set(r.project_id, [r]);
   }
-  return targets;
+  // Walk the projects, not the rows, to keep the project list's own order.
+  return projects.flatMap((p) => (remotesByProject.get(p.id) ?? []).map((r) => ({
+    projectId: p.id,
+    targetId: r.remote_server_id,
+    remote: { serverId: r.remote_server_id, remotePath: r.remote_path },
+  })));
 }
 
 export function computeCacheState(
