@@ -4,7 +4,7 @@ import { generateConversationTitle, snippetTitleFromSource } from "./utils/conve
 import type { AgentMessage } from "./agent-types.js";
 import type { RemoteReviewerCreationIntent, RemoteSessionActivityUpdateResult, RemoteSessionCreationIntent, ReviewSpan, Storage, WorkflowRun } from "./storage/types.js";
 import type { RemoteSessionInfo } from "./server-types.js";
-import type { RemotePatchCache } from "./remote-patch-cache.js";
+import type { HistoryWaiter, RemotePatchCache } from "./remote-patch-cache.js";
 import type { AgentSessionManager } from "./agent-session-manager.js";
 import type { ReverseConnectManager } from "./reverse-connect-manager.js";
 import { WebSocket } from "ws";
@@ -920,6 +920,9 @@ export function connectPersistentRemoteWs(
 
   const channelId = randomUUID();
   const cachedHead = cache.get(sessionId);
+  // Nobody is viewing an evicted session: ask only for what is new, to keep the
+  // indices current, rather than pulling its whole history to throw it away.
+  const evicted = cachedHead?.history === "evicted";
   const upstreamEpoch = requestedHistory?.historyEpoch ?? cachedHead?.historyEpoch ?? undefined;
   const upstreamAfter = requestedHistory?.afterEntryIndex ?? (
     upstreamEpoch !== undefined ? cachedHead?.lastTurnEndEntryIndex ?? undefined : undefined
@@ -933,7 +936,7 @@ export function connectPersistentRemoteWs(
   // from index 0. Costs one full replay per session per cold start; the cache
   // would have grown to that size anyway as the session continued, since every
   // live frame is retained.
-  if (hasCachedData && upstreamEpoch !== undefined && upstreamAfter !== undefined) {
+  if ((hasCachedData || evicted) && upstreamEpoch !== undefined && upstreamAfter !== undefined) {
     upstreamParams.set("after", String(upstreamAfter));
     upstreamParams.set("epoch", String(upstreamEpoch));
   }
@@ -949,7 +952,7 @@ export function connectPersistentRemoteWs(
   // `upstreamAfter`, so raising the bound here would claim what we never asked
   // for. Declared from the REQUEST, not the response — a bounded replay that
   // returns nothing still leaves everything below the cursor unknown.
-  if (!hasCachedData) {
+  if (!hasCachedData && !evicted) {
     cache.declareCoverage(sessionId, { epoch: upstreamEpoch ?? null, start: 0 });
   }
 
@@ -1213,6 +1216,7 @@ export function connectPersistentRemoteWs(
     // `store.patches`, which is exactly that sequence (see entryPatchCount).
     const replayBuffer: string[] = [];
     let syncing = true;
+    cache.setSyncing(sessionId, true);
 
     remoteWs.on("message", (data) => {
       const raw = data.toString();
@@ -1227,6 +1231,7 @@ export function connectPersistentRemoteWs(
       if ("Ready" in parsed) {
         // Remote finished replay — reconcile
         syncing = false;
+        cache.setSyncing(sessionId, false);
         const currentEntry = cache.get(sessionId)!;
         const cachedSeq = entryPatchFrames(currentEntry.messages);
         const extendsCache = !usesBoundedReplay && isSequencePrefix(cachedSeq, replayBuffer);
@@ -1309,10 +1314,100 @@ export function connectPersistentRemoteWs(
     clearInterval(pingInterval);
     // Don't reconnect if the cache entry was deleted or the session is finished
     if (!cache.releaseRemoteWs(sessionId, remoteWs as unknown as WebSocket)) return;
+    cache.setSyncing(sessionId, false);
     if (cache.get(sessionId)?.finished) return;
 
     scheduleRemoteReconnect(sessionId, remoteInfo, cache, reverseConnectManager, eventBus, agentSessionManager, storage);
   });
+}
+
+/**
+ * Call `onReady` once the session's cached transcript can be replayed: at once
+ * unless it was evicted, in which case it is read back from the worker first.
+ *
+ * The read uses a second, short-lived channel. The session's own channel stays
+ * the only source of live events throughout, so a turn that finishes during the
+ * read is neither missed nor announced twice.
+ *
+ * `onReady` runs synchronously with the transcript becoming available, so the
+ * caller can replay and subscribe with no live frame slipping in between.
+ */
+export function whenRemoteHistoryReady(
+  sessionId: string,
+  remoteInfo: RemoteSessionInfo,
+  cache: RemotePatchCache,
+  reverseConnectManager: ReverseConnectManager,
+  onReady: HistoryWaiter,
+): void {
+  const entry = cache.get(sessionId);
+  if (!entry || entry.history === "present") {
+    onReady(false);
+    return;
+  }
+  if (entry.refill) {
+    entry.refill.waiters.push(onReady);
+    return;
+  }
+  if (!cache.getRemoteWs(sessionId)) {
+    // No live channel to preserve: connecting from cold streams everything.
+    cache.resetToCold(sessionId);
+    onReady(false);
+    return;
+  }
+
+  const { remoteServerId, remoteSessionId } = remoteInfo;
+  const channelId = randomUUID();
+  const channel = new VirtualWsAdapter(
+    (data) => reverseConnectManager.sendChannelData(remoteServerId, channelId, data),
+    () => reverseConnectManager.closeChannel(remoteServerId, channelId),
+  );
+  let replay: string[] = [];
+  let epoch: number | null = null;
+  let settled = false;
+
+  const settle = () => {
+    settled = true;
+    channel.close();
+  };
+  const fail = () => {
+    if (settled) return;
+    console.warn(`[AgentWS] Reading back evicted history failed for ${sessionId}; reconnecting from cold`);
+    settle();
+    const waiters = cache.resetToCold(sessionId);
+    // The live channel only carries what is new. Replace it with a cold
+    // connection, which replays the history first.
+    cache.getRemoteWs(sessionId)?.close();
+    for (const waiter of waiters) waiter(false);
+  };
+
+  channel.on("message", (data) => {
+    if (settled) return;
+    const raw = data.toString();
+    const parsed = tryParseWsMessage(raw);
+    if (!parsed) return;
+    if ("HistorySync" in parsed) {
+      // Sent first, and again if the session restarts under the read.
+      replay = [];
+      const sync = parsed.HistorySync as { historyEpoch?: unknown };
+      if (typeof sync.historyEpoch === "number" && Number.isInteger(sync.historyEpoch)) epoch = sync.historyEpoch;
+    } else if (isEntryPatchFrame(parsed)) {
+      replay.push(raw);
+    } else if ("Ready" in parsed) {
+      settle();
+      cache.completeRefill(sessionId, replay, epoch);
+    } else if ("error" in parsed) {
+      fail();
+    }
+  });
+  channel.on("error", fail);
+  channel.on("close", fail);
+
+  console.log(`[AgentWS] Reading back evicted history for ${sessionId}`);
+  cache.beginRefill(sessionId, settle, onReady);
+  reverseConnectManager.setChannelAdapter(remoteServerId, channelId, channel);
+  reverseConnectManager.openVirtualChannel(
+    remoteServerId, channelId, `/api/agent-sessions/${encodeURIComponent(remoteSessionId)}/stream`,
+  );
 }
 
 /**

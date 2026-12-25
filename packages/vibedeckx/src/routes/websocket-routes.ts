@@ -10,7 +10,7 @@ import {
 } from "./executor-stream-handlers.js";
 import type { AgentWsInput } from "../agent-types.js";
 import { userOwnsProcess, userOwnsSession, verifyWsToken, authenticateWs, processOwnerScope } from "./ws-authz.js";
-import { connectPersistentRemoteWs, ensureRemoteAgentStream } from "../remote-agent-sessions.js";
+import { connectPersistentRemoteWs, ensureRemoteAgentStream, whenRemoteHistoryReady } from "../remote-agent-sessions.js";
 import { reconcileRemoteLiveness, type AliveAnswerSession } from "../remote-liveness-reconcile.js";
 import { proxyToRemoteAuto } from "../utils/remote-proxy.js";
 import { coverageAdmitsReplay } from "../remote-patch-cache.js";
@@ -472,114 +472,122 @@ const routes: FastifyPluginAsync = async (fastify) => {
           }
 
           const cache = fastify.remotePatchCache;
-          const cacheEntry = cache.getOrCreate(sessionId);
+          // Until the history is ready nothing below has registered a `close`
+          // handler, and the browser may leave while it is being read back.
+          socket.once("close", stopHeartbeat);
+          whenRemoteHistoryReady(sessionId, remoteInfo, cache, fastify.reverseConnectManager, (refilled) => {
+            if (socket.readyState !== socket.OPEN) return;
+            const cacheEntry = cache.getOrCreate(sessionId);
 
-          console.log(`[AgentWS] WS connect: cacheEntry for ${sessionId} has messages.length=${cacheEntry.messages.length} finished=${cacheEntry.finished} remoteWsOpen=${!!cache.getRemoteWs(sessionId)}`);
+            console.log(`[AgentWS] WS connect: cacheEntry for ${sessionId} has messages.length=${cacheEntry.messages.length} finished=${cacheEntry.finished} remoteWsOpen=${!!cache.getRemoteWs(sessionId)}`);
 
-          // --- Phase 1: Replay cached data to this frontend ---
-          if (cacheEntry.messages.length > 0) {
-            const { epochMatches, replayAfter } = resolveRemoteReplayCursor(
-              historyEpoch, cacheEntry.historyEpoch, afterEntryIndex,
-            );
-            console.log(`[AgentWS] Replaying cached msgs for ${sessionId} after=${replayAfter}`);
-            // OBSERVE-ONLY (Phase A). The `Ready` sent at the end of this replay
-            // tells the browser its history is complete; when coverage does not
-            // reach the client's cursor that claim is unprovable and any gap is
-            // silent — nothing refetches, because the client believes it synced.
-            // Behaviour is deliberately unchanged: withholding `Ready` without a
-            // backfill path would strand the browser in its replay state.
-            if (!coverageAdmitsReplay(cacheEntry.coverage, historyEpoch, afterEntryIndex)) {
-              console.warn(
-                `[AgentWS] COVERAGE GAP ${sessionId}: client needs from ` +
-                `${(afterEntryIndex ?? -1) + 1} (epoch=${historyEpoch ?? "-"}), cache covers from ` +
-                `${cacheEntry.coverage?.start ?? "unknown"} (epoch=${cacheEntry.coverage?.epoch ?? "-"}), ` +
-                `frames=${cacheEntry.messages.length}, entriesLatest=${cacheEntry.latestEntryIndex ?? "-"} ` +
-                `— Ready will be sent anyway`,
+            // --- Phase 1: Replay cached data to this frontend ---
+            // A history just read back is replayed even when empty: the live
+            // channel is past its own `Ready`, so nothing else would send one.
+            if (refilled || cacheEntry.messages.length > 0) {
+              const { epochMatches, replayAfter } = resolveRemoteReplayCursor(
+                historyEpoch, cacheEntry.historyEpoch, afterEntryIndex,
+              );
+              console.log(`[AgentWS] Replaying cached msgs for ${sessionId} after=${replayAfter}`);
+              // OBSERVE-ONLY (Phase A). The `Ready` sent at the end of this replay
+              // tells the browser its history is complete; when coverage does not
+              // reach the client's cursor that claim is unprovable and any gap is
+              // silent — nothing refetches, because the client believes it synced.
+              // Behaviour is deliberately unchanged: withholding `Ready` without a
+              // backfill path would strand the browser in its replay state.
+              if (!coverageAdmitsReplay(cacheEntry.coverage, historyEpoch, afterEntryIndex)) {
+                console.warn(
+                  `[AgentWS] COVERAGE GAP ${sessionId}: client needs from ` +
+                  `${(afterEntryIndex ?? -1) + 1} (epoch=${historyEpoch ?? "-"}), cache covers from ` +
+                  `${cacheEntry.coverage?.start ?? "unknown"} (epoch=${cacheEntry.coverage?.epoch ?? "-"}), ` +
+                  `frames=${cacheEntry.messages.length}, entriesLatest=${cacheEntry.latestEntryIndex ?? "-"} ` +
+                  `— Ready will be sent anyway`,
+                );
+              }
+              try {
+                socket.send(JSON.stringify({
+                  HistorySync: {
+                    historyEpoch: cacheEntry.historyEpoch ?? historyEpoch ?? 0,
+                    reset: !epochMatches,
+                  },
+                }));
+              } catch { /* client gone */ }
+              // Live background-task snapshot, held last-value rather than in
+              // `messages` (see CacheEntry.backgroundTasks). Without this a
+              // reload during a long-running background task shows an empty bar
+              // while the task is still running — the case the bar exists for.
+              // Sent before the replay for the same reason the worker sends it
+              // first (agent-session-manager.subscribe): it is a standalone
+              // snapshot, so making it wait out the transcript only delays the
+              // bar.
+              if (cacheEntry.backgroundTasks !== null) {
+                try { socket.send(cacheEntry.backgroundTasks); } catch { /* client gone */ }
+              }
+              for (const raw of cacheEntry.messages) {
+                if (replayAfter >= 0) {
+                  try {
+                    const parsed = JSON.parse(raw) as { JsonPatch?: Array<{ path?: string }> };
+                    if (Array.isArray(parsed.JsonPatch)) {
+                      const indices = parsed.JsonPatch.flatMap((op) => {
+                        const match = op.path?.match(/^\/entries\/(\d+)$/);
+                        return match ? [Number(match[1])] : [];
+                      });
+                      if (indices.length > 0 && indices.every((index) => index <= replayAfter)) continue;
+                    }
+                  } catch { /* non-patch cached frame */ }
+                }
+                try { socket.send(raw); } catch { /* client gone */ }
+              }
+              try { socket.send(JSON.stringify({ Ready: true, historyEpoch: cacheEntry.historyEpoch ?? undefined })); } catch { /* client gone */ }
+
+              if (cacheEntry.finished) {
+                try { socket.send(JSON.stringify({ finished: true })); } catch { /* noop */ }
+                cache.addSubscriber(sessionId, socket);
+                socket.on("close", () => {
+                  stopHeartbeat();
+                  cache.removeSubscriber(sessionId, socket);
+                });
+                return;
+              }
+            }
+
+            // --- Phase 2: Ensure persistent remote WS ---
+            cache.addSubscriber(sessionId, socket);
+
+            const existingRemoteWs = cache.getRemoteWs(sessionId);
+            if (!existingRemoteWs && !cache.isReconnecting(sessionId)) {
+              // Need to open a new persistent remote WS
+              connectPersistentRemoteWs(
+                sessionId, remoteInfo, cache, fastify.reverseConnectManager,
+                fastify.eventBus, fastify.agentSessionManager, fastify.storage,
+                { afterEntryIndex, historyEpoch },
               );
             }
-            try {
-              socket.send(JSON.stringify({
-                HistorySync: {
-                  historyEpoch: cacheEntry.historyEpoch ?? historyEpoch ?? 0,
-                  reset: !epochMatches,
-                },
-              }));
-            } catch { /* client gone */ }
-            // Live background-task snapshot, held last-value rather than in
-            // `messages` (see CacheEntry.backgroundTasks). Without this a
-            // reload during a long-running background task shows an empty bar
-            // while the task is still running — the case the bar exists for.
-            // Sent before the replay for the same reason the worker sends it
-            // first (agent-session-manager.subscribe): it is a standalone
-            // snapshot, so making it wait out the transcript only delays the
-            // bar.
-            if (cacheEntry.backgroundTasks !== null) {
-              try { socket.send(cacheEntry.backgroundTasks); } catch { /* client gone */ }
+
+            // Send current remote connection status to the newly connected frontend
+            if (cache.getRemoteWs(sessionId)) {
+              try { socket.send(JSON.stringify({ remoteStatus: "connected" })); } catch { /* noop */ }
+            } else if (cache.isReconnecting(sessionId)) {
+              const attempt = cache.getReconnectAttempt(sessionId);
+              try { socket.send(JSON.stringify({ remoteStatus: "reconnecting", attempt })); } catch { /* noop */ }
             }
-            for (const raw of cacheEntry.messages) {
-              if (replayAfter >= 0) {
-                try {
-                  const parsed = JSON.parse(raw) as { JsonPatch?: Array<{ path?: string }> };
-                  if (Array.isArray(parsed.JsonPatch)) {
-                    const indices = parsed.JsonPatch.flatMap((op) => {
-                      const match = op.path?.match(/^\/entries\/(\d+)$/);
-                      return match ? [Number(match[1])] : [];
-                    });
-                    if (indices.length > 0 && indices.every((index) => index <= replayAfter)) continue;
-                  }
-                } catch { /* non-patch cached frame */ }
+
+            // --- Phase 3: Set up frontend socket handlers ---
+            socket.on("message", (data: Buffer | ArrayBuffer | Buffer[]) => {
+              try {
+                const rws = cache.getRemoteWs(sessionId);
+                if (rws) rws.send(data.toString());
+              } catch (error) {
+                console.error("[AgentWS] Failed to forward message to remote:", error);
               }
-              try { socket.send(raw); } catch { /* client gone */ }
-            }
-            try { socket.send(JSON.stringify({ Ready: true, historyEpoch: cacheEntry.historyEpoch ?? undefined })); } catch { /* client gone */ }
+            });
 
-            if (cacheEntry.finished) {
-              try { socket.send(JSON.stringify({ finished: true })); } catch { /* noop */ }
-              cache.addSubscriber(sessionId, socket);
-              socket.on("close", () => {
-                stopHeartbeat();
-                cache.removeSubscriber(sessionId, socket);
-              });
-              return;
-            }
-          }
-
-          // --- Phase 2: Ensure persistent remote WS ---
-          cache.addSubscriber(sessionId, socket);
-
-          const existingRemoteWs = cache.getRemoteWs(sessionId);
-          if (!existingRemoteWs && !cache.isReconnecting(sessionId)) {
-            // Need to open a new persistent remote WS
-            connectPersistentRemoteWs(
-              sessionId, remoteInfo, cache, fastify.reverseConnectManager,
-              fastify.eventBus, fastify.agentSessionManager, fastify.storage,
-              { afterEntryIndex, historyEpoch },
-            );
-          }
-
-          // Send current remote connection status to the newly connected frontend
-          if (cache.getRemoteWs(sessionId)) {
-            try { socket.send(JSON.stringify({ remoteStatus: "connected" })); } catch { /* noop */ }
-          } else if (cache.isReconnecting(sessionId)) {
-            const attempt = cache.getReconnectAttempt(sessionId);
-            try { socket.send(JSON.stringify({ remoteStatus: "reconnecting", attempt })); } catch { /* noop */ }
-          }
-
-          // --- Phase 3: Set up frontend socket handlers ---
-          socket.on("message", (data: Buffer | ArrayBuffer | Buffer[]) => {
-            try {
-              const rws = cache.getRemoteWs(sessionId);
-              if (rws) rws.send(data.toString());
-            } catch (error) {
-              console.error("[AgentWS] Failed to forward message to remote:", error);
-            }
-          });
-
-          socket.on("close", () => {
-            console.log(`[AgentWS] Client disconnected from remote session ${sessionId}`);
-            stopHeartbeat();
-            cache.removeSubscriber(sessionId, socket);
-            // Do NOT close persistent remote WS
+            socket.on("close", () => {
+              console.log(`[AgentWS] Client disconnected from remote session ${sessionId}`);
+              stopHeartbeat();
+              cache.removeSubscriber(sessionId, socket);
+              // Do NOT close persistent remote WS
+            });
           });
 
           return;

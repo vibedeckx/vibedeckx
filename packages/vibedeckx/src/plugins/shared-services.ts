@@ -108,7 +108,10 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
   }
   console.log(`[SharedServices] Hydrated ${remoteSessionMap.size} remote session mapping(s) from DB`);
 
-  const remotePatchCache = new RemotePatchCache();
+  // Total characters of remote transcripts kept in memory (operator override).
+  const maxCachedChars = Number(process.env.VIBEDECKX_PATCH_CACHE_MAX_CHARS);
+  const remotePatchCache = new RemotePatchCache(maxCachedChars > 0 ? maxCachedChars : undefined);
+  remotePatchCache.startEvictionSweep();
   const eventBus = new EventBus();
 
   // Initialize proxy manager from stored settings
@@ -599,9 +602,9 @@ const sharedServices: FastifyPluginAsync<SharedServicesOptions> = async (fastify
   remoteNotificationSync.start();
   remoteNotificationSync.enqueue(() => remoteNotificationSync.syncAll({ includeExpired: true }));
 
-  // Periodic memory snapshot into the rotating logs. The patch cache below is
-  // unbounded by design today (see memory-stats.ts); this is what turns "it
-  // might grow" into a measured curve before any cap is chosen.
+  // Periodic memory snapshot into the rotating logs. It shows how
+  // close the patch cache runs to its limit, and how often eviction makes
+  // someone reload a transcript.
   const memoryStatsReporter = new MemoryStatsReporter({
     remotePatchCache,
     processManager,

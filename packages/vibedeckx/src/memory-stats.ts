@@ -1,10 +1,9 @@
 /**
  * Hub memory observability (step 1 of bounding RemotePatchCache).
  *
- * The patch cache grows for every remote agent session ever opened and is only
- * released when the session is deleted or reconciled away — no size cap, no
- * TTL. Before choosing a per-session budget or a global LRU ceiling we need the
- * real curve, so this module exposes one snapshot in two places: an
+ * The patch cache holds the transcript of every remote agent session opened, up
+ * to a total size past which unwatched ones are evicted. To judge that limit we
+ * need the real curve, so this module exposes one snapshot in two places: an
  * operator-only HTTP endpoint for a point read, and a periodic structured log
  * line so the curve exists in the rotating logs after the fact without any
  * external scraper.
