@@ -980,6 +980,10 @@ export function connectPersistentRemoteWs(
     // (it arrives every 30s on every open stream).
     if ("keepalive" in parsed) return;
 
+    // A frame queued behind another when the session was deleted must not
+    // bring its cache entry back.
+    if (!cache.get(sessionId)) return;
+
     // Trace lifecycle frames only. Entry patches arrive many times a second per
     // running session, and a synchronous log line for each is a real share of
     // the hub's event loop.
@@ -1303,11 +1307,9 @@ export function connectPersistentRemoteWs(
   remoteWs.on("close", () => {
     console.log(`[AgentWS] Persistent remote WS closed for ${sessionId}`);
     clearInterval(pingInterval);
-    cache.setRemoteWs(sessionId, null);
-
-    // Don't reconnect if session is finished or cache entry was deleted
-    const entry = cache.get(sessionId);
-    if (!entry || entry.finished) return;
+    // Don't reconnect if the cache entry was deleted or the session is finished
+    if (!cache.releaseRemoteWs(sessionId, remoteWs as unknown as WebSocket)) return;
+    if (cache.get(sessionId)?.finished) return;
 
     scheduleRemoteReconnect(sessionId, remoteInfo, cache, reverseConnectManager, eventBus, agentSessionManager, storage);
   });
@@ -1349,7 +1351,9 @@ function scheduleRemoteReconnect(
   cache.incrementReconnectAttempt(sessionId);
   const timer = setTimeout(() => {
     // Guard: entry might have been deleted while waiting
-    if (!cache.get(sessionId) || cache.get(sessionId)!.finished) {
+    const current = cache.get(sessionId);
+    if (!current) return;
+    if (current.finished) {
       cache.setReconnecting(sessionId, false);
       return;
     }

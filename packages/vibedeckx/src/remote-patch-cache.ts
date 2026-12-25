@@ -337,9 +337,20 @@ export class RemotePatchCache {
   }
 
   /** Store a persistent remote WebSocket connection. */
-  setRemoteWs(sessionId: string, ws: WebSocket | null): void {
-    const entry = this.getOrCreate(sessionId);
-    entry.remoteWs = ws;
+  setRemoteWs(sessionId: string, ws: WebSocket): void {
+    this.getOrCreate(sessionId).remoteWs = ws;
+  }
+
+  /**
+   * Forget `ws` if it is still this session's connection. False when the
+   * session was deleted or has moved on to another connection, in which case
+   * the closing one has no claim to be re-established.
+   */
+  releaseRemoteWs(sessionId: string, ws: WebSocket): boolean {
+    const entry = this.cache.get(sessionId);
+    if (!entry || entry.remoteWs !== ws) return false;
+    entry.remoteWs = null;
+    return true;
   }
 
   /** Get the persistent remote WS if it exists and is open. */
@@ -492,31 +503,19 @@ export class RemotePatchCache {
    * Close all remote WebSockets and clear all reconnect timers for graceful shutdown
    */
   shutdown(): void {
-    for (const [id, entry] of this.cache) {
-      if (entry.reconnectTimer) {
-        clearTimeout(entry.reconnectTimer);
-      }
-      if (entry.remoteWs) {
-        try { entry.remoteWs.close(); } catch { /* ignore */ }
-      }
-    }
-    this.cache.clear();
+    for (const id of [...this.cache.keys()]) this.delete(id);
   }
 
   delete(sessionId: string): void {
     const entry = this.cache.get(sessionId);
-    if (entry) {
-      // Clear reconnect timer first to prevent respawning
-      if (entry.reconnectTimer) {
-        clearTimeout(entry.reconnectTimer);
-      }
-      // Close persistent remote WS if open
-      if (entry.remoteWs) {
-        try {
-          entry.remoteWs.close();
-        } catch { /* ignore */ }
-      }
-    }
+    if (!entry) return;
+    // Forget the entry BEFORE closing its connection: a virtual channel emits
+    // `close` synchronously, and a handler that still finds the entry schedules
+    // a reconnect for the session being deleted.
     this.cache.delete(sessionId);
+    if (entry.reconnectTimer) clearTimeout(entry.reconnectTimer);
+    if (entry.remoteWs) {
+      try { entry.remoteWs.close(); } catch { /* ignore */ }
+    }
   }
 }

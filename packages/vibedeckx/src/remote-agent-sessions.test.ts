@@ -276,6 +276,30 @@ describe("reconnect reconciliation", () => {
     cache.shutdown();
   });
 
+  it("deleting a session closes its channel for good: no reconnect, no resurrected entry", () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new RemotePatchCache();
+      const reverse = {
+        isConnected: () => true,
+        setChannelAdapter: vi.fn(),
+        openVirtualChannel: vi.fn(),
+        sendChannelData: vi.fn(),
+        closeChannel: vi.fn(),
+      };
+      connectPersistentRemoteWs(sessionId, remoteInfo, cache, reverse as never);
+
+      cache.delete(sessionId);
+      expect(reverse.closeChannel).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(120_000);
+
+      expect(cache.get(sessionId)).toBeUndefined();
+      expect(reverse.openVirtualChannel).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("still bounds the request on a warm cache, and keeps that cache's coverage", () => {
     const cache = new RemotePatchCache();
     cache.declareCoverage(sessionId, { epoch: 2, start: 0 });
