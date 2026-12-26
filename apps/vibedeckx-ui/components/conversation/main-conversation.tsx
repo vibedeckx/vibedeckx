@@ -21,6 +21,7 @@ import {
 import { useChatSession, type AgentMessage } from "@/hooks/use-chat-session";
 import { TaskPlanCard, readPlanResult } from "./task-plan-card";
 import { COMMANDER_STALLED_PREFIX, PLAN_CANCELLED_PREFIX, PLAN_CONTINUATION_PREFIX, PLAN_STALLED_PREFIX, TaskPlanPanel, collectTaskPlans } from "./task-plan-panel";
+import { EventCard, parseCommanderEvent } from "./event-card";
 import { ToolCallRow, pairToolResults } from "./tool-call-row";
 import { ToolApprovalCard } from "./tool-approval-card";
 import { ReviewRunPanel } from "./review-run-panel";
@@ -390,6 +391,33 @@ export const MainConversation = forwardRef<MainConversationHandle, MainConversat
               const sessionBusy = evt?.kind === "agent_task_completed" && activeRuns.some(
                 (r) => r.source_session_id === evt.sessionId || r.reviewer_session_id === evt.sessionId,
               );
+              const review = evt?.kind === "agent_task_completed" && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-6 shrink-0 px-2 text-xs"
+                  disabled={sessionBusy}
+                  title={sessionBusy ? "该 session 已在一个进行中的 review 里" : undefined}
+                  onClick={async () => {
+                    if (!projectId) return;
+                    try {
+                      await api.createWorkflowRun({
+                        projectId,
+                        branch,
+                        sourceSessionId: evt.sessionId,
+                        sourceTurnEndIndex: evt.turnEndEntryIndex,
+                      });
+                    } catch (e) {
+                      alert(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
+                >
+                  Review
+                </Button>
+              );
+              // Only what the hub injected: a user may type the same words.
+              const event = msg.origin === "commander" ? parseCommanderEvent(msg.content) : null;
+              if (event) return <EventCard key={index} event={event} action={review} />;
               return (
                 <div key={index}>
                   <Message from="user">
@@ -397,31 +425,7 @@ export const MainConversation = forwardRef<MainConversationHandle, MainConversat
                       {msg.content}
                     </MessageContent>
                   </Message>
-                  {evt?.kind === "agent_task_completed" && (
-                    <div className="mt-1 flex justify-end">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={sessionBusy}
-                        title={sessionBusy ? "该 session 已在一个进行中的 review 里" : undefined}
-                        onClick={async () => {
-                          if (!projectId) return;
-                          try {
-                            await api.createWorkflowRun({
-                              projectId,
-                              branch,
-                              sourceSessionId: evt.sessionId,
-                              sourceTurnEndIndex: evt.turnEndEntryIndex,
-                            });
-                          } catch (e) {
-                            alert(e instanceof Error ? e.message : String(e));
-                          }
-                        }}
-                      >
-                        Review
-                      </Button>
-                    </div>
-                  )}
+                  {review && <div className="mt-1 flex justify-end">{review}</div>}
                 </div>
               );
             }
