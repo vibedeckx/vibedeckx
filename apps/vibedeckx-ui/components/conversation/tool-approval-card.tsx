@@ -27,6 +27,14 @@ function extractMessage(input: unknown): string {
   return JSON.stringify(input);
 }
 
+/** The session a sendToAgentSession call names, when it is not this workspace's own. */
+function sessionTarget(input: unknown): { title: string | null; branch: string | null } | null {
+  const target = input !== null && typeof input === "object" ? (input as { target?: unknown }).target : undefined;
+  if (target === null || typeof target !== "object") return null;
+  const { title, branch } = target as { title?: unknown; branch?: unknown };
+  return { title: typeof title === "string" ? title : null, branch: typeof branch === "string" ? branch : null };
+}
+
 /** The machine an openTerminal call names, by its name when known; omitted means the primary. */
 function machineLabel(input: unknown, remotes: { remote_server_id: string; server_name: string }[] | undefined): string {
   const remoteId = input !== null && typeof input === "object" ? (input as { remoteId?: unknown }).remoteId : undefined;
@@ -65,10 +73,13 @@ export function ToolApprovalCard({
     );
   }
 
+  const otherSession = tool === "sendToAgentSession" ? sessionTarget(input) : null;
+
   const label =
     tool === "setPlan" ? "Review task plan"
       : tool === "spawnAgentSession" ? "Start a new coding agent"
       : tool === "openTerminal" ? `Open a terminal on ${terminalMachine}`
+      : otherSession ? "Send to a session in another workspace"
       : "Send to the coding agent";
 
   const message = tool === "openTerminal"
@@ -98,6 +109,14 @@ export function ToolApprovalCard({
             Approval needed · {label}
           </span>
         </div>
+
+        {otherSession && (
+          <p className="text-xs text-muted-foreground break-words">
+            To <span className="font-medium text-foreground">{otherSession.title ?? "an untitled session"}</span>
+            {" on "}
+            <span className="font-medium text-foreground">{otherSession.branch ?? "the main workspace"}</span>
+          </p>
+        )}
 
         {plan ? <TaskPlanCard plan={plan} draft /> : <pre
           className="bg-muted/50 p-2 rounded overflow-x-auto max-w-full whitespace-pre-wrap break-all text-foreground/80"

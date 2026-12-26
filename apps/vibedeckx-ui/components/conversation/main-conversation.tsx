@@ -99,6 +99,8 @@ function getToolLabel(tool: string): string {
   switch (tool) {
     case "getExecutorStatus":
       return "Checking executor status...";
+    case "listAgentSessions":
+      return "Listing agent sessions...";
     case "getAgentConversation":
       return "Checking agent conversation...";
     case "listTerminals":

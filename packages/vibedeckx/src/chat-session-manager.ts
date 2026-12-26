@@ -17,6 +17,7 @@ import {
   KEEP_RECENT_TURNS, SUMMARY_SYSTEM_PROMPT, capToolResults, fitTurnBudget, summaryBatch, summaryMessage, summaryPrompt, textHistory, endedTurnHistory,
 } from "./chat-history.js";
 import { z } from "zod";
+import { listCommanderSessions, type CommanderSessionRow, type LiveSessionIdentity } from "./commander-agent-sessions.js";
 import { resolveChatModel, resolveFastChatModel } from "./utils/chat-model.js";
 import type WebSocket from "ws";
 import type { AgentMessage } from "./agent-types.js";
@@ -33,7 +34,7 @@ import { listWorkspaceDir, readWorkspaceFile } from "./utils/workspace-inspect.j
 import {
   applyProposalEdits, createExecutorInputSchema, describePresets, resolveExecutorProposal, type ExecutorProposal,
 } from "./executor-proposal.js";
-import { ensureRemoteAgentStream, generateAndPushRemoteSessionTitle } from "./remote-agent-sessions.js";
+import { bindRemoteSessionMapping, ensureRemoteAgentStream, generateAndPushRemoteSessionTitle } from "./remote-agent-sessions.js";
 import type { RemoteSessionLifecycleAdapter } from "./remote-session-lifecycle.js";
 import type { RemoteExecutorInfo, RemoteSessionInfo } from "./server-types.js";
 import type { RemotePatchCache } from "./remote-patch-cache.js";
@@ -128,19 +129,6 @@ interface ChatSession {
    */
   turnStartedAt: number | null;
   /**
-   * The coding-agent session this chat workspace is currently working with,
-   * by exact identity. Set when the chat spawns/targets an agent and when a
-   * `session:taskCompleted` event for this workspace arrives. Read first by
-   * getAgentConversation so it resolves the right session directly instead of
-   * guessing from (projectId, branch) — which returns the wrong session once a
-   * workspace accumulates many historical remote-session mappings. A local
-   * agent-session UUID (local mode) or a `remote-…` localSessionId (remote
-   * mode); both forms are resolvable by getAgentConversation. Null until the
-   * chat first spawns an agent or hears an event for it (e.g. after restart,
-   * since chat sessions are in-memory only).
-   */
-  lastAgentSessionId: string | null;
-  /**
    * Set when the current turn paused on one or more tool-approval-requests.
    * Holds everything needed to resume the stream once the user decides.
    * Null whenever no approval is pending.
@@ -153,6 +141,12 @@ interface ChatSession {
    * lets createExecutor store anything; it is spent by that one creation.
    */
   executorProposals: Map<string, { proposal: ExecutorProposal; edited: boolean; approved: boolean }>;
+  /**
+   * Per sendToAgentSession call that names a session: the target its approval
+   * check resolved. The call is carried out only against that target, and one
+   * in another workspace only because the user approved this very call.
+   */
+  dispatchTargets: Map<string, { sessionId: string; title: string | null; branch: string | null; otherWorkspace: boolean }>;
   planState: ChatPlanState;
   /** Results this chat still owes itself — see commander-turn.ts. */
   pending: PendingRegistry;
@@ -213,7 +207,7 @@ const MAX_TURN_NUDGES = 3;
  * Tools that only look. A stream that called nothing else has not acted:
  * "check the status, then say the next step is running" ran nothing.
  */
-const LOOKUP_TOOLS = new Set(["getAgentConversation", "getExecutorStatus", "listTerminals", "listProjectFiles", "readProjectFile"]);
+const LOOKUP_TOOLS = new Set(["listAgentSessions", "getAgentConversation", "getExecutorStatus", "listTerminals", "listProjectFiles", "readProjectFile"]);
 
 /**
  * complete_task's answer when the turn started no work and has no plan: the
@@ -677,18 +671,6 @@ export class ChatSessionManager {
     }
   }
 
-  /**
-   * Remember, per chat workspace, which coding-agent session it is currently
-   * working with so getAgentConversation can resolve it by exact identity.
-   * `agentSessionId` is a local agent-session UUID (local mode) or a `remote-…`
-   * localSessionId (remote mode). No-op if the chat session is unknown.
-   */
-  private trackAgentSessionForChat(chatSessionId: string | undefined, agentSessionId: string): void {
-    if (!chatSessionId) return;
-    const chat = this.sessions.get(chatSessionId);
-    if (chat) chat.lastAgentSessionId = agentSessionId;
-  }
-
   private setupEventListeners(): void {
     if (!this.eventBus) return;
     this.eventBus.subscribe((event: GlobalEvent) => {
@@ -779,10 +761,6 @@ export class ChatSessionManager {
         console.debug(`[ChatSession] handleSessionTaskCompleted: session object not found for id=${sessionId}`);
         return;
       }
-      // Record which agent session this workspace is working with, regardless
-      // of whether event-listening is on, so getAgentConversation can resolve
-      // it by exact identity rather than guessing from (projectId, branch).
-      session.lastAgentSessionId = event.sessionId;
       if (!session.eventListeningEnabled) {
         console.debug(`[ChatSession] handleSessionTaskCompleted: not a commander dispatch and eventListening disabled for session ${sessionId}`);
         return;
@@ -807,8 +785,6 @@ export class ChatSessionManager {
       console.debug(`[ChatSession] deliverAgentCompletion: session object not found for id=${chatSessionId}`);
       return;
     }
-    session.lastAgentSessionId = event.sessionId;
-
     // Format stats
     const stats: string[] = [];
     if (event.duration_ms !== undefined) {
@@ -829,6 +805,8 @@ export class ChatSessionManager {
     const message = [
       `[Agent Event: Task Completed]`,
       `Branch: ${event.branch ?? "main"}`,
+      // The id to pass when following up with this very session.
+      `Session: ${event.sessionId}`,
       dispatch ? `Operation: ${dispatch.id} (the task you dispatched)` : UNLINKED_EVENT_NOTE,
       stats.length > 0 ? stats.join(" | ") : null,
       summary ? `` : null,
@@ -1564,7 +1542,6 @@ export class ChatSessionManager {
       // The session was created for this operation: its first turn is this task.
       afterEntryIndex: started.view.userEntryIndex ?? -1,
     });
-    this.trackAgentSessionForChat(chatSessionId, localSessionId);
     if (started.kind === "uncertain") {
       return { success: false, agentSessionId: localSessionId, message: UNCERTAIN_SPAWN_MESSAGE };
     }
@@ -1597,12 +1574,29 @@ export class ChatSessionManager {
     chatSessionId: string;
     turnId: string | null;
     operationId: string;
-  }): Promise<{ success: boolean; message: string }> {
-    const { projectId, branch, message, chatSessionId, turnId, operationId } = params;
+    /** A specific session of the project; omitted means this workspace's. */
+    sessionId?: string;
+    /** The user approved this call going to a session of another workspace. */
+    otherWorkspaceApproved?: boolean;
+    /**
+     * Asked right before the message goes out, after every lookup: a refusal
+     * message when the call is no longer wanted (the user stopped meanwhile),
+     * else null. Nothing has been sent when it refuses.
+     */
+    stillWanted?: () => string | null;
+  }): Promise<{ success: boolean; message: string; agentSessionId?: string; candidates?: CommanderSessionRow[] }> {
+    const { projectId, branch, message, chatSessionId, turnId, operationId, sessionId } = params;
 
-    const target = this.findRemoteSessionForProject(projectId, branch);
-    if (!target) {
-      return { success: false, message: "This workspace has no coding agent yet. Use spawnAgentSession to start one." };
+    const target = await this.resolveAgentTarget({ projectId, branch, sessionId });
+    if (!target.ok) {
+      return {
+        success: false,
+        message: target.none ? "This workspace has no coding agent yet. Use spawnAgentSession to start one." : target.message,
+        ...(target.candidates ? { candidates: target.candidates } : {}),
+      };
+    }
+    if (target.otherWorkspace && !params.otherWorkspaceApproved) {
+      return { success: false, message: "That session is in another workspace, and this call was not approved for it, so nothing was sent. Send again to ask the user." };
     }
 
     // Busy check and dispatch boundary in one worker read. The worker writes a
@@ -1617,6 +1611,9 @@ export class ChatSessionManager {
     if (head.status === "running") {
       return { success: false, message: "The coding agent is busy mid-turn. You'll be woken with an '[Agent Event: Task Completed]' message when it finishes — send your message then." };
     }
+
+    const refusal = params.stillWanted?.() ?? null;
+    if (refusal) return { success: false, message: refusal };
 
     const activityAt = Date.now();
     // Registered before delivery so the turn's completion cannot outrun it.
@@ -1675,10 +1672,9 @@ export class ChatSessionManager {
       agentSessionManager: this.agentSessionManager,
       storage: this.storage,
     });
-    this.trackAgentSessionForChat(chatSessionId, target.localSessionId);
-
     return {
       success: true,
+      agentSessionId: target.localSessionId,
       message: "Message delivered to the remote coding agent. You'll be woken with an '[Agent Event: Task Completed]' message when it finishes. Do not claim completion yet.",
     };
   }
@@ -1710,30 +1706,141 @@ export class ChatSessionManager {
     }
   }
 
+  /**
+   * The most recent session mapped on exactly this workspace. A session of
+   * another workspace is never a stand-in: reading it would describe the wrong
+   * work, and messaging it would act outside the workspace unasked.
+   */
   private findRemoteSessionForProject(projectId: string, branch?: string | null): { localSessionId: string; info: RemoteSessionInfo } | null {
-    // Session IDs use format: remote-{serverId}-{projectId}-{remoteSessionId}
-    // Match any session that contains the projectId segment
-    const projectSegment = `-${projectId}-`;
-    let branchMatch: { localSessionId: string; info: RemoteSessionInfo } | null = null;
-    let fallback: { localSessionId: string; info: RemoteSessionInfo } | null = null;
+    return this.workspaceSessions(projectId, branch).at(-1) ?? null;
+  }
 
-    // The map is hydrated from DB in rowid (creation) order and live sessions
-    // are appended, so the LAST match is the most recent. Keep the last match
-    // (don't return on the first) — a workspace accumulates many historical
-    // mappings and the oldest is almost always dead.
+  /**
+   * Every session mapped on exactly this workspace, oldest first: the map is
+   * hydrated from DB in rowid (creation) order and live sessions are appended.
+   */
+  private workspaceSessions(projectId: string, branch?: string | null): Array<{ localSessionId: string; info: RemoteSessionInfo }> {
+    // Session IDs use format: remote-{serverId}-{projectId}-{remoteSessionId}
+    const projectSegment = `-${projectId}-`;
+    const matches: Array<{ localSessionId: string; info: RemoteSessionInfo }> = [];
     for (const [key, info] of this.remoteSessionMap) {
-      if (key.startsWith("remote-") && key.includes(projectSegment)) {
-        if (info.branch === (branch ?? null)) {
-          branchMatch = { localSessionId: key, info };
-        }
-        fallback = { localSessionId: key, info };
+      if (key.startsWith("remote-") && key.includes(projectSegment) && (info.branch ?? null) === (branch ?? null)) {
+        matches.push({ localSessionId: key, info });
       }
     }
+    return matches;
+  }
 
-    if (!branchMatch && fallback) {
-      console.debug(`[ChatSession] findRemoteSessionForProject: no exact branch match for branch=${branch ?? "null"}, using fallback session=${fallback.localSessionId} (branch=${fallback.info.branch ?? "null"})`);
+  /** The approval card's input, naming the session the message would go to. */
+  private withDispatchTarget(session: ChatSession, toolCallId: string, input: unknown): unknown {
+    const target = session.dispatchTargets.get(toolCallId);
+    return target?.otherWorkspace && input !== null && typeof input === "object"
+      ? { ...input, target: { title: target.title, branch: target.branch } }
+      : input;
+  }
+
+  private commanderSessionDeps() {
+    return {
+      storage: this.storage,
+      reverseConnectManager: this.reverseConnectManager,
+      // Same discovery-and-bind as the sidebar's alive listing: an id handed
+      // to the model must be one the read and send tools can resolve.
+      bindLiveSession: async (live: LiveSessionIdentity) => {
+        await bindRemoteSessionMapping(this.storage, { ...live, notificationSyncStart: "from_now" });
+        if (!this.remoteSessionMap.has(live.localSessionId)) {
+          this.remoteSessionMap.set(live.localSessionId, {
+            remoteServerId: live.remoteServerId, remoteSessionId: live.remoteSessionId, branch: live.branch,
+          });
+        }
+      },
+    };
+  }
+
+  /**
+   * The session a read or a message is aimed at. A given id may be any
+   * session of this project (`otherWorkspace` says when it is not ours).
+   * Without one it is this workspace's — when that names exactly one: its
+   * only live session, or with none live its only session. A workspace holds
+   * several sessions, started from the agent window as well as from here, so
+   * anything else is a choice the caller has to make by id.
+   */
+  private async resolveAgentTarget(params: {
+    projectId: string; branch: string | null; sessionId?: string;
+    /** A read may settle for the most recent session where a message must not guess. */
+    allowGuess?: boolean;
+  }): Promise<
+    | { ok: true; localSessionId: string; info: RemoteSessionInfo; otherWorkspace: boolean }
+    | { ok: false; message: string; candidates?: CommanderSessionRow[]; /** The workspace has no session at all. */ none?: true }
+  > {
+    const { projectId, sessionId } = params;
+    const branch = params.branch ?? null;
+    if (sessionId) {
+      const mapping = await this.storage.remoteSessionMappings.getAuthorizedByLocal(sessionId, projectId, "runtime");
+      if (!mapping) {
+        return { ok: false, message: "No coding agent session with that id in this project. Call listAgentSessions to get the ids." };
+      }
+      const info: RemoteSessionInfo = this.remoteSessionMap.get(sessionId)
+        ?? { remoteServerId: mapping.remote_server_id, remoteSessionId: mapping.remote_session_id, branch: mapping.branch };
+      if (!this.remoteSessionMap.has(sessionId)) this.remoteSessionMap.set(sessionId, info);
+      return { ok: true, localSessionId: sessionId, info, otherWorkspace: (info.branch ?? null) !== branch };
     }
-    return branchMatch ?? fallback;
+
+    const deps = this.commanderSessionDeps();
+    const live = await listCommanderSessions(deps, { projectId, branch, scope: "workspace", state: "alive" }).catch(() => null);
+    // Every machine must have answered: one that did not may hold a live
+    // session too, and "the only live one" would then be a guess.
+    const liveKnown = live !== null && live.liveness === "live";
+    // Read after the listing: it links live sessions the hub did not hold yet.
+    const mapped = this.workspaceSessions(projectId, branch);
+    const recent = mapped.at(-1) ?? null;
+    if (params.allowGuess) {
+      const lone = liveKnown && !live.unlinked && live.sessions.length === 1 ? mapped.find((m) => m.localSessionId === live.sessions[0].sessionId) : undefined;
+      const pick = lone ?? recent;
+      return pick ? { ok: true, ...pick, otherWorkspace: false } : { ok: false, none: true, message: "This workspace has no coding agent session." };
+    }
+
+    // A live session that could not be linked may be the very one meant: the
+    // sessions that can be reached are then no basis for choosing.
+    if (live?.unlinked) {
+      return {
+        ok: false,
+        message: "A live coding agent session in this workspace cannot be reached from here right now, so the session to message cannot be told for certain and nothing was sent. "
+          + "Call listAgentSessions and pass the sessionId of the one you mean, or tell the user.",
+        ...(live.sessions.length > 0 ? { candidates: live.sessions } : {}),
+      };
+    }
+    if (liveKnown && live.sessions.length === 1) {
+      const only = mapped.find((m) => m.localSessionId === live.sessions[0].sessionId);
+      if (only) return { ok: true, ...only, otherWorkspace: false };
+    }
+    if (liveKnown && live.sessions.length > 1) {
+      return {
+        ok: false,
+        message: "This workspace has several live coding agent sessions, so nothing was sent. Pass the sessionId of the one you mean — the one you started or were woken by, or the one the user named; if you cannot tell, ask.",
+        candidates: live.sessions,
+      };
+    }
+    // None live (or the machine could not say): only a lone session is unambiguous.
+    if (!recent) return { ok: false, none: true, message: "This workspace has no coding agent session." };
+    if (mapped.length === 1) return { ok: true, ...recent, otherWorkspace: false };
+    const candidates = await listCommanderSessions(deps, { projectId, branch, scope: "workspace", state: "all", limit: 5 })
+      .then((list) => list.sessions, () => []);
+    return {
+      ok: false,
+      message: `This workspace has several coding agent sessions and ${liveKnown ? "none is live" : "which of them are live could not be determined (a machine did not answer)"}, so nothing was sent. Pass the sessionId of the one you mean — the one you started or were woken by, or the one the user named; if you cannot tell, ask.`,
+      ...(candidates.length > 0 ? { candidates } : {}),
+    };
+  }
+
+  /** Title and branch of a session, for naming it to the user. */
+  private async describeAgentSession(projectId: string, localSessionId: string): Promise<{ title: string | null; branch: string | null }> {
+    const branch = this.remoteSessionMap.get(localSessionId)?.branch ?? null;
+    try {
+      const rows = await this.storage.searchCache.listRemoteSessionActivityByProject(projectId, 500, "session-list", { branch });
+      return { title: rows.find((row) => row.id === localSessionId)?.title ?? null, branch };
+    } catch {
+      return { title: null, branch };
+    }
   }
 
   /**
@@ -2167,9 +2274,9 @@ export class ChatSessionManager {
       turn: null,
       outside: [],
       turnStartedAt: null,
-      lastAgentSessionId: null,
       pendingApproval: null,
       executorProposals: new Map(),
+      dispatchTargets: new Map(),
       planState: new ChatPlanState(),
       pending: new PendingRegistry(),
       turnStarts: [],
@@ -2403,9 +2510,12 @@ export class ChatSessionManager {
 
     sections.push(
       "  <agent-tools>",
-      "  - getAgentConversation: view the coding agent's conversation history. Use when the user asks about what the agent is doing, has done, or references agent activities.",
+      "  - A workspace can hold several coding agent sessions, and the project has other workspaces with their own. Each session has an id and a title.",
+      "  - listAgentSessions: list sessions with title, branch, status and whether the process is alive. Use it whenever the user asks which sessions are running or active (state \"running\" / \"alive\"), and to turn a session the user names into an id. Users rarely quote a title exactly: pass their wording as `query` (matching is loose), and if several sessions could be meant, ask which. Default scope is this workspace; use scope \"project\" when the user asks about the whole project or the session is not here.",
+      "  - Say which session you mean by its id: spawnAgentSession returns the id of the session it started, each '[Agent Event: Task Completed]' names its session, and listAgentSessions finds one by title. There is no implicit \"current\" session — the user also starts sessions in the agent window.",
+      "  - getAgentConversation: view a session's recent conversation, by `sessionId` — any session of the project. Without an id it reads this workspace's only live session, else its most recent. Use when the user asks about what an agent is doing, has done, or references agent activities.",
       "  - spawnAgentSession: start a NEW coding agent in this workspace and hand it a task. Use only when this workspace has no agent yet AND the sub-goal needs an autonomous multi-step coding agent (not a terminal/executor action). The agent runs in edit mode (autonomous, no per-step approval) on this branch.",
-      "  - sendToAgentSession: send a follow-up message to the coding agent ALREADY running in this workspace (chain next step / correct course / answer its question).",
+      "  - sendToAgentSession: send a message to an EXISTING session (chain next step / correct course / answer its question). Pass `sessionId`; without one it is sent only when this workspace has a single session it could mean, and otherwise comes back with the candidates. Prefer this workspace's sessions: a session in another workspace is messaged only when the user asked for it, always by `sessionId`, and the user approves each such message on a card.",
       "  - Choosing between them: no agent here yet → spawnAgentSession; an agent already exists → sendToAgentSession. Both are asynchronous (see async-execution-model): completion arrives later as an '[Agent Event: Task Completed]' message that wakes you — never claim the task is done from the kick-off tool's return value.",
       "  - Safety (transitional): spawned agents run in edit mode with no approval prompts and may perform destructive operations. When delegating, write any irreversible/dangerous-operation boundaries directly into the prompt you give the agent.",
       "  </agent-tools>",
@@ -2721,12 +2831,53 @@ export class ChatSessionManager {
         },
       }),
 
+      listAgentSessions: tool({
+        description:
+          "List coding agent sessions: which exist, which are running, which the user means by a title. " +
+          "Use it when the user asks what is running or active, and to find the id of a session they refer to before reading it (getAgentConversation) or messaging it (sendToAgentSession). " +
+          "`status` \"running\" means mid-turn; `processAlive` means its process is up (idle between turns counts) — null when its machine could not be asked. " +
+          "`query` is matched loosely against titles (a fragment, reordered words or a near-miss still match); when nothing resembles it, the most recent sessions come back instead (`titleMatch: \"none\"`) so you can judge by meaning. " +
+          "Sessions are most recently active first, or best title match first with `query`.",
+        inputSchema: z.object({
+          scope: z
+            .enum(["workspace", "project"])
+            .default("workspace")
+            .describe("\"workspace\": this workspace only. \"project\": every workspace of the project — use it when the user asks about the project as a whole, or the session is not found here."),
+          state: z
+            .enum(["running", "alive", "all"])
+            .default("all")
+            .describe("\"running\": mid-turn now. \"alive\": process up, running or idle. \"all\": including stopped sessions."),
+          query: z
+            .string()
+            .max(256)
+            .optional()
+            .describe("What the user called the session. Pass their wording; it need not be the exact title."),
+          limit: z.number().int().min(1).max(50).default(20),
+        }),
+        execute: async ({ scope, state, query, limit }) => {
+          try {
+            return await listCommanderSessions(this.commanderSessionDeps(), {
+              projectId, branch, scope, state, query, limit,
+            });
+          } catch (error) {
+            return { sessions: [], message: `Could not list the coding agent sessions: ${String(error)}` };
+          }
+        },
+      }),
+
       getAgentConversation: tool({
         description:
-          "Get the conversation history of the coding agent in the current workspace. " +
-          "Use this when the user asks about what the coding agent is doing, what it has done, " +
-          "or needs context about the agent's work. Returns recent messages from the agent session.",
+          "Get the recent conversation of a coding agent session. " +
+          "Pass `sessionId` whenever you know which session you mean: the one you started (its id is in the spawn result), the one an '[Agent Event: Task Completed]' named, or one the user names by title (find its id with listAgentSessions) — in this workspace or another of this project. " +
+          "Without `sessionId` it reads this workspace's only live session, else its most recent one. " +
+          "Use this when the user asks what an agent is doing or has done, or needs context about its work.",
         inputSchema: z.object({
+          sessionId: z
+            .string()
+            .min(1)
+            .max(512)
+            .optional()
+            .describe("Id of the session to read. Omit only when this workspace has a single session to mean."),
           tailMessages: z
             .number()
             .min(1)
@@ -2734,21 +2885,16 @@ export class ChatSessionManager {
             .default(20)
             .describe("Number of recent messages to return"),
         }),
-        execute: async ({ tailMessages }) => {
-          // The exact agent session this chat is working with, if known
-          // (spawned here, or surfaced via a recent agent event). Preferred
-          // over a (projectId, branch) guess, which returns the wrong session
-          // once a workspace accumulates many historical session mappings.
-          const trackedId = sessionId ? this.sessions.get(sessionId)?.lastAgentSessionId ?? null : null;
-
+        execute: async ({ tailMessages, sessionId: wantedId }) => {
+          // A named session is read as asked for, or not at all.
+          const named = wantedId
+            ? await this.resolveAgentTarget({ projectId, branch, sessionId: wantedId })
+            : null;
+          if (named && !named.ok) return { local: null, remote: null, message: named.message };
           // Collect local session
           let localResult: { sessionId: string; status: string; totalMessages: number; messages: unknown[] } | null = null;
-          let agentSession =
-            (trackedId && !trackedId.startsWith("remote-")
-              ? agentSessionManager.getSession(trackedId)
-              : null)
-            ?? agentSessionManager.getSessionByBranch(projectId, branch);
-          if (!agentSession) {
+          let agentSession = named ? null : agentSessionManager.getSessionByBranch(projectId, branch);
+          if (!agentSession && !named) {
             const projectSessions = agentSessionManager.getSessionsByProject(projectId);
             agentSession = projectSessions.find(s => s.status === "running")
               ?? projectSessions[0]
@@ -2765,18 +2911,16 @@ export class ChatSessionManager {
             };
           }
 
-          // Collect remote session. Prefer the tracked remote id over a
-          // (projectId, branch) match, which can resolve to a stale mapping.
+          // Collect remote session. Unnamed, it is this workspace's only live
+          // one, else its most recent: a read may settle for that.
           let remoteResult: { sessionId: string; status: string; totalMessages: number; messages: unknown[]; note?: string } | null = null;
-          let remote: { localSessionId: string; info: RemoteSessionInfo } | null = null;
-          if (trackedId && trackedId.startsWith("remote-")) {
-            const info = this.remoteSessionMap.get(trackedId);
-            if (info) remote = { localSessionId: trackedId, info };
-          }
+          let remote: { localSessionId: string; info: RemoteSessionInfo } | null =
+            named?.ok ? { localSessionId: named.localSessionId, info: named.info } : null;
           if (!remote) {
-            remote = this.findRemoteSessionForProject(projectId, branch);
+            const guessed = await this.resolveAgentTarget({ projectId, branch, allowGuess: true });
+            if (guessed.ok) remote = { localSessionId: guessed.localSessionId, info: guessed.info };
           }
-          console.debug(`[ChatSession] getAgentConversation: projectId=${projectId}, branch=${branch ?? "null"}, tracked=${trackedId ?? "null"}, remote=${remote ? remote.localSessionId : "null"}, remoteBranch=${remote?.info.branch ?? "null"}`);
+          console.debug(`[ChatSession] getAgentConversation: projectId=${projectId}, branch=${branch ?? "null"}, remote=${remote ? remote.localSessionId : "null"}, remoteBranch=${remote?.info.branch ?? "null"}`);
           if (remote) {
             try {
               const result = await proxyToRemoteAuto(
@@ -2850,7 +2994,12 @@ export class ChatSessionManager {
           }
 
           if (!localResult && !remoteResult) {
-            return { local: null, remote: null, message: "No coding agent session found for this workspace." };
+            return {
+              local: null, remote: null,
+              message: named
+                ? "That session's conversation could not be read: its machine may be offline."
+                : "No coding agent session found for this workspace. listAgentSessions with scope \"project\" shows the sessions of other workspaces.",
+            };
           }
 
           return { local: localResult, remote: remoteResult };
@@ -2910,7 +3059,10 @@ export class ChatSessionManager {
 
       sendToAgentSession: tool({
         description:
-          "Send a follow-up message to the coding agent already running in THIS workspace — to chain the next step, correct course, or answer a question it raised. " +
+          "Send a message to an existing coding agent session — to chain the next step, correct course, or answer a question it raised. " +
+          "Pass `sessionId` to say which session: the one you started (its id is in the spawn result), the one an '[Agent Event: Task Completed]' named, or the one the user names (find its id with listAgentSessions). " +
+          "Without `sessionId` it is sent only when this workspace has exactly one session it could mean — its only live one, or its only session; otherwise nothing is sent and the candidates come back for you to choose from. " +
+          "A session in another workspace of the project can be messaged only by `sessionId`, and the user is asked to approve each such message — prefer this workspace's sessions unless the user asked for the other one. " +
           "Asynchronous — see async-execution-model: the agent processes it and its completion arrives later as an '[Agent Event: Task Completed]' message that wakes you. Do NOT claim the task is done based on this tool's return value. " +
           "If this workspace has no agent yet, use spawnAgentSession instead. " +
           "If the agent is mid-turn (busy), this will not send — wait to be woken when it finishes, then send.",
@@ -2921,16 +3073,59 @@ export class ChatSessionManager {
             .describe(
               "The message to send to the coding agent. Write it in the user's original language, and describe what you want clearly without over-prescribing the steps — let the agent work out the how.",
             ),
+          sessionId: z
+            .string()
+            .min(1)
+            .max(512)
+            .optional()
+            .describe("Id of the session to message. Omit only when this workspace has a single session to mean."),
           stepId: stepIdParam,
         }),
-        needsApproval: dispatchNeedsApproval,
-        execute: async ({ message }, toolOptions?: { toolCallId?: string }) => {
+        needsApproval: (input, options) => {
+          if (!input.sessionId) return dispatchNeedsApproval(input, options);
+          const named = input.sessionId;
+          return this.resolveAgentTarget({ projectId, branch, sessionId: named }).then(async (target) => {
+            // Not a session of this project right now: nothing to approve, and
+            // with no target recorded the call is refused when it runs.
+            if (!target.ok || !session) return false;
+            if (!target.otherWorkspace) {
+              session.dispatchTargets.set(options.toolCallId, { sessionId: named, title: null, branch: target.info.branch ?? null, otherWorkspace: false });
+              return dispatchNeedsApproval(input, options);
+            }
+            // A message leaving this workspace is the user's call every time:
+            // no confirmed plan covers it, so no plan slot is reserved for it.
+            session.dispatchTargets.set(options.toolCallId, {
+              sessionId: named, ...(await this.describeAgentSession(projectId, target.localSessionId)), otherWorkspace: true,
+            });
+            return true;
+          });
+        },
+        execute: async ({ message, sessionId: targetSessionId }, toolOptions?: { toolCallId?: string; abortSignal?: AbortSignal }) => {
           if (!sessionId) {
             return { success: false, message: "No session context available." };
           }
           const operationId = toolOptions?.toolCallId ?? randomUUID();
           const authorizedBy = planAuthorized(toolOptions?.toolCallId);
-          const result = await this.sendToRemoteAgentSession({ projectId, branch, message, chatSessionId: sessionId, turnId: owningTurnId, operationId });
+          // A named session is messaged only as the approval check saw it: an
+          // id it could not resolve, or resolved to this workspace, must not
+          // turn into another workspace's session by the time the call runs.
+          const checked = toolOptions?.toolCallId ? session?.dispatchTargets.get(toolOptions.toolCallId) : undefined;
+          if (toolOptions?.toolCallId) session?.dispatchTargets.delete(toolOptions.toolCallId);
+          if (targetSessionId && checked?.sessionId !== targetSessionId) {
+            return { success: false, message: "No coding agent session with that id could be confirmed in this project, so nothing was sent. Call listAgentSessions to get the ids." };
+          }
+          // Finding the session takes time (its machines are asked): the user
+          // may stop meanwhile, which also drops the plan whose authority let
+          // this call through. A call the user approved depends only on the abort.
+          const waived = authorizedBy !== null;
+          const stillWanted = () =>
+            toolOptions?.abortSignal?.aborted || (waived && !planAuthorized(toolOptions?.toolCallId))
+              ? "Stopped by the user before the message was sent; nothing was sent."
+              : null;
+          const result = await this.sendToRemoteAgentSession({
+            projectId, branch, message, chatSessionId: sessionId, turnId: owningTurnId, operationId,
+            sessionId: targetSessionId, otherWorkspaceApproved: checked?.otherWorkspace === true, stillWanted,
+          });
           return authorizedBy ? { ...result, authorizedBy } : result;
         },
       }),
@@ -3924,6 +4119,7 @@ export class ChatSessionManager {
     if (approved && proposed) proposed.approved = true;
     // A declined proposal is gone: nothing of it may be created later.
     if (!approved && toolCallId) session.executorProposals.delete(toolCallId);
+    if (!approved && toolCallId) session.dispatchTargets.delete(toolCallId);
 
     pending.decisions.set(approvalId, approved);
 
@@ -4191,7 +4387,8 @@ export class ChatSessionManager {
             tool: req.toolCall.toolName,
             // An executor's card shows the whole proposal (preset filled in),
             // not the model's shorthand for it.
-            input: session.executorProposals.get(req.toolCall.toolCallId)?.proposal ?? req.toolCall.input,
+            input: session.executorProposals.get(req.toolCall.toolCallId)?.proposal
+              ?? this.withDispatchTarget(session, req.toolCall.toolCallId, req.toolCall.input),
             approvalId: req.approvalId,
             timestamp: Date.now(),
           };
@@ -4309,6 +4506,8 @@ export class ChatSessionManager {
       this.cancelPlan(session);
       session.pendingApproval = null;
       session.executorProposals.clear();
+    session.dispatchTargets.clear();
+      session.dispatchTargets.clear();
       session.abortController = null;
       this.emitChatActivity(session, "stopped");
       this.endTurn(session, "cancelled");
