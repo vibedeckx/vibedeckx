@@ -114,8 +114,17 @@ describe("commander agent session targeting", () => {
       tools().sendToAgentSession.needsApproval(input, { toolCallId });
     const execute = (input: SendInput, toolCallId: string, abortSignal?: AbortSignal) =>
       tools().sendToAgentSession.execute(input, { toolCallId, messages: [], abortSignal });
+    /** The user's decision on the card of `toolCallId`, as the approval route delivers it. */
+    const decide = (toolCallId: string, approved: boolean, edits?: unknown) => {
+      // A second, undecided approval keeps the turn parked: no stream resumes.
+      chat.pendingApproval = {
+        baseMessages: [], responseMessages: [], approvalIds: ["a1", "other"], decisions: new Map(),
+        entryIndexByApprovalId: new Map(), toolCallIdByApprovalId: new Map([["a1", toolCallId]]),
+      } as unknown as typeof chat.pendingApproval;
+      return manager.resolveToolApproval(chatId, "a1", approved, edits);
+    };
     return {
-      manager, chat, bus, delivered, approval, execute, unmapped,
+      manager, chat, bus, delivered, approval, execute, unmapped, decide,
       /** The call as the model stream makes it: checked for approval, then (the user agreeing) run. */
       send: async (input: SendInput) => {
         const toolCallId = `call-${++calls}`;
@@ -142,14 +151,34 @@ describe("commander agent session targeting", () => {
     expect(worker.sent).toEqual(["mine"]);
   });
 
-  it("asks which one when several sessions are live here and none is the chat's", async () => {
+  it("several live sessions here: the user picks one on the card, and it goes there", async () => {
     worker.alive = [{ id: "a", status: "stopped", branch: "dev" }, { id: "b", status: "running", branch: "dev" }];
-    const { send } = makeTools([{ remote: "a", branch: "dev", title: "Fix login" }, { remote: "b", branch: "dev", title: "Sidebar" }]);
-    const result = await send({ message: "go" });
-    expect(result.success).toBe(false);
-    expect((result.candidates as Array<{ title: string }>).map((c) => c.title).sort()).toEqual(["Fix login", "Sidebar"]);
+    const { approval, execute, decide, chat } = makeTools([{ remote: "a", branch: "dev", title: "Fix login" }, { remote: "b", branch: "dev", title: "Sidebar" }]);
+    expect(await approval({ message: "go" }, "call-c")).toBe(true);
+    // The card offers exactly the candidates.
+    expect(chat.dispatchTargets.get("call-c")?.candidates?.map((c) => c.title).sort()).toEqual(["Fix login", "Sidebar"]);
+    // Approving without a pick, or with a session that was not offered, is refused.
+    expect(() => decide("call-c", true)).toThrow(/Choose one/);
+    expect(() => decide("call-c", true, { sessionId: id("zzz") })).toThrow(/Choose one/);
+    expect(decide("call-c", true, { sessionId: id("a") })).toBe(true);
+    expect(await execute({ message: "go" }, "call-c")).toMatchObject({
+      success: true, agentSessionId: id("a"), chosenByUser: { sessionId: id("a"), title: "Fix login" },
+    });
+    expect(worker.sent).toEqual(["a"]);
+  });
+
+  it("a declined choice sends nothing", async () => {
+    worker.alive = [{ id: "a", status: "stopped", branch: "dev" }, { id: "b", status: "running", branch: "dev" }];
+    const { approval, decide, chat } = makeTools([{ remote: "a", branch: "dev" }, { remote: "b", branch: "dev" }]);
+    expect(await approval({ message: "go" }, "call-d")).toBe(true);
+    expect(decide("call-d", false)).toBe(true);
+    expect(chat.dispatchTargets.has("call-d")).toBe(false);
     expect(worker.sent).toEqual([]);
-    // Naming one settles it.
+  });
+
+  it("naming a session skips the choice", async () => {
+    worker.alive = [{ id: "a", status: "stopped", branch: "dev" }, { id: "b", status: "running", branch: "dev" }];
+    const { send } = makeTools([{ remote: "a", branch: "dev" }, { remote: "b", branch: "dev" }]);
     expect(await send({ message: "go", sessionId: id("a") })).toMatchObject({ asked: false, success: true });
     expect(worker.sent).toEqual(["a"]);
   });
@@ -185,27 +214,24 @@ describe("commander agent session targeting", () => {
     // "srv" reports one live session; the other machine, which may hold the
     // second session's process, does not answer.
     worker.alive = [{ id: "a", status: "stopped", branch: "dev" }];
-    const { send } = makeTools([{ remote: "a", branch: "dev" }, { remote: "b", branch: "dev" }], { machines: ["srv", "srv2"] });
+    const { send, approval, chat } = makeTools([{ remote: "a", branch: "dev" }, { remote: "b", branch: "dev" }], { machines: ["srv", "srv2"] });
     worker.silent = new Set(["srv2"]);
-    const result = await send({ message: "go" });
-    expect(result).toMatchObject({ success: false, message: expect.stringContaining("could not be determined") });
+    // Both sessions are offered rather than the one that happened to answer.
+    expect(await approval({ message: "go" }, "call-p")).toBe(true);
+    expect(chat.dispatchTargets.get("call-p")?.candidates).toHaveLength(2);
     expect(worker.sent).toEqual([]);
     // With both answering, the single live session is the target.
     worker.silent = new Set();
     expect(await send({ message: "go" })).toMatchObject({ success: true, agentSessionId: id("a") });
   });
 
-  it("a stop while the session is being looked up sends nothing", async () => {
+  it("a stop before the message goes out sends nothing", async () => {
     worker.alive = [{ id: "mine", status: "stopped", branch: "dev" }];
     const { approval, execute } = makeTools([{ remote: "mine", branch: "dev" }]);
-    let release!: () => void;
-    worker.gate = new Promise<void>((resolve) => { release = resolve; });
     const stop = new AbortController();
-    expect(approval({ message: "go" }, "call-s")).toBe(false);
-    const pending = execute({ message: "go" }, "call-s", stop.signal);
+    expect(await approval({ message: "go" }, "call-s")).toBe(false);
     stop.abort();
-    release();
-    expect(await pending).toMatchObject({ success: false, message: expect.stringContaining("Stopped by the user") });
+    expect(await execute({ message: "go" }, "call-s", stop.signal)).toMatchObject({ success: false, message: expect.stringContaining("Stopped by the user") });
     expect(worker.sent).toEqual([]);
   });
 
@@ -267,7 +293,8 @@ describe("commander agent session targeting", () => {
     worker.alive = [{ id: "a", status: "stopped", branch: "dev" }, { id: "b", status: "stopped", branch: "dev" }];
     const { send } = makeTools([{ remote: "a", branch: "dev" }, { remote: "b", branch: "dev" }]);
     expect(await send({ message: "go", sessionId: id("a") })).toMatchObject({ success: true });
-    expect(await send({ message: "and then" })).toMatchObject({ success: false, candidates: expect.any(Array) });
+    // The next unnamed message is again the user's to place.
+    expect(await send({ message: "and then" })).toMatchObject({ asked: true, success: false });
     expect(worker.sent).toEqual(["a"]);
   });
 
@@ -277,9 +304,8 @@ describe("commander agent session targeting", () => {
     expect(await lone.send({ message: "go" })).toMatchObject({ success: true, agentSessionId: id("only") });
 
     const several = makeTools([{ remote: "old", branch: "dev", title: "Old" }, { remote: "new", branch: "dev", title: "New" }]);
-    const result = await several.send({ message: "go" });
-    expect(result).toMatchObject({ success: false, message: expect.stringContaining("none is live") });
-    expect((result.candidates as unknown[]).length).toBe(2);
+    expect(await several.approval({ message: "go" }, "call-n")).toBe(true);
+    expect(several.chat.dispatchTargets.get("call-n")?.candidates).toHaveLength(2);
     expect(worker.sent).toEqual([]);
     // A read may still settle for the most recent.
     expect(await several.read()).toMatchObject({ remote: { sessionId: id("new") } });

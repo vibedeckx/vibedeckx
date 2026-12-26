@@ -142,11 +142,16 @@ interface ChatSession {
    */
   executorProposals: Map<string, { proposal: ExecutorProposal; edited: boolean; approved: boolean }>;
   /**
-   * Per sendToAgentSession call that names a session: the target its approval
-   * check resolved. The call is carried out only against that target, and one
-   * in another workspace only because the user approved this very call.
+   * Per sendToAgentSession call: the target its approval check resolved. The
+   * call is carried out only against that target, and one in another
+   * workspace only because the user approved this very call. With
+   * `candidates` the workspace had several sessions it could mean: the user
+   * picks one on the card, and `sessionId` is null until they have.
    */
-  dispatchTargets: Map<string, { sessionId: string; title: string | null; branch: string | null; otherWorkspace: boolean }>;
+  dispatchTargets: Map<string, {
+    sessionId: string | null; title: string | null; branch: string | null; otherWorkspace: boolean;
+    candidates?: CommanderSessionRow[];
+  }>;
   planState: ChatPlanState;
   /** Results this chat still owes itself — see commander-turn.ts. */
   pending: PendingRegistry;
@@ -1734,9 +1739,9 @@ export class ChatSessionManager {
   /** The approval card's input, naming the session the message would go to. */
   private withDispatchTarget(session: ChatSession, toolCallId: string, input: unknown): unknown {
     const target = session.dispatchTargets.get(toolCallId);
-    return target?.otherWorkspace && input !== null && typeof input === "object"
-      ? { ...input, target: { title: target.title, branch: target.branch } }
-      : input;
+    if (!target || input === null || typeof input !== "object") return input;
+    if (target.candidates) return { ...input, candidates: target.candidates };
+    return target.otherWorkspace ? { ...input, target: { title: target.title, branch: target.branch } } : input;
   }
 
   private commanderSessionDeps() {
@@ -1770,7 +1775,13 @@ export class ChatSessionManager {
     allowGuess?: boolean;
   }): Promise<
     | { ok: true; localSessionId: string; info: RemoteSessionInfo; otherWorkspace: boolean }
-    | { ok: false; message: string; candidates?: CommanderSessionRow[]; /** The workspace has no session at all. */ none?: true }
+    | {
+      ok: false; message: string; candidates?: CommanderSessionRow[];
+      /** The workspace has no session at all. */
+      none?: true;
+      /** Any of `candidates` could be meant, and all of them can be reached: the user can simply pick. */
+      choice?: true;
+    }
   > {
     const { projectId, sessionId } = params;
     const branch = params.branch ?? null;
@@ -1818,6 +1829,7 @@ export class ChatSessionManager {
         ok: false,
         message: "This workspace has several live coding agent sessions, so nothing was sent. Pass the sessionId of the one you mean — the one you started or were woken by, or the one the user named; if you cannot tell, ask.",
         candidates: live.sessions,
+        choice: true,
       };
     }
     // None live (or the machine could not say): only a lone session is unambiguous.
@@ -1829,6 +1841,7 @@ export class ChatSessionManager {
       ok: false,
       message: `This workspace has several coding agent sessions and ${liveKnown ? "none is live" : "which of them are live could not be determined (a machine did not answer)"}, so nothing was sent. Pass the sessionId of the one you mean — the one you started or were woken by, or the one the user named; if you cannot tell, ask.`,
       ...(candidates.length > 0 ? { candidates } : {}),
+      ...(candidates.length > 1 ? { choice: true as const } : {}),
     };
   }
 
@@ -2515,7 +2528,7 @@ export class ChatSessionManager {
       "  - Say which session you mean by its id: spawnAgentSession returns the id of the session it started, each '[Agent Event: Task Completed]' names its session, and listAgentSessions finds one by title. There is no implicit \"current\" session — the user also starts sessions in the agent window.",
       "  - getAgentConversation: view a session's recent conversation, by `sessionId` — any session of the project. Without an id it reads this workspace's only live session, else its most recent. Use when the user asks about what an agent is doing, has done, or references agent activities.",
       "  - spawnAgentSession: start a NEW coding agent in this workspace and hand it a task. Use only when this workspace has no agent yet AND the sub-goal needs an autonomous multi-step coding agent (not a terminal/executor action). The agent runs in edit mode (autonomous, no per-step approval) on this branch.",
-      "  - sendToAgentSession: send a message to an EXISTING session (chain next step / correct course / answer its question). Pass `sessionId`; without one it is sent only when this workspace has a single session it could mean, and otherwise comes back with the candidates. Prefer this workspace's sessions: a session in another workspace is messaged only when the user asked for it, always by `sessionId`, and the user approves each such message on a card.",
+      "  - sendToAgentSession: send a message to an EXISTING session (chain next step / correct course / answer its question). Pass `sessionId`; without one it is sent only when this workspace has a single session it could mean, and otherwise the user picks the session on a card (do not also ask in prose). Prefer this workspace's sessions: a session in another workspace is messaged only when the user asked for it, always by `sessionId`, and the user approves each such message on a card.",
       "  - Choosing between them: no agent here yet → spawnAgentSession; an agent already exists → sendToAgentSession. Both are asynchronous (see async-execution-model): completion arrives later as an '[Agent Event: Task Completed]' message that wakes you — never claim the task is done from the kick-off tool's return value.",
       "  - Safety (transitional): spawned agents run in edit mode with no approval prompts and may perform destructive operations. When delegating, write any irreversible/dangerous-operation boundaries directly into the prompt you give the agent.",
       "  </agent-tools>",
@@ -3061,7 +3074,7 @@ export class ChatSessionManager {
         description:
           "Send a message to an existing coding agent session — to chain the next step, correct course, or answer a question it raised. " +
           "Pass `sessionId` to say which session: the one you started (its id is in the spawn result), the one an '[Agent Event: Task Completed]' named, or the one the user names (find its id with listAgentSessions). " +
-          "Without `sessionId` it is sent only when this workspace has exactly one session it could mean — its only live one, or its only session; otherwise nothing is sent and the candidates come back for you to choose from. " +
+          "Without `sessionId` it is sent only when this workspace has exactly one session it could mean — its only live one, or its only session; otherwise the user is shown the candidates on a card and picks one (the result's `chosenByUser` says which), so do not ask them in prose first. " +
           "A session in another workspace of the project can be messaged only by `sessionId`, and the user is asked to approve each such message — prefer this workspace's sessions unless the user asked for the other one. " +
           "Asynchronous — see async-execution-model: the agent processes it and its completion arrives later as an '[Agent Event: Task Completed]' message that wakes you. Do NOT claim the task is done based on this tool's return value. " +
           "If this workspace has no agent yet, use spawnAgentSession instead. " +
@@ -3081,24 +3094,36 @@ export class ChatSessionManager {
             .describe("Id of the session to message. Omit only when this workspace has a single session to mean."),
           stepId: stepIdParam,
         }),
-        needsApproval: (input, options) => {
-          if (!input.sessionId) return dispatchNeedsApproval(input, options);
+        needsApproval: async (input, options) => {
           const named = input.sessionId;
-          return this.resolveAgentTarget({ projectId, branch, sessionId: named }).then(async (target) => {
-            // Not a session of this project right now: nothing to approve, and
-            // with no target recorded the call is refused when it runs.
-            if (!target.ok || !session) return false;
-            if (!target.otherWorkspace) {
-              session.dispatchTargets.set(options.toolCallId, { sessionId: named, title: null, branch: target.info.branch ?? null, otherWorkspace: false });
-              return dispatchNeedsApproval(input, options);
+          const target = await this.resolveAgentTarget({ projectId, branch, sessionId: named });
+          if (!session) return target.ok && !target.otherWorkspace ? dispatchNeedsApproval(input, options) : false;
+          if (!target.ok) {
+            // Several sessions here could be meant: the user picks on the card
+            // instead of the call failing and the model asking in prose.
+            if (!named && target.choice && target.candidates) {
+              session.dispatchTargets.set(options.toolCallId, {
+                sessionId: null, title: null, branch, otherWorkspace: false, candidates: target.candidates,
+              });
+              return true;
             }
-            // A message leaving this workspace is the user's call every time:
-            // no confirmed plan covers it, so no plan slot is reserved for it.
+            // A named id that is no session of this project: nothing to
+            // approve, and with no target recorded the call is refused when it
+            // runs. Unnamed, the call fails by itself for lack of a session.
+            return named ? false : dispatchNeedsApproval(input, options);
+          }
+          if (!target.otherWorkspace) {
             session.dispatchTargets.set(options.toolCallId, {
-              sessionId: named, ...(await this.describeAgentSession(projectId, target.localSessionId)), otherWorkspace: true,
+              sessionId: target.localSessionId, title: null, branch: target.info.branch ?? null, otherWorkspace: false,
             });
-            return true;
+            return dispatchNeedsApproval(input, options);
+          }
+          // A message leaving this workspace is the user's call every time:
+          // no confirmed plan covers it, so no plan slot is reserved for it.
+          session.dispatchTargets.set(options.toolCallId, {
+            sessionId: target.localSessionId, ...(await this.describeAgentSession(projectId, target.localSessionId)), otherWorkspace: true,
           });
+          return true;
         },
         execute: async ({ message, sessionId: targetSessionId }, toolOptions?: { toolCallId?: string; abortSignal?: AbortSignal }) => {
           if (!sessionId) {
@@ -3114,6 +3139,12 @@ export class ChatSessionManager {
           if (targetSessionId && checked?.sessionId !== targetSessionId) {
             return { success: false, message: "No coding agent session with that id could be confirmed in this project, so nothing was sent. Call listAgentSessions to get the ids." };
           }
+          if (checked?.candidates && !checked.sessionId) {
+            return { success: false, message: "The user did not choose a session, so nothing was sent." };
+          }
+          // The session the approval check settled on — for an unnamed call,
+          // the one it found or the one the user picked on the card.
+          const settledSessionId = targetSessionId ?? checked?.sessionId ?? undefined;
           // Finding the session takes time (its machines are asked): the user
           // may stop meanwhile, which also drops the plan whose authority let
           // this call through. A call the user approved depends only on the abort.
@@ -3124,8 +3155,12 @@ export class ChatSessionManager {
               : null;
           const result = await this.sendToRemoteAgentSession({
             projectId, branch, message, chatSessionId: sessionId, turnId: owningTurnId, operationId,
-            sessionId: targetSessionId, otherWorkspaceApproved: checked?.otherWorkspace === true, stillWanted,
+            sessionId: settledSessionId, otherWorkspaceApproved: checked?.otherWorkspace === true, stillWanted,
           });
+          if (checked?.candidates) {
+            const chosen = checked.candidates.find((candidate) => candidate.sessionId === checked.sessionId);
+            return { ...result, chosenByUser: { sessionId: checked.sessionId, title: chosen?.title ?? null } };
+          }
           return authorizedBy ? { ...result, authorizedBy } : result;
         },
       }),
@@ -4108,7 +4143,16 @@ export class ChatSessionManager {
 
     const toolCallId = pending.toolCallIdByApprovalId.get(approvalId);
     const proposed = toolCallId ? session.executorProposals.get(toolCallId) : undefined;
-    if (approved && edits !== undefined) {
+    // A send whose target the user picks: approving it means naming one of
+    // the sessions the card offered.
+    const choice = toolCallId ? session.dispatchTargets.get(toolCallId) : undefined;
+    if (approved && choice?.candidates) {
+      const picked = edits !== null && typeof edits === "object" ? (edits as { sessionId?: unknown }).sessionId : undefined;
+      if (typeof picked !== "string" || !choice.candidates.some((candidate) => candidate.sessionId === picked)) {
+        throw new ApprovalEditsError("Choose one of the listed sessions.");
+      }
+      choice.sessionId = picked;
+    } else if (approved && edits !== undefined) {
       if (!proposed) throw new ApprovalEditsError("This approval cannot be edited.");
       const edited = applyProposalEdits(proposed.proposal, edits);
       if (!edited.ok) throw new ApprovalEditsError(edited.message);
@@ -4132,6 +4176,10 @@ export class ChatSessionManager {
           ...entry,
           // What was confirmed, so every client's card shows the executor as created.
           ...(approved && proposed ? { input: proposed.proposal } : {}),
+          // Which session the user picked, so every client's card shows it.
+          ...(approved && choice?.candidates && entry.input !== null && typeof entry.input === "object"
+            ? { input: { ...entry.input, chosenSessionId: choice.sessionId } }
+            : {}),
           resolved: approved ? "approved" : "denied",
         };
         session.store.entries[entryIndex] = resolved;

@@ -268,19 +268,19 @@ describe("commander turns", () => {
     const internal = manager as unknown as Internal;
     let calls = 0;
     const approvalNeeded = (input: { stepId?: string } = {}, toolCallId = `call-${++calls}`) =>
-      (internal.createTools("p1", "dev", id).sendToAgentSession.needsApproval as (input: { message: string; stepId?: string }, options: { toolCallId: string }) => boolean)(
+      (internal.createTools("p1", "dev", id).sendToAgentSession.needsApproval as (input: { message: string; stepId?: string }, options: { toolCallId: string }) => Promise<boolean>)(
         { message: "next", ...input }, { toolCallId },
       );
     await manager.sendMessage(id, "Build it");
     await idle();
     expect(manager.getSession(id)!.turn!.userPresent).toBe(true);
-    expect(approvalNeeded()).toBe(false);
+    expect(await approvalNeeded()).toBe(false);
 
     stop(start.mock.calls[0][0]);
     await vi.waitFor(() => expect(phase).toBe(2));
     await idle();
     expect(manager.getSession(id)!.turn!.userPresent).toBe(false);
-    expect(approvalNeeded()).toBe(true);
+    expect(await approvalNeeded()).toBe(true);
 
     // A dispatch step of a plan the user confirmed goes out without asking; anything else still asks.
     const planState = manager.getSession(id)!.planState;
@@ -290,13 +290,13 @@ describe("commander turns", () => {
     });
     expect(planState.needsConfirmation(draft)).toBe(true);
     planState.apply(draft);
-    expect(approvalNeeded({ stepId: "fix" })).toBe(false);
-    expect(approvalNeeded({ stepId: "test" })).toBe(true);
-    expect(approvalNeeded()).toBe(true);
+    expect(await approvalNeeded({ stepId: "fix" })).toBe(false);
+    expect(await approvalNeeded({ stepId: "test" })).toBe(true);
+    expect(await approvalNeeded()).toBe(true);
     // Two calls of one step checked before either runs compete for the last slot: the second asks.
-    expect(approvalNeeded({ stepId: "fix" }, "x")).toBe(false);
-    expect(approvalNeeded({ stepId: "fix" }, "a")).toBe(false);
-    expect(approvalNeeded({ stepId: "fix" }, "b")).toBe(true);
+    expect(await approvalNeeded({ stepId: "fix" }, "x")).toBe(false);
+    expect(await approvalNeeded({ stepId: "fix" }, "a")).toBe(false);
+    expect(await approvalNeeded({ stepId: "fix" }, "b")).toBe(true);
     expect(planState.reservation("a")).not.toBeNull();
     expect(planState.reservation("b")).toBeNull();
 
