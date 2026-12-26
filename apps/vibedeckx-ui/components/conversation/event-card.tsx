@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { AlertTriangle, Bot, CheckCircle2, ChevronRight, Clock, Terminal, XCircle } from "lucide-react";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
@@ -107,27 +107,24 @@ function scrollToEnd(element: HTMLElement | null) {
 }
 
 /** An event that woke Commander: one line, expanding to everything it carried. */
-export function EventCard({ event, action }: { event: CommanderEvent; action?: ReactNode }) {
+export function EventCard({ event }: { event: CommanderEvent }) {
   const [open, setOpen] = useState(false);
   const { className: toneClass, icon } = TONES[event.tone];
   const Icon = icon ?? SOURCE_ICONS[event.source];
   return (
     <div data-testid="event-card" className="mx-4 my-1 min-w-0 rounded-md border bg-muted/30 text-xs">
-      <div className="flex items-center gap-2 pr-2">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-3 py-2 text-left hover:bg-muted/50"
-        >
-          <Icon className={cn("h-3.5 w-3.5 shrink-0", toneClass)} />
-          <span className="max-w-[60%] shrink-0 truncate font-medium text-foreground">{event.title}</span>
-          {event.status && <span className={cn("shrink-0", event.tone === "success" ? "text-muted-foreground" : toneClass)}>{event.status}</span>}
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">{!open && event.preview}</span>
-          <ChevronRight className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
-        </button>
-        {action}
-      </div>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full min-w-0 items-center gap-2 rounded-md px-3 py-2 text-left hover:bg-muted/50"
+      >
+        <Icon className={cn("h-3.5 w-3.5 shrink-0", toneClass)} />
+        <span className="max-w-[60%] shrink-0 truncate font-medium text-foreground">{event.title}</span>
+        {event.status && <span className={cn("shrink-0", event.tone === "success" ? "text-muted-foreground" : toneClass)}>{event.status}</span>}
+        <span className="min-w-0 flex-1 truncate text-muted-foreground">{!open && event.preview}</span>
+        <ChevronRight className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+      </button>
       {open && (
         <div className="space-y-2 border-t px-3 py-2" style={{ fontSize: "var(--conv-font-size, 12px)" }}>
           {event.body && (event.source === "agent"

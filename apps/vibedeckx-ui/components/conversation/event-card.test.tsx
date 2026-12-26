@@ -83,12 +83,11 @@ describe("parseCommanderEvent", () => {
 });
 
 describe("EventCard", () => {
-  it("is collapsed until clicked, with its action reachable either way", async () => {
+  it("is collapsed until clicked", async () => {
     const host = document.createElement("div");
     const root = createRoot(host);
-    await act(async () => root.render(<EventCard event={parseCommanderEvent(agentDone)!} action={<button>Review</button>} />));
+    await act(async () => root.render(<EventCard event={parseCommanderEvent(agentDone)!} />));
     expect(host.textContent).toContain("Agent finished");
-    expect(host.textContent).toContain("Review");
     expect(host.textContent).not.toContain("Tests pass.");
     const toggle = host.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
     await act(async () => toggle.click());
