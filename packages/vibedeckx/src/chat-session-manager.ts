@@ -2873,7 +2873,7 @@ export class ChatSessionManager {
               projectId, branch, scope, state, query, limit,
             });
           } catch (error) {
-            return { sessions: [], message: `Could not list the coding agent sessions: ${String(error)}` };
+            return { success: false, sessions: [], message: `Could not list the coding agent sessions: ${String(error)}` };
           }
         },
       }),

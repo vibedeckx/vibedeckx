@@ -98,3 +98,58 @@ describe("plan-authorized dispatch label", () => {
     expect(planAuthorizedDispatch(result("runExecutor", { authorizedBy: { stepId: "fix" } }))).toBeNull();
   });
 });
+
+describe("tool calls", () => {
+  const use = (id: string, input: unknown): AgentMessage => ({ type: "tool_use", tool: "listAgentSessions", input, toolUseId: id, timestamp: 0 });
+  const result = (id: string | undefined, output: unknown): AgentMessage => ({ type: "tool_result", tool: "listAgentSessions", output: JSON.stringify(output), toolUseId: id, timestamp: 0 });
+
+  async function render(messages: AgentMessage[], check: (host: HTMLElement) => void) {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    chat.messages = messages;
+    try {
+      await act(async () => root.render(<MainConversation projectId="project" branch="dev" />));
+      check(host);
+    } finally { await act(async () => root.unmount()); }
+  }
+
+  it("shows each parallel call with its own result, whatever order they finish in", async () => {
+    await render([
+      use("a", { scope: "workspace", state: "all", query: "login" }),
+      use("b", { scope: "project", state: "running" }),
+      result("b", { sessions: ["from-b"] }),
+      result("a", { success: false, message: "from-a" }),
+    ], (host) => {
+      const rows = [...host.querySelectorAll('[data-testid="tool-call"]')];
+      expect(rows).toHaveLength(2);
+      expect(rows[0].textContent).toContain('workspace · "login"');
+      expect(rows[0].textContent).toContain("not confirmed");
+      expect(rows[0].textContent).toContain("from-a");
+      expect(rows[1].textContent).toContain("Listed agent sessions");
+      expect(rows[1].textContent).toContain("project · running");
+      expect(rows[1].textContent).toContain("from-b");
+      expect(host.textContent).not.toContain("Tool result");
+    });
+  });
+
+  it("does not show an unsent terminal command as sent", async () => {
+    await render([
+      { type: "tool_use", tool: "runInTerminal", input: { terminalId: "t", command: "pnpm test" }, toolUseId: "t1", timestamp: 0 },
+      { type: "tool_result", tool: "runInTerminal", output: JSON.stringify({ sent: false, message: "not found" }), toolUseId: "t1", timestamp: 0 },
+    ], (host) => {
+      const row = host.querySelector('[data-testid="tool-call"]')!;
+      expect(row.textContent).toContain("not confirmed");
+      expect(row.textContent).toContain("pnpm test");
+      expect(row.textContent).not.toContain("Sent command");
+    });
+  });
+
+  it("keeps a result that answers no known call on its own row", async () => {
+    await render([use("a", {}), result(undefined, { sessions: ["old"] })], (host) => {
+      expect(host.querySelectorAll('[data-testid="tool-call"]')).toHaveLength(0);
+      expect(host.textContent).toContain("Listing agent sessions");
+      expect(host.textContent).toContain("Tool result");
+      expect(host.textContent).toContain("old");
+    });
+  });
+});

@@ -21,6 +21,7 @@ import {
 import { useChatSession, type AgentMessage } from "@/hooks/use-chat-session";
 import { TaskPlanCard, readPlanResult } from "./task-plan-card";
 import { COMMANDER_STALLED_PREFIX, PLAN_CANCELLED_PREFIX, PLAN_CONTINUATION_PREFIX, PLAN_STALLED_PREFIX, TaskPlanPanel, collectTaskPlans } from "./task-plan-panel";
+import { ToolCallRow, pairToolResults } from "./tool-call-row";
 import { ToolApprovalCard } from "./tool-approval-card";
 import { ReviewRunPanel } from "./review-run-panel";
 import { NewLoopDialog } from "./new-loop-dialog";
@@ -28,7 +29,7 @@ import { useConversationSettings } from "@/hooks/use-conversation-settings";
 import { useCommands } from "@/hooks/use-commands";
 import { useFocusRegion } from "@/components/locate/focus-region";
 import { CommandsMenu } from "@/components/commands/commands-menu";
-import { MessageSquare, Loader2, Square, Search, Radio, SquarePen, TriangleAlert, Hourglass, CircleSlash } from "lucide-react";
+import { MessageSquare, Loader2, Square, Radio, SquarePen, TriangleAlert, Hourglass, CircleSlash } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/hint";
 import { api, ExecutorProcessRequestError, type ExecutorDelivery, type WorkflowRun } from "@/lib/api";
@@ -95,27 +96,6 @@ function useFitsOnOneLine(ref: RefObject<HTMLTextAreaElement | null>, text: stri
   return fits;
 }
 
-function getToolLabel(tool: string): string {
-  switch (tool) {
-    case "getExecutorStatus":
-      return "Checking executor status...";
-    case "listAgentSessions":
-      return "Listing agent sessions...";
-    case "getAgentConversation":
-      return "Checking agent conversation...";
-    case "listTerminals":
-      return "Listing terminals...";
-    case "runInTerminal":
-      return "Sending command to terminal...";
-    case "spawnAgentSession":
-      return "Starting a coding agent...";
-    case "sendToAgentSession":
-      return "Sending a message to the agent...";
-    default:
-      return `Running ${tool}...`;
-  }
-}
-
 /**
  * A spawn/send the commander made without an approval card (a result woke it
  * and the user had confirmed that step): the authorizing step, and whether it
@@ -129,6 +109,16 @@ export function planAuthorizedDispatch(message: AgentMessage): { stepId: string;
     const stepId = result?.authorizedBy?.stepId;
     return typeof stepId === "string" ? { stepId, sent: result.success === true } : null;
   } catch { return null; }
+}
+
+function PlanAuthorizedNote({ stepId, sent }: { stepId: string; sent: boolean }) {
+  return (
+    <div className="mb-1 px-4 text-xs text-muted-foreground" data-testid="plan-authorized-dispatch">
+      {sent
+        ? `Sent without asking: authorized by the plan you confirmed (step ${stepId}).`
+        : `Dispatch was attempted without asking, under the plan you confirmed (step ${stepId}). See the result for whether it went through.`}
+    </div>
+  );
 }
 
 export interface MainConversationHandle {
@@ -166,6 +156,8 @@ export const MainConversation = forwardRef<MainConversationHandle, MainConversat
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [activeRuns, setActiveRuns] = useState<WorkflowRun[]>([]);
   const taskPlans = useMemo(() => collectTaskPlans(messages), [messages]);
+  const toolResults = useMemo(() => pairToolResults(messages), [messages]);
+  const lastTurnEnd = useMemo(() => messages.findLastIndex((m) => m.type === "turn_end"), [messages]);
   const showEmptyPlaceholder = !isLoading && isInitialized && messages.length === 0;
 
   useImperativeHandle(ref, () => ({
@@ -446,10 +438,12 @@ export const MainConversation = forwardRef<MainConversationHandle, MainConversat
 
             if (msg.type === "tool_use") {
               if (msg.tool === "setPlan") return null;
+              const result = msg.toolUseId ? toolResults.get(msg.toolUseId) : undefined;
+              const authorized = result && planAuthorizedDispatch(result);
               return (
-                <div key={index} className="flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground">
-                  <Search className="w-3.5 h-3.5 animate-pulse" />
-                  <span>{getToolLabel(msg.tool)}</span>
+                <div key={index}>
+                  {authorized && <PlanAuthorizedNote {...authorized} />}
+                  <ToolCallRow call={msg} result={result} running={isGenerating && index > lastTurnEnd} />
                 </div>
               );
             }
@@ -464,17 +458,13 @@ export const MainConversation = forwardRef<MainConversationHandle, MainConversat
                   return <div key={index} className="mx-4 my-2"><TaskPlanCard plan={saved.plan} closed={taskPlans.cancelled.has(original.planId) ? "cancelled" : taskPlans.failed.has(original.planId) ? "failed" : undefined} /></div>;
                 }
               }
+              // Shown on the row of the call it answers.
+              if (msg.toolUseId && toolResults.get(msg.toolUseId) === msg) return null;
               const authorized = planAuthorizedDispatch(msg);
               return (
-                <div key={index} className="px-4 py-2">
-                  {authorized && (
-                    <div className="mb-1 text-xs text-muted-foreground" data-testid="plan-authorized-dispatch">
-                      {authorized.sent
-                        ? `Sent without asking: authorized by the plan you confirmed (step ${authorized.stepId}).`
-                        : `Dispatch was attempted without asking, under the plan you confirmed (step ${authorized.stepId}). See the result for whether it went through.`}
-                    </div>
-                  )}
-                  <details className="text-xs text-muted-foreground">
+                <div key={index} className="py-2">
+                  {authorized && <PlanAuthorizedNote {...authorized} />}
+                  <details className="px-4 text-xs text-muted-foreground">
                     <summary className="cursor-pointer hover:text-foreground">
                       Tool result
                     </summary>
